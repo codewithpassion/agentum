@@ -23,10 +23,12 @@ import type { SlackClient, SlackFetch } from "./slack/client.ts";
 import {
   channelMention,
   convertMentions,
+  type MentionPerson,
   userMention,
 } from "./slack/mentions.ts";
 import { linkedPeople } from "./slack/people.ts";
 import { withRetry } from "./slack/post.ts";
+import { toSlackMrkdwnKeepingMentions } from "./slack/room-out-text.ts";
 import {
   createAgentClients,
   type RunPrincipal,
@@ -35,6 +37,26 @@ import {
 } from "./slack/run-app.ts";
 import { startedThreadStatement } from "./slack/threads.ts";
 import type { Principal } from "./workspaces.ts";
+
+/**
+ * The approval shows the agent's markdown with mentions; Slack gets mrkdwn,
+ * converted before the mentions are added so they stay unescaped.
+ */
+const withMentions = (
+  text: string,
+  people: readonly MentionPerson[] | null
+): { notes: string[]; postedText: string; readableText: string } => {
+  const formatted = toSlackMrkdwnKeepingMentions(text);
+  if (!people) {
+    return { notes: [], postedText: formatted, readableText: text };
+  }
+  const readable = convertMentions(text, people);
+  return {
+    notes: readable.notes,
+    postedText: convertMentions(formatted, people).text,
+    readableText: readable.text,
+  };
+};
 
 export interface SlackSendOptions {
   atomic: Atomic;
@@ -379,18 +401,20 @@ export const createSlackSendService = ({
       throw new ServiceError("invalid", THREAD_REFUSAL);
     }
 
-    const { notes, text: postedText } = text.includes("@")
-      ? convertMentions(text, await linkedPeople(db, client, app))
-      : { notes: [], text };
+    const { notes, postedText, readableText } = withMentions(
+      text,
+      text.includes("@") ? await linkedPeople(db, client, app) : null
+    );
 
     await approveSend(principal, run, {
       channel: channelId,
-      text: postedText,
+      text: readableText,
       ...(input.threadTs ? { threadTs: input.threadTs } : {}),
     });
     const posted = await withRetry(clock, () =>
       client.postMessage({
         channel: channelId,
+        mrkdwn: true,
         text: postedText,
         threadTs: input.threadTs,
       })

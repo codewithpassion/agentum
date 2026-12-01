@@ -705,6 +705,17 @@ test("passes a well-formed mention the agent wrote through unchanged", async () 
   expect(result.notes).toEqual([]);
 });
 
+test("turns markdown into Slack mrkdwn and keeps mentions", async () => {
+  await service.send(runPrincipal, {
+    text: "**Over to <@U0ANN12345>** & <#C0GENERAL1>\n- one",
+    to: "#general",
+  });
+
+  expect(callsTo("chat.postMessage")[0]?.body?.text).toBe(
+    "*Over to <@U0ANN12345>* &amp; <#C0GENERAL1>\n• one"
+  );
+});
+
 test("does not call users.info when the text has no @", async () => {
   await service.send(runPrincipal, { text: "Hello team", to: "#general" });
 

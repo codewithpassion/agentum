@@ -90,3 +90,23 @@ export const toSlackMrkdwn = (text: string): string =>
       index % 2 === 1 ? escapeSlack(part) : markdownToMrkdwn(part)
     )
     .join("");
+
+/** A well-formed user mention (`<@U…>`) or channel link (`<#C…>`), as `client.ts` passes through. */
+const MENTION = /<@[UW][A-Z0-9]{8,}>|<#[CG][A-Z0-9]{8,}>/g;
+const SLOT = /\uE000(\d+)\uE000/g;
+
+/**
+ * `toSlackMrkdwn` for text that may already hold Slack mentions: each
+ * well-formed `<@U…>` or `<#C…>` is kept as written instead of escaped.
+ */
+export const toSlackMrkdwnKeepingMentions = (text: string): string => {
+  const mentions: string[] = [];
+  const held = text.replace(MENTION, (mention) => {
+    mentions.push(mention);
+    return `\uE000${mentions.length - 1}\uE000`;
+  });
+  return toSlackMrkdwn(held).replace(
+    SLOT,
+    (_, index: string) => mentions[Number(index)] ?? ""
+  );
+};

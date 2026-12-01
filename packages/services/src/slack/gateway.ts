@@ -36,6 +36,7 @@ import {
 import { convertMentions } from "./mentions.ts";
 import { linkedPeople } from "./people.ts";
 import { describeFailure, withRetry } from "./post.ts";
+import { toSlackMrkdwn } from "./room-out-text.ts";
 
 export interface SlackGatewayOptions {
   clock: Clock;
@@ -330,18 +331,21 @@ export const createSlackGateway = ({
     const visible =
       link && requester ? text.replaceAll(link, PRIVATE_NOTE) : text;
     // `@name` becomes a mention, as slack_send does. The notes are dropped: nobody reads them in a thread reply.
-    const mentioned = visible.includes("@")
+    // Markdown becomes mrkdwn first, so the mentions added next stay unescaped.
+    const formatted = toSlackMrkdwn(visible);
+    const mentioned = formatted.includes("@")
       ? convertMentions(
-          visible,
+          formatted,
           await linkedPeople(db, client, {
             teamId: slack.teamId,
             workspaceId,
           })
         ).text
-      : visible;
+      : formatted;
     const posted = await withRetry(clock, () =>
       client.postMessage({
         channel: slack.channel,
+        mrkdwn: true,
         text: mentioned.trim() === "" ? EMPTY_REPLY : mentioned,
         threadTs: slack.threadTs,
       })

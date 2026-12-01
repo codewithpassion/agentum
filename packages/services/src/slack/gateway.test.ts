@@ -474,6 +474,17 @@ test("deliver escapes control syntax before the text reaches Slack", async () =>
   );
 });
 
+test("deliver turns markdown into Slack mrkdwn", async () => {
+  await deliver(
+    "**Test result**\n- **Sources:** both [Drives](https://x.test/a)"
+  );
+
+  const [post] = callsTo("chat.postMessage");
+  expect(post?.body?.text).toBe(
+    "*Test result*\n• *Sources:* both <https://x.test/a|Drives>"
+  );
+});
+
 test("deliver posts an @name of a linked person as a mention", async () => {
   insertIdentityLink(LINKED_SLACK_ID);
 
