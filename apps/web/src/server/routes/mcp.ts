@@ -11,6 +11,10 @@
 
 import { readCappedBody } from "@repo/app-gateway/body";
 import { createAgentumMcpServer } from "@repo/mcp/server";
+import {
+  LIBRARY_SYNC_HEADER,
+  LIBRARY_SYNC_SYNCED,
+} from "@repo/protocol/server-keys";
 import { isReadOnly } from "@repo/services/automation-access";
 import type { Principal } from "@repo/services/workspaces";
 import { createMcpHandler } from "agents/mcp/server";
@@ -31,6 +35,7 @@ import {
   createMcpPorts,
   resolveRunBrowser,
   resolveRunComputer,
+  resolveRunFiles,
 } from "../mcp/ports.ts";
 import {
   authenticateBearer,
@@ -488,6 +493,12 @@ export const mcpRoutes = ({
     const computer = await resolveRunComputer(composed.services, principal);
     // The browser is on for every run unless its agent's map unplugged it.
     const browser = await resolveRunBrowser(composed.services, principal);
+    // One file world per runtime: no second shell, and no second library on a synced disk.
+    const files = await resolveRunFiles(
+      composed.services,
+      principal,
+      c.req.header(LIBRARY_SYNC_HEADER) === LIBRARY_SYNC_SYNCED
+    );
     const ports = createMcpPorts({
       artifactTestBrowser: artifactTestBrowser(c.env.BROWSER),
       computerMachineId: computer?.machineId,
@@ -526,6 +537,8 @@ export const mcpRoutes = ({
           subagents,
           admin: adminAccessOf(principal),
           browser,
+          libraryFiles: files.libraryFiles,
+          shell: files.shell,
           computer: computer
             ? {
                 agentDesktop: computer.agentDesktop,

@@ -151,9 +151,9 @@ pub fn workspace_instructions(
         } else {
             "when your run ends"
         };
-        lines.push(format!("- Library: {home}/library holds a synced copy of {paths} from the workspace library. The library is shared with every agent and person in this workspace and kept for good. Your changes go back to it {when}. If someone changed the same file meanwhile, their version stays and yours is saved next to it as <file>.conflict-<runId>. The rest of the library is not on your disk, so reach it with the library tools."));
+        lines.push(format!("- Library: {home}/library holds a synced copy of {paths} from the workspace library. That is all of the library you can reach. The library is shared with every agent and person in this workspace and kept for good. Your changes go back to it {when}. If someone changed the same file meanwhile, their version stays and yours is saved next to it as <file>.conflict-<runId>. Write a library file's path as {home}/library/<path> in every tool."));
     } else if library.is_some() {
-        lines.push(format!("- Library: {home}/library. It is shared with every agent and person in this workspace and kept for good. Put finished work that people or other agents should see there."));
+        lines.push(format!("- Library: {home}/library. It is shared with every agent and person in this workspace and kept for good. Put finished work that people or other agents should see there. Write a library file's path as {home}/library/<path> in every tool."));
     } else {
         lines.push("- Library: the workspace library. It is shared with every agent and person in this workspace and kept for good. It is not a folder on your disk, so reach it with the library tools. Put finished work that people or other agents should see there.".into());
     }
@@ -173,6 +173,20 @@ pub fn workspace_instructions(
         lines.push(format!("Save files for the user in {home}/library/{folder}. Everything there shows in the task's Files panel."));
     }
     lines.join("\n")
+}
+/// Marks the platform MCP server as seeing a live-synced library, so `/mcp`
+/// leaves out the library file tools that would be a second copy of
+/// `<work>/library` (`LIBRARY_SYNC_HEADER` in `@repo/protocol/server-keys`).
+pub fn with_library_synced(claim: &mut Value) {
+    if let Some(server) = claim["mcpServers"]
+        .get_mut("harbourmaster")
+        .and_then(Value::as_object_mut)
+    {
+        if !server.get("headers").is_some_and(Value::is_object) {
+            server.insert("headers".into(), Value::Object(Default::default()));
+        }
+        server["headers"]["X-Agentum-Library"] = Value::from("synced");
+    }
 }
 pub fn agent_env(source: impl Iterator<Item = (String, String)>) -> Vec<(String, String)> {
     source

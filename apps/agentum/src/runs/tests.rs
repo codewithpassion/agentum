@@ -1756,3 +1756,29 @@ async fn private_memory_never_survives_a_run_in_the_working_copy() {
     assert!(!private.exists());
     task.abort();
 }
+
+#[test]
+fn live_sync_marks_only_the_platform_server() {
+    let mut claim = json!({"mcpServers":{
+        "harbourmaster":{"type":"http","url":"https://hm/mcp","headers":{"Authorization":"Bearer t"}},
+        "notion":{"type":"http","url":"https://hm/api/proxy/c1","headers":{"Authorization":"Bearer t"}}
+    }});
+    helpers::with_library_synced(&mut claim);
+    assert_eq!(
+        claim["mcpServers"]["harbourmaster"]["headers"],
+        json!({"Authorization":"Bearer t","X-Agentum-Library":"synced"})
+    );
+    assert_eq!(
+        claim["mcpServers"]["notion"]["headers"],
+        json!({"Authorization":"Bearer t"})
+    );
+    let mut bare = json!({"mcpServers":{"harbourmaster":{"type":"http","url":"https://hm/mcp"}}});
+    helpers::with_library_synced(&mut bare);
+    assert_eq!(
+        bare["mcpServers"]["harbourmaster"]["headers"],
+        json!({"X-Agentum-Library":"synced"})
+    );
+    let mut none = json!({"mcpServers":{}});
+    helpers::with_library_synced(&mut none);
+    assert_eq!(none, json!({"mcpServers":{}}));
+}
