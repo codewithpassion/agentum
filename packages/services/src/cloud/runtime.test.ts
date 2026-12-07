@@ -11,7 +11,10 @@ import { workspaces } from "@repo/db/schema/workspaces";
 import type { MemoryNote } from "@repo/db/shared";
 import { migrated } from "@repo/db/test-db";
 import { asc, eq } from "drizzle-orm";
-import { SPEAKER_INSTRUCTIONS } from "../agent-prompt.ts";
+import {
+  ARTIFACT_INSTRUCTIONS,
+  SPEAKER_INSTRUCTIONS,
+} from "../agent-prompt.ts";
 import { type AgentsService, createAgentsService } from "../agents.ts";
 import { seedAssignment, seedConnector } from "../connectors/test-seed.ts";
 import { ServiceError } from "../errors.ts";
@@ -373,7 +376,7 @@ describe("dispatch", () => {
       throw new Error("The runner was not started");
     }
     expect(input.agent.instructions).toBe(
-      `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
+      `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n${ARTIFACT_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
     );
   });
 
@@ -406,7 +409,7 @@ describe("dispatch", () => {
       throw new Error("The runner was not started");
     }
     expect(input.agent.instructions).toBe(
-      `Be brief.\n\n${SPEAKER_INSTRUCTIONS}`
+      `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n${ARTIFACT_INSTRUCTIONS}`
     );
   });
 
@@ -467,7 +470,7 @@ describe("dispatch", () => {
     });
     expect(input.agent).toMatchObject({
       id: agentId,
-      instructions: `Be brief.\n\n${SPEAKER_INSTRUCTIONS}`,
+      instructions: `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n${ARTIFACT_INSTRUCTIONS}`,
       model: "sonnet",
       name: "Pelican",
     });
@@ -868,7 +871,7 @@ test("dispatch composes voice and hands to before Slack guidance", async () => {
     throw new Error("The runner was not started");
   }
   expect(input.agent.instructions).toBe(
-    `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Helper (use send_message)\n\n${SLACK_GUIDANCE}`
+    `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Helper (use send_message)\n\n${ARTIFACT_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
   );
 });
 

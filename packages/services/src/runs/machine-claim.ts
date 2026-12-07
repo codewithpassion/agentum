@@ -373,6 +373,7 @@ export const claimForMachine = async (
     inputFileIds: claimedRun.inputFileIds,
     instructions: [
       agentPrompt(agent, context.handoffNames, {
+        artifacts: true,
         memory: context.memory,
         multiPerson: context.multiPerson,
       }),

@@ -133,3 +133,13 @@ test("empty memory adds nothing to the prompt", () => {
 test("null memory adds nothing to the prompt", () => {
   expect(agentPrompt(agent, [], { memory: null })).toBe(agentPrompt(agent, []));
 });
+
+test("runs learn when to publish an artifact", () => {
+  const prompt = agentPrompt(agent, [], { artifacts: true });
+  expect(prompt).toContain("artifact_create");
+  expect(prompt).toContain("fromLibraryPath");
+  expect(prompt.startsWith("Do the work.\n\n## Sharing what you make")).toBe(
+    true
+  );
+  expect(agentPrompt(agent, [])).not.toContain("artifact_create");
+});

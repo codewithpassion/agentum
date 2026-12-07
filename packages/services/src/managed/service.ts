@@ -332,7 +332,7 @@ const systemOf = (
         instructions: agent.instructions.trim() || `You are ${agent.name}.`,
       },
       handoffNames,
-      { multiPerson }
+      { artifacts: true, multiPerson }
     ),
     workspaceInstructions({
       // A managed run's reply is shown as it is: nothing reads the markers.

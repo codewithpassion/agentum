@@ -15,6 +15,7 @@ import { teams as teamRows } from "@repo/db/schema/teams";
 import { workspaces } from "@repo/db/schema/workspaces";
 import { migrated } from "@repo/db/test-db";
 import { eq } from "drizzle-orm";
+import { ARTIFACT_INSTRUCTIONS } from "../agent-prompt.ts";
 import { createAgentsService } from "../agents.ts";
 import { ForbiddenError } from "../authz.ts";
 import { ServiceError } from "../errors.ts";
@@ -212,7 +213,7 @@ test("a claim returns the run, agent, session, token and platform entry", async 
     workspaceId: WORKSPACE,
   });
   expect(claimed.agent.name).toBe("Box");
-  expect(claimed.instructions).toBe("Be brief.");
+  expect(claimed.instructions).toBe(`Be brief.\n\n${ARTIFACT_INSTRUCTIONS}`);
   expect(claimed.inputFileIds).toEqual([]);
   expect(claimed.session).toEqual({
     id: started.sessionId,
@@ -576,7 +577,7 @@ test("an agent with a proxy secret only gets the relay token, and one with no gr
 
   const bare = await claim("m2", (await start(otherAgentId)).runId);
   expect(bare.env).toBeUndefined();
-  expect(bare.instructions).toBe("");
+  expect(bare.instructions).toBe(ARTIFACT_INSTRUCTIONS);
   expect(
     db
       .select()
@@ -758,10 +759,12 @@ test("an agent with an installed Slack app gets the Slack line, and one without 
   installSlackApp(agentId);
 
   const withApp = await claim("m1", (await start(agentId)).runId);
-  expect(withApp.instructions).toBe(`Be brief.\n\n${SLACK_GUIDANCE}`);
+  expect(withApp.instructions).toBe(
+    `Be brief.\n\n${ARTIFACT_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
+  );
 
   const withoutApp = await claim("m2", (await start(otherAgentId)).runId);
-  expect(withoutApp.instructions).toBe("");
+  expect(withoutApp.instructions).toBe(ARTIFACT_INSTRUCTIONS);
 });
 
 test("machine claim composes voice and hands to before Slack guidance", async () => {
@@ -779,7 +782,7 @@ test("machine claim composes voice and hands to before Slack guidance", async ()
   installSlackApp(agentId);
   const claimed = await claim("m1", (await start(agentId)).runId);
   expect(claimed.instructions).toBe(
-    `Be brief.\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Other (use send_message)\n\n${SLACK_GUIDANCE}`
+    `Be brief.\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Other (use send_message)\n\n${ARTIFACT_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
   );
 });
 
@@ -1152,5 +1155,5 @@ test("a claim whose library has no read shows no memory section", async () => {
 
   const claimed = await claimWith(service, agentId);
 
-  expect(claimed.instructions).toBe("Be brief.");
+  expect(claimed.instructions).toBe(`Be brief.\n\n${ARTIFACT_INSTRUCTIONS}`);
 });

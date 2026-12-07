@@ -139,6 +139,7 @@ export const createCloudRuntime = ({
         id: agent.id,
         instructions: [
           agentPrompt(agent, context.handoffNames, {
+            artifacts: true,
             memory: context.memory,
             multiPerson: context.multiPerson,
           }),
