@@ -34,6 +34,12 @@ function SkillsIndex() {
   );
 
   const refresh = useCallback(() => router.invalidate(), [router]);
+  // A new skill or version opens on its own page, where it can be assigned to agents.
+  const openSkill = useCallback(
+    (skillId: string) =>
+      router.navigate({ params: { skillId }, to: "/skills/$skillId" }),
+    [router]
+  );
   // On phones the list comes first and the three add forms wait behind one button.
   const [adding, setAdding] = useState(false);
   const toggleAdding = useCallback(() => setAdding((open) => !open), []);
@@ -56,7 +62,7 @@ function SkillsIndex() {
         className={`${adding ? "flex" : "hidden"} flex-col gap-8 md:flex`}
         id="skills-add-forms"
       >
-        <SkillNewForm onDone={refresh} />
+        <SkillNewForm onDone={openSkill} />
         <ImportGithubForm onDone={refresh} />
       </div>
       <SkillsList

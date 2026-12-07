@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { toast } from "sonner";
 import { Button } from "#/components/ui/button.tsx";
 import { Input } from "#/components/ui/input.tsx";
 import { Label } from "#/components/ui/label.tsx";
@@ -17,7 +18,8 @@ export const buildSkillMarkdown = (name: string, description: string): string =>
   `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`;
 
 export interface SkillNewFormProps {
-  onDone: () => void;
+  /** Called with the skill's id once it is created or has a new version. */
+  onDone: (skillId: string) => void;
 }
 
 export function SkillNewForm({ onDone }: SkillNewFormProps) {
@@ -27,7 +29,7 @@ export function SkillNewForm({ onDone }: SkillNewFormProps) {
   const [createError, setCreateError] = useState<string | null>(null);
 
   const fileInput = useRef<HTMLInputElement>(null);
-  const [uploadResult, setUploadResult] = useState<string | null>(null);
+  const [uploading, setUploading] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const changeName = useCallback(
@@ -48,7 +50,7 @@ export function SkillNewForm({ onDone }: SkillNewFormProps) {
       setCreating(true);
       setCreateError(null);
       try {
-        await getTrpc().skillStore.create.mutate({
+        const result = await getTrpc().skillStore.create.mutate({
           files: [
             {
               data: buildSkillMarkdown(skillName, description.trim()),
@@ -61,7 +63,8 @@ export function SkillNewForm({ onDone }: SkillNewFormProps) {
         });
         setName("");
         setDescription("");
-        onDone();
+        toast.success(`Created skill ${skillName}`);
+        onDone(result.version.skillId);
       } catch (cause) {
         setCreateError(errorMessage(cause));
       } finally {
@@ -81,22 +84,23 @@ export function SkillNewForm({ onDone }: SkillNewFormProps) {
         return;
       }
       setUploadError(null);
-      setUploadResult(null);
+      setUploading(file.name);
       try {
         const data = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
         const result = await getTrpc().skillStore.importArchive.mutate({
           data,
         });
-        setUploadResult(
+        toast.success(
           result.created
             ? `Created skill ${result.name}`
             : `Added version ${result.version.number} to ${result.name}`
         );
-        onDone();
+        onDone(result.version.skillId);
       } catch (cause) {
         setUploadError(errorMessage(cause));
       } finally {
         input.value = "";
+        setUploading(null);
       }
     },
     [onDone]
@@ -144,8 +148,15 @@ export function SkillNewForm({ onDone }: SkillNewFormProps) {
           Add a .skill or .zip file. A known name adds a new version.
         </p>
         <div>
-          <Button onClick={openFilePicker} type="button" variant="outline">
-            Choose a .skill file
+          <Button
+            disabled={uploading !== null}
+            onClick={openFilePicker}
+            type="button"
+            variant="outline"
+          >
+            {uploading === null
+              ? "Choose a .skill file"
+              : `Uploading ${uploading}…`}
           </Button>
           <input
             accept=".skill,.zip"
@@ -156,11 +167,6 @@ export function SkillNewForm({ onDone }: SkillNewFormProps) {
             type="file"
           />
         </div>
-        {uploadResult === null ? null : (
-          <p className="text-sm" data-testid="skill-upload-result">
-            {uploadResult}
-          </p>
-        )}
         {uploadError === null ? null : (
           <p className="text-destructive text-sm" role="alert">
             {uploadError}
