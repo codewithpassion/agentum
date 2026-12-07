@@ -22,15 +22,19 @@ export const HIT_CLOSE = "\u0003";
 /** Tokens the default tokenizer keeps: anything with a letter or digit. */
 const WORD = /[\p{L}\p{N}]/u;
 const WHITESPACE = /\s+/u;
+/** Control characters and lone surrogates, which break an FTS5 string even inside quotes. */
+const UNQUOTABLE = /[\p{Cc}\p{Cs}]/gu;
 
 /**
  * The FTS5 query for a person's text: each whitespace-separated token becomes
  * a quoted phrase, all of them required. Quoting turns FTS operators (AND, OR,
- * NEAR, `*`, `:`, `^`, parentheses) into plain words, so no input is an FTS
- * syntax error. Null when no token has a letter or digit, which matches nothing.
+ * NEAR, `*`, `:`, `^`, parentheses) into plain words, and control characters
+ * and lone surrogates become spaces, so no input is an FTS syntax error. Null
+ * when no token has a letter or digit, which matches nothing.
  */
 export const ftsQuery = (text: string): string | null => {
   const phrases = text
+    .replace(UNQUOTABLE, " ")
     .split(WHITESPACE)
     .filter((token) => WORD.test(token))
     .map((token) => `"${token.replaceAll('"', '""')}"`);

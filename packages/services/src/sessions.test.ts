@@ -1111,6 +1111,7 @@ test("a run cannot list, read or search another run's subagent sessions", async 
   expect(listed).toContain(grandchild.sessionId);
   expect(listed).not.toContain(foreign.sessionId);
   const found = await sessions.search(principal, { agentId, query: "needle" });
+  expect(found.map((hit) => hit.session.id)).toContain(child.sessionId);
   expect(found.map((hit) => hit.session.id)).not.toContain(foreign.sessionId);
   expect(
     (await sessions.transcript(principal, grandchild.sessionId)).latestRun?.id

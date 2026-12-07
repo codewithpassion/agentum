@@ -77,7 +77,7 @@ Commit `migrations/`, including `migrations/meta/`. Drizzle diffs the schema aga
 
 D1's standard export fails on a database with a virtual table, so `wrangler d1 export DB --remote --output <file>` no longer works as a backup. Two paths work instead:
 
-- Export the real tables one at a time with `--table`, for example `wrangler d1 export DB --remote --table events --output events.sql`, and skip `message_search` and its `message_search_*` shadow tables. On import, the trigger rebuilds the index as `events` rows go in, as long as migration 0063 ran before the data. I checked this path against a local D1 database, where the full export fails and the `--table` export works.
+- Export the real tables one at a time with `--table`, for example `wrangler d1 export DB --remote --table events --output events.sql`, and skip `message_search` and its `message_search_*` shadow tables. On import, the trigger rebuilds the index for inline payloads as `events` rows go in, as long as migration 0063 ran before the data. Messages offloaded to R2 are stored as `{}`, so they drop out of search after such a restore; nothing re-indexes them yet. I checked this path against a local D1 database, where the full export fails and the `--table` export works.
 - For a rollback rather than a copy, note a Time Travel bookmark first (`wrangler d1 time-travel info DB`) and restore it with `wrangler d1 time-travel restore DB --bookmark <id>`. Time Travel works on the whole database and does not care about virtual tables.
 
 Cloudflare's docs (November 2026) also describe `--compatibility sqlite3_cli_only` on `wrangler d1 export`, which keeps virtual tables, but the dump cannot be imported back into D1 and the wrangler in this repo (4.151) does not have the flag.

@@ -12,6 +12,7 @@ test("ftsQuery quotes every word, doubles quotes and drops tokens with no letter
   expect(ftsQuery('say "hi" NEAR(x')).toBe('"say" """hi""" "NEAR(x"');
   expect(ftsQuery("col:x OR *")).toBe('"col:x" "OR"');
   expect(ftsQuery('!!! " ***')).toBeNull();
+  expect(ftsQuery("dep\u0000loy x\uD800")).toBe('"dep" "loy" "x"');
 });
 
 test("passageFromSnippet strips the hit markers and keeps a short snippet whole", () => {

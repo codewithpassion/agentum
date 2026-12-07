@@ -195,17 +195,22 @@ test("search finds a hit inside a payload offloaded to blob storage", async () =
 test("another member's private sessions never appear and never take a result slot", async () => {
   for (let n = 0; n < 25; n += 1) {
     // biome-ignore lint/performance/noAwaitInLoops: sessions are created in order, one clock tick apart
-    await start(`kiwi in my thread ${n}`);
-    await start(`kiwi in my dm ${n}`, {
+    await start(`kiwi kiwi kiwi in my thread ${n}`);
+    await start(`kiwi kiwi kiwi in my dm ${n}`, {
       externalKey: `dm-${n}`,
       origin: "slack",
       private: true,
     });
   }
-  const shared = await start("kiwi in a channel", {
-    externalKey: "channel-1",
-    origin: "slack",
-  });
+  // The hidden sessions are the stronger matches, so a filter applied after
+  // ranking would fill every slot with them.
+  const shared = await start(
+    `kiwi ${"and then a long story about something else entirely ".repeat(20)}`,
+    {
+      externalKey: "channel-1",
+      origin: "slack",
+    }
+  );
 
   const found = await sessions.search(user("u2"), { agentId, query: "kiwi" });
 
@@ -231,6 +236,9 @@ test("FTS syntax in the query is matched as words and never throws", async () =>
     "AND OR NOT",
     "deploy*",
     "{a b}: c",
+    "dep\u0000loy",
+    "x\uD800",
+    "tab\there\u007F",
   ]) {
     // biome-ignore lint/performance/noAwaitInLoops: one query at a time, so a failure names its query
     const found = await sessions.search(user("u1"), { agentId, query });
