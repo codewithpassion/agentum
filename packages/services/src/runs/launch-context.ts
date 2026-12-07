@@ -21,6 +21,7 @@ import {
 import { slackGuidanceFor } from "../slack/guidance.ts";
 import { leadRoomOf } from "../teams/room-run.ts";
 import { effectiveRunScope, modelOfRun, scopeAllows } from "./access-scope.ts";
+import { replayHistory } from "./replay.ts";
 import { sessionSupportsSpeakers } from "./speakers.ts";
 import type { RunAccessScope, RunRecord } from "./types.ts";
 
@@ -33,6 +34,8 @@ export interface LaunchContext {
   connectors: McpServerConnector[];
   /** Names of the agents it can hand off to. */
   handoffNames: string[];
+  /** The thread's earlier messages, for the first run after the agent moved runtime. Goes before the run's input. */
+  history: string | null;
   /** Notes and rules for the prompt, null when the caller gave no way to read memory. */
   memory: PromptMemory | null;
   /** The model the run asks for. */
@@ -152,6 +155,7 @@ export const buildLaunchContext = async (
       scopeAllows(scope, "connectors", connector.id)
     ),
     handoffNames: await handsToNames(db, agent),
+    history: await replayHistory(db, run),
     memory: options.readMemoryFile
       ? await memoryFor(
           db,

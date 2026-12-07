@@ -4,6 +4,8 @@ import { canManageAgentKeys } from "#/components/agent/agent-rights.ts";
 import { AddressChip } from "#/components/agent/profile/address-chip.tsx";
 import { MailProvisionButton } from "#/components/agent/profile/mail-provision-button.tsx";
 import { MailStatus } from "#/components/agent/profile/mail-status.tsx";
+import { MoveAgentButton } from "#/components/agent/profile/move-agent-button.tsx";
+import { canMoveAgent } from "#/components/agent/profile/move-agent-logic.ts";
 import {
   mailProvisionLabel,
   runtimeWords,
@@ -85,6 +87,9 @@ export function RoomHeader({
           <span className="rounded-full border border-border px-2.5 py-0.5 text-xs">
             {runtimeWords(header.runtime, header.machine)}
           </span>
+          {canMoveAgent(header.status, canManage) ? (
+            <MoveAgentButton agent={header} label="Move" size="xs" />
+          ) : null}
           {spendLine === null ? null : (
             <span
               className="rounded-full border border-border px-2.5 py-0.5 text-xs"

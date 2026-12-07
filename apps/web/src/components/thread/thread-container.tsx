@@ -23,6 +23,7 @@ export function ThreadContainer({
   earlier,
   runId,
   running,
+  trailing,
   waiting,
 }: {
   composer:
@@ -36,6 +37,8 @@ export function ThreadContainer({
   earlier?: ReactNode;
   runId?: string;
   running?: boolean;
+  /** Shown after the last message. */
+  trailing?: ReactNode;
   waiting?: boolean;
 }) {
   const viewport = useRef<HTMLDivElement>(null);
@@ -136,6 +139,7 @@ export function ThreadContainer({
             UserMessage: UserMessageContainer,
           }}
         />
+        {trailing}
       </ThreadPrimitive.Viewport>
       <div className="relative shrink-0 border-t px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] before:pointer-events-none before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-gradient-to-t before:from-background before:to-transparent md:px-6">
         <div className="mx-auto max-w-[780px]">

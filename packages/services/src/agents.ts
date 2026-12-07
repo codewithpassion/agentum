@@ -1,5 +1,5 @@
 import type { Database } from "@repo/db";
-import type { Atomic } from "@repo/db/atomic";
+import type { Atomic, Statement } from "@repo/db/atomic";
 import { agents } from "@repo/db/schema/agents";
 import { machines } from "@repo/db/schema/machines";
 import {
@@ -23,7 +23,7 @@ import {
   LIVE_RUN_STATUSES,
 } from "@repo/db/shared";
 import { MAX_TURNS_KEY, maxTurnsError } from "@repo/protocol/safeguards";
-import { and, asc, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNull, ne } from "drizzle-orm";
 import { ulid } from "ulidx";
 import { z } from "zod";
 import { authorize, ForbiddenError } from "./authz.ts";
@@ -1125,11 +1125,60 @@ export const createAgentsService = ({
   };
 
   /**
+   * What a move writes to the agent's sessions: a fresh runtime conversation
+   * for each (Cloud names one by session id and runtime ref, so a move to
+   * Cloud sets a new ref), and a `thread.moved` marker in each that has a run.
+   */
+  const movedSessionWrites = async (
+    user: UserPrincipal,
+    current: AgentRecord,
+    to: AgentRuntime
+  ): Promise<Statement[]> => {
+    const threads = await db
+      .select({ id: sessions.id })
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.agentId, current.id),
+          eq(sessions.workspaceId, current.workspaceId),
+          exists(
+            db
+              .select({ id: runs.id })
+              .from(runs)
+              .where(eq(runs.sessionId, sessions.id))
+          )
+        )
+      );
+    return [
+      db
+        .update(sessions)
+        .set({
+          runtimeMachineId: null,
+          runtimeRef: to === "cloud" ? ulid() : null,
+        })
+        .where(eq(sessions.agentId, current.id)),
+      ...threads.map((thread) =>
+        events.insertStatement({
+          actor: { id: user.userId, kind: "user" },
+          agentId: current.id,
+          payload: { from: current.runtime, to },
+          sessionId: thread.id,
+          type: "thread.moved",
+          workspaceId: current.workspaceId,
+        })
+      ),
+    ];
+  };
+
+  /**
    * Moves an agent to another runtime. Conversation context lives in the
-   * runtime, so the agent's sessions start fresh: their runtime ref is
-   * cleared, and leaving managed closes its sessions and drops their vaults.
-   * Only the agent's owner or an org admin on a browser session may do it,
-   * and not while a run of the agent is live.
+   * runtime, so the agent's sessions start a fresh runtime conversation: their
+   * runtime ref is cleared (a move to Cloud sets a new one, which names a new
+   * Cloud conversation), and leaving managed closes its sessions and drops
+   * their vaults. Each session with a run gets a `thread.moved` marker, and
+   * its next run gets the thread's earlier messages as context
+   * (`runs/replay.ts`). Only the agent's owner or an org admin on a browser
+   * session may do it, and not while a run of the agent is live.
    */
   const changeRuntime = async (
     principal: Principal,
@@ -1161,6 +1210,7 @@ export const createAgentsService = ({
       .select({ id: sessions.id })
       .from(sessions)
       .where(eq(sessions.agentId, id));
+    const sessionWrites = await movedSessionWrites(user, current, next.runtime);
     const leavingManaged =
       current.runtime === "managed" && next.runtime !== "managed";
     const vaults = leavingManaged
@@ -1185,10 +1235,7 @@ export const createAgentsService = ({
           runtimeConfig: JSON.stringify(next.runtimeConfig),
         })
         .where(and(eq(agents.id, id), eq(agents.workspaceId, workspaceId))),
-      db
-        .update(sessions)
-        .set({ runtimeMachineId: null, runtimeRef: null })
-        .where(eq(sessions.agentId, id)),
+      ...sessionWrites,
       ...(leavingManaged
         ? [
             db

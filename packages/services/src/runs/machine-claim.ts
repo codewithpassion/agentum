@@ -43,6 +43,7 @@ import { buildLaunchContext } from "./launch-context.ts";
 import { notHeldByPause } from "./pause-hold.ts";
 import { peerRootOf } from "./peer-root.ts";
 import { findSessionById, loadRun } from "./queries.ts";
+import { withHistory } from "./replay.ts";
 import type { MachineClaim, RunRecord } from "./types.ts";
 
 const CLAIM_ACTION = "runs.claim";
@@ -390,7 +391,7 @@ export const claimForMachine = async (
       ...subagentClaim(claimedRun.subagentLevel),
       agentId: claimedRun.agentId,
       id: claimedRun.id,
-      inputText: claimedRun.inputText,
+      inputText: withHistory(context.history, claimedRun.inputText),
       sessionId: claimedRun.sessionId,
       workspaceId: claimedRun.workspaceId,
     },

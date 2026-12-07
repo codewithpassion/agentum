@@ -12,19 +12,15 @@ export const MOVE_TARGETS: readonly { id: MoveTarget; title: string }[] = [
 
 /** What a move costs, shown before the person confirms. */
 export const MOVE_COST =
-  "Open conversations start fresh, because the agent will run somewhere that does not have their context. Files in the agent's sandbox do not move.";
+  "Each open conversation gets a note that it moved. On its next message the agent gets that conversation's latest messages as context, not its whole working memory. Files in the agent's sandbox do not move.";
 
-/** Extra to say for one target. A Cloud conversation is stored by Cloudflare and a move does not erase it. */
-export const moveNote = (target: MoveTarget): string | null => {
-  switch (target) {
-    case "cloud":
-      return "A conversation that ran on Cloud before may pick up there, without what happened since.";
-    case "machine":
-      return "The agent's computer is detached.";
-    default:
-      return null;
-  }
-};
+/** Extra to say for one target. */
+export const moveNote = (target: MoveTarget): string | null =>
+  target === "machine" ? "The agent's computer is detached." : null;
+
+/** Whether the person sees a Move entry: the agent's owner or an admin, on an agent that is not archived. The server checks it again. */
+export const canMoveAgent = (status: string, canManage: boolean): boolean =>
+  canManage && status !== "archived";
 
 export interface MoveBlocker {
   /** How to clear it: a page to go to. */

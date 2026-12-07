@@ -84,6 +84,8 @@ interface AgentFormProps {
   machines: MachineRecord[];
   onSubmit: (values: AgentFormValues) => Promise<void>;
   providerKeys: Record<ModelProvider, boolean>;
+  /** Shown beside where the agent runs, such as the button that moves it. */
+  runtimeAction?: ReactNode;
   submitLabel: string;
 }
 
@@ -168,6 +170,7 @@ export function AgentForm({
   machines,
   onSubmit,
   providerKeys,
+  runtimeAction,
   submitLabel,
 }: AgentFormProps) {
   const [values, setValues] = useState<AgentFormValues>(initial);
@@ -311,7 +314,10 @@ export function AgentForm({
         )}
         <Field>
           <FieldLabel>Runs on</FieldLabel>
-          <p className="text-sm">{runtimeName(values.runtime, runningOn)}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-sm">{runtimeName(values.runtime, runningOn)}</p>
+            {runtimeAction}
+          </div>
           {values.runtime === "managed" && (
             <FieldDescription>
               In Anthropic's cloud, not on one of your machines. It needs the

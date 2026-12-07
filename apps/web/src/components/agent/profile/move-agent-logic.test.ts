@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { MachineRecord } from "#/integrations/trpc/types";
 import {
+  canMoveAgent,
   hostMachines,
   MOVE_COST,
   MOVE_TARGETS,
@@ -25,14 +26,23 @@ test("MOVE_TARGETS are named with the plain runtime names, in order", () => {
   ]);
 });
 
-test("MOVE_COST and the Cloud note avoid the word runtime", () => {
+test("MOVE_COST says conversations carry their latest messages, and avoids the word runtime", () => {
   expect(MOVE_COST).not.toContain("runtime");
   expect(MOVE_COST).toBe(
-    "Open conversations start fresh, because the agent will run somewhere that does not have their context. Files in the agent's sandbox do not move."
+    "Each open conversation gets a note that it moved. On its next message the agent gets that conversation's latest messages as context, not its whole working memory. Files in the agent's sandbox do not move."
   );
-  expect(
-    moveNote("cloud")?.startsWith("A conversation that ran on Cloud before")
-  ).toBe(true);
+});
+
+test("only a move to a machine has an extra note", () => {
+  expect(moveNote("cloud")).toBeNull();
+  expect(moveNote("managed")).toBeNull();
+  expect(moveNote("machine")).toBe("The agent's computer is detached.");
+});
+
+test("the Move entry shows to an owner or admin on an agent that is not archived", () => {
+  expect(canMoveAgent("active", true)).toBe(true);
+  expect(canMoveAgent("archived", true)).toBe(false);
+  expect(canMoveAgent("active", false)).toBe(false);
 });
 
 test("hostMachines keeps agent_host machines that are not revoked", () => {

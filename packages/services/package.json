@@ -48,6 +48,7 @@
     "./cloud/lease": "./src/cloud/lease.ts",
     "./cloud/models": "./src/cloud/models.ts",
     "./cloud/network": "./src/cloud/network.ts",
+    "./cloud/runner-name": "./src/cloud/runner-name.ts",
     "./cloud/runtime": "./src/cloud/runtime.ts",
     "./cloud/types": "./src/cloud/types.ts",
     "./connector-oauth": "./src/connector-oauth.ts",

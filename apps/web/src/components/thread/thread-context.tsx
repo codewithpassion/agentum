@@ -26,6 +26,8 @@ export interface ThreadEnv {
   };
   inControl?: boolean;
   memberLabels?: ReadonlyMap<string, string>;
+  /** Notes that the agent moved to another runtime, shown above the message after the move, by message id. */
+  movedNotes?: ReadonlyMap<string, readonly string[]>;
   /** Null until mounted, so the server and browser markup match. */
   nowMs: number | null;
   onComputer?: () => void;

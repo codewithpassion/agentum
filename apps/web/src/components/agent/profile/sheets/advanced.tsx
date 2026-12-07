@@ -14,6 +14,7 @@ import { Button } from "#/components/ui/button";
 import { getTrpc } from "#/integrations/trpc/client";
 import type { MachineRecord } from "#/integrations/trpc/types";
 import { errorMessage } from "#/lib/error-message";
+import { MoveAgentButton } from "../move-agent-button.tsx";
 import type { AgentPanelProps } from "./props.ts";
 
 interface SettingsData {
@@ -103,6 +104,11 @@ export function AdvancedPanel({ agent }: AgentPanelProps) {
         machines={data.machines}
         onSubmit={save}
         providerKeys={data.providerKeys}
+        runtimeAction={
+          agent.status === "archived" ? null : (
+            <MoveAgentButton agent={agent} size="xs" />
+          )
+        }
         submitLabel="Save changes"
       />
     );

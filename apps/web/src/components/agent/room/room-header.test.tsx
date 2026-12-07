@@ -48,6 +48,15 @@ test("the header shows name, job line, owner and where the agent runs", () => {
   expect(html).toContain("Run now");
 });
 
+test("an admin can move the agent from beside where it runs", () => {
+  expect(render()).toContain(">Move</button>");
+});
+
+test("a member who is not the owner sees no Move", () => {
+  current = { orgRole: "org:member", userId: "user_2" };
+  expect(render()).not.toContain(">Move</button>");
+});
+
 test("an archived agent has no Edit or Run now", () => {
   const room = fixtureRoom();
   room.profile.header.status = "archived";

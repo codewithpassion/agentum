@@ -15,6 +15,7 @@ import { libraryTeamMemoryReader } from "../memory/team.ts";
 import { importRunTokenKey, signRunToken } from "../run-tokens.ts";
 import { requireOrdinaryMachineRun } from "../runs/guest-scope.ts";
 import { buildLaunchContext } from "../runs/launch-context.ts";
+import { withHistory } from "../runs/replay.ts";
 import type { AdapterDeps, RunRecord, RuntimeAdapter } from "../runs/types.ts";
 import { SYSTEM_PRINCIPAL } from "../workspaces.ts";
 import { CLOUD_DEFAULT_MODEL, findCloudModel } from "./models.ts";
@@ -174,7 +175,7 @@ export const createCloudRuntime = ({
         agentId: run.agentId,
         dryRun: run.dryRun,
         id: run.id,
-        inputText: run.inputText,
+        inputText: withHistory(context.history, run.inputText),
         sessionId: run.sessionId,
         workspaceId: run.workspaceId,
       },

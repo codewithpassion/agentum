@@ -357,6 +357,8 @@ export const EVENT_TYPES = [
   "agent.created",
   "agent.updated",
   "agent.address_reserved",
+  // A thread's agent moved to another runtime. Runless, one per thread that had a run.
+  "thread.moved",
   "credential.created",
   "credential.revoked",
   "api_key.created",

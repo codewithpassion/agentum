@@ -40,14 +40,15 @@ export const STREAM_EVENT_TYPES = [
 
 /**
  * The event types the task view shows: the stream's, plus the connector
- * outcomes its action log lists. They stay out of `STREAM_EVENT_TYPES`, which
- * is also the live gate and the replay filter.
+ * outcomes its action log lists and the thread's runtime moves. They stay out
+ * of `STREAM_EVENT_TYPES`, which is also the live gate and the replay filter.
  */
 export const TASK_EVENT_TYPES = [
   ...STREAM_EVENT_TYPES,
   "connector.call",
   "connector.needs_auth",
   "connector.timeout",
+  "thread.moved",
 ] as const satisfies readonly EventType[];
 
 const STREAM_TYPES: ReadonlySet<EventType> = new Set(STREAM_EVENT_TYPES);

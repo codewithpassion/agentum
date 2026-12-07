@@ -47,12 +47,18 @@ interface MoveData {
 
 const messageOf = (cause: unknown) => errorMessage(cause);
 
+/** What the dialog reads of the agent. */
+export type MovableAgent = Pick<
+  AgentProfileView["header"],
+  "id" | "model" | "name" | "runtime"
+>;
+
 /** Moves the agent to another runtime. The server refuses while a run is live and names the run. */
 export function MoveAgentDialog({
   header,
   onClose,
 }: {
-  header: AgentProfileView["header"];
+  header: MovableAgent;
   onClose: () => void;
 }) {
   const router = useRouter();

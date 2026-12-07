@@ -27,6 +27,8 @@ import {
 import { BottomBar } from "./bottom-bar.tsx";
 import { ComposerContainer } from "./composer-container.tsx";
 import { addEditedMark, readEditedMarks } from "./edited-marks.ts";
+import { movedNotes } from "./moved-notes.ts";
+import { MovedNote } from "./run-marker.tsx";
 import {
   threadActivity,
   waitingMessages,
@@ -175,6 +177,10 @@ export function TaskThread({
     }
     return markers;
   }, [runs, visibleMessages, task.run.id, viewer]);
+  const moved = useMemo(
+    () => movedNotes(task.events, visibleMessages, viewer),
+    [task.events, visibleMessages, viewer]
+  );
   const viewedMessageIds = useMemo(
     () =>
       new Set(
@@ -462,6 +468,7 @@ export function TaskThread({
           : undefined,
       inControl,
       memberLabels,
+      movedNotes: moved.before,
       nowMs,
       onComputer,
       outsideLabels,
@@ -497,6 +504,7 @@ export function TaskThread({
       task.agent.id,
       task.agent.name,
       task.session.id,
+      moved.before,
       runMarkers,
       viewedMessageIds,
       waiting,
@@ -590,6 +598,9 @@ export function TaskThread({
           }
           runId={task.run.id}
           running={running}
+          trailing={moved.trailing.map((text) => (
+            <MovedNote key={text} text={text} />
+          ))}
           waiting={pending !== undefined}
         />
       </ThreadEnvProvider>

@@ -81,6 +81,7 @@ import { importRunTokenKey, signSessionToken } from "../run-tokens.ts";
 import { buildLaunchContext } from "../runs/launch-context.ts";
 import { notHeldByPause } from "../runs/pause-hold.ts";
 import { loadRun } from "../runs/queries.ts";
+import { withHistory } from "../runs/replay.ts";
 import type { Clock, RunRecord, Usage } from "../runs/types.ts";
 import type { RunsService } from "../runs.ts";
 import { secretsGuidance } from "../secrets/guidance.ts";
@@ -1046,7 +1047,7 @@ export const createManagedService = ({
       .from(managedSessions)
       .where(eq(managedSessions.sessionId, run.sessionId))
       .limit(1);
-    const text = messageOf(run, agent);
+    const text = withHistory(context.history, messageOf(run, agent));
     const idle =
       session?.anthropicSessionId &&
       isReusable(session, sessionFingerprint) &&

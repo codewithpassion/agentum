@@ -13,6 +13,7 @@ import { migrated } from "@repo/db/test-db";
 import { eq } from "drizzle-orm";
 import { createAgentsService } from "./agents.ts";
 import { ForbiddenError } from "./authz.ts";
+import { cloudRunnerName } from "./cloud/runner-name.ts";
 import { createEventsService } from "./events.ts";
 import type { Principal } from "./workspaces.ts";
 
@@ -404,6 +405,49 @@ test("a machine agent moves to another machine", async () => {
   });
   expect(moved.machineId).toBe("m-b");
   expect(sessionRow()?.runtimeRef).toBeNull();
+});
+
+test("each thread with a run gets a moved marker, and a thread without one does not", async () => {
+  insertKey();
+  const agent = await createCloud();
+  insertSession(agent.id);
+  insertRun(agent.id, "done");
+  insertSession(agent.id, "ses-empty");
+  await service.changeRuntime(user, agent.id, { runtime: "managed" });
+  const markers = await events.query(user, WORKSPACE, {
+    types: ["thread.moved"],
+  });
+  expect(markers).toHaveLength(1);
+  expect(markers[0]).toMatchObject({
+    agentId: agent.id,
+    payload: { from: "cloud", to: "managed" },
+    runId: null,
+    sessionId: "ses1",
+  });
+});
+
+test("a move to Cloud names a new Cloud conversation for each thread", async () => {
+  insertKey();
+  const agent = await createCloud();
+  insertSession(agent.id);
+  insertRun(agent.id, "done");
+  db.update(sessions)
+    .set({ runtimeRef: null })
+    .where(eq(sessions.id, "ses1"))
+    .run();
+  const before = await cloudRunnerName(db, "ses1");
+  expect(before).toBe("ses1");
+  await service.changeRuntime(user, agent.id, { runtime: "managed" });
+  expect(await cloudRunnerName(db, "ses1")).toBe("ses1");
+  await service.changeRuntime(user, agent.id, { runtime: "cloud" });
+  const first = await cloudRunnerName(db, "ses1");
+  expect(first).not.toBe(before);
+  expect(first.startsWith("ses1:")).toBe(true);
+  await service.changeRuntime(user, agent.id, { runtime: "managed" });
+  await service.changeRuntime(user, agent.id, { runtime: "cloud" });
+  const second = await cloudRunnerName(db, "ses1");
+  expect(second).not.toBe(first);
+  expect(second.startsWith("ses1:")).toBe(true);
 });
 
 test("only an active agent can be moved", async () => {

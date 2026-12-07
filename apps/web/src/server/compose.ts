@@ -114,6 +114,7 @@ import {
   type CatalogService,
   createCatalogService,
 } from "@repo/services/catalog";
+import { cloudRunnerName } from "@repo/services/cloud/runner-name";
 import { createCloudRuntime } from "@repo/services/cloud/runtime";
 import type { CloudRunnerPort } from "@repo/services/cloud/types";
 import {
@@ -1635,7 +1636,9 @@ export const compose = (
       blobs: r2Blobs(env.FILES),
       browserDriver: browserRunDriver(env.BROWSER),
       clock: systemClock,
-      cloudRunner: durableRunnerPort(env.PI_RUN),
+      cloudRunner: durableRunnerPort(env.PI_RUN, (sessionId) =>
+        cloudRunnerName(db, sessionId)
+      ),
       defer,
       devFakeRuntime,
       dictationLimits: {
