@@ -11,7 +11,7 @@ export const agentPrompt = (
   [
     agent.instructions,
     agent.subagents
-      ? "You can start subagents with start_subagent for work that can run in parallel or needs less capable models; check on them with subagent_status."
+      ? "You can start subagents with start_subagent for work that can run in parallel or needs less capable models; check on one with subagent_status, or wait for several with wait_subagents. Your subagents are cancelled when your run ends, so stay in your run until you have their results."
       : "",
     options.multiPerson ? SPEAKER_INSTRUCTIONS : "",
     agent.soul === "" ? "" : `## Voice\n${agent.soul}`,

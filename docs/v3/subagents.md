@@ -28,6 +28,9 @@ parent's access, so a helper cannot gain anything its parent lacks. Secret-linke
   the first run.
 - `subagent_status({ id, waitMs? })` returns `pending`, `done` or `failed`, status
   text, and the answer when done. It can wait up to 25 seconds.
+- `wait_subagents({ ids, waitMs? })` takes up to five of the caller's own helper
+  ids and waits up to 25 seconds for all of them to end. It returns each one's
+  state, status text and answer, and a still-pending helper can be waited on again.
 - `message_subagent({ id, text })` starts a follow-up run in that helper's
   session, still a child of the calling run.
 - `stop_subagent({ id })` cancels a helper.
@@ -50,7 +53,20 @@ toward the existing run tree depth limit of three, shared with hand-offs to
 other agents. Mixing hand-offs and subagents does not reset that limit.
 
 When a parent finishes, fails or is cancelled, its live subagents are cancelled.
-A helper cannot outlive its subagent tree. Hand-offs and their helpers have their
+A helper cannot outlive its subagent tree. So a parent stays in its run and
+collects results with `wait_subagents` or `subagent_status` instead of ending its
+turn.
+
+A helper that ends wakes its parent with a new run in the parent's session,
+queued behind the parent if it is still working. Two cases skip the wake: a
+helper that the parent's own end cancelled, and a helper whose end the parent
+already saw through `subagent_status` or `wait_subagents`. A wake already queued
+for that helper is cancelled when the parent reads it.
+
+A parent reads at most 8,000 characters of a helper's task, answer or error, in
+a wake or from `subagent_status` and `wait_subagents`. A longer text ends with a
+notice that gives its full length and the helper's session id, for reading the
+rest with `read_session`. Hand-offs and their helpers have their
 own lifetime and are not cancelled when the handing-off run ends. A helper's
 model usage and cost are recorded on its own run like any other run.
 

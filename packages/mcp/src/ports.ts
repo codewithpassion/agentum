@@ -921,6 +921,7 @@ export interface SubagentsPort {
   }) => Promise<RunInfo>;
   status: (input: { id: string; waitMs: number }) => Promise<RunInfo>;
   stop: (input: { id: string }) => Promise<RunInfo>;
+  wait: (input: { ids: string[]; waitMs: number }) => Promise<RunInfo[]>;
 }
 
 /** Bound to one run's agent. The memory service refuses peer-origin runs, and the app limits history to sessions the run may read. */

@@ -1,0 +1,24 @@
+/** The most of a child's task or result that a parent reads in one go. */
+export const RESULT_CHARS = 8000;
+
+/**
+ * Cuts `text` to `RESULT_CHARS`. A cut text comes with a notice that gives
+ * the full length and where to read the rest: the child's session, through
+ * `read_session`, holds the whole conversation.
+ */
+export const cutResult = (
+  text: string,
+  sessionId: string
+): { notice: string | null; text: string } =>
+  text.length <= RESULT_CHARS
+    ? { notice: null, text }
+    : {
+        notice: `[Cut at ${RESULT_CHARS} of ${text.length} characters. Read the rest with read_session on session ${sessionId}.]`,
+        text: text.slice(0, RESULT_CHARS),
+      };
+
+/** The cut text with its notice after it, for a reply that is one string. */
+export const cutResultText = (text: string, sessionId: string): string => {
+  const cut = cutResult(text, sessionId);
+  return cut.notice ? `${cut.text}\n\n${cut.notice}` : cut.text;
+};
