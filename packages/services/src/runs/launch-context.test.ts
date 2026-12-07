@@ -5,6 +5,7 @@ import {
   agentConnectors as agentConnectorRows,
   connectors as connectorRows,
 } from "@repo/db/schema/connectors";
+import { events as eventRows } from "@repo/db/schema/events";
 import { inboxThreads as threadRows } from "@repo/db/schema/inbox";
 import { machines } from "@repo/db/schema/machines";
 import { runs as runRows } from "@repo/db/schema/runs";
@@ -463,4 +464,53 @@ test("an archived team does not restrict its lead's run", async () => {
   const context = await build();
 
   expect(context.connectors.map((connector) => connector.id)).toEqual(["c1"]);
+});
+
+/** An earlier run of the same session that started, with a `slack.delivered` event carrying `payload`. */
+const addPreviousRun = (id: string, payload: Record<string, unknown>) => {
+  const current = db.select().from(runRows).where(eq(runRows.id, runId)).get();
+  if (!current) {
+    throw new Error("fixture missing");
+  }
+  db.insert(runRows)
+    .values({ ...current, id, startedAt: START, status: "done" })
+    .run();
+  db.insert(eventRows)
+    .values({
+      actorId: "slack",
+      actorKind: "system",
+      agentId,
+      createdAt: START,
+      id: `${id}E`,
+      payload: JSON.stringify(payload),
+      runId: id,
+      sessionId: current.sessionId,
+      type: "slack.delivered",
+      workspaceId: WORKSPACE,
+    })
+    .run();
+};
+
+test("the run after a Slack reply whose files failed is told which ones, before its input", async () => {
+  addPreviousRun("00000000000000000000000001", {
+    channel: "C1",
+    delivered: true,
+    error: "slide.png: TypeError",
+  });
+
+  const context = await build();
+
+  expect(context.history).toBe(
+    "[These files from your previous reply did not reach Slack: slide.png: TypeError. Do not say they were attached. They are still in that run's task folder.]"
+  );
+});
+
+test("only the previous run counts: an older failure followed by a clean delivery gives no note", async () => {
+  addPreviousRun("00000000000000000000000001", {
+    delivered: true,
+    error: "slide.png: TypeError",
+  });
+  addPreviousRun("00000000000000000000000002", { delivered: true });
+
+  expect((await build()).history).toBeNull();
 });
