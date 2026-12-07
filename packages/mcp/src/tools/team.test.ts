@@ -75,6 +75,7 @@ const subagentsPort = (): SubagentsPort => ({
   start: fail,
   status: fail,
   stop: fail,
+  wait: fail,
 });
 
 /** Every port a room run could reach, so each group is registered. */

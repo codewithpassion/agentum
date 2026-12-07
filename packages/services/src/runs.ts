@@ -15,7 +15,11 @@ import { machines } from "@repo/db/schema/machines";
 import { runRequests } from "@repo/db/schema/requests";
 import { runs } from "@repo/db/schema/runs";
 import { sessions } from "@repo/db/schema/sessions";
-import { type AgentRuntime, taskFolderPath } from "@repo/db/shared";
+import {
+  type AgentRuntime,
+  MAX_LIVE_SUBAGENTS,
+  taskFolderPath,
+} from "@repo/db/shared";
 import { type GuestGrant, guestGrantSchema } from "@repo/protocol/live";
 import {
   FEATURE_PARALLEL_SUBAGENTS,
@@ -108,6 +112,7 @@ import {
   requireFiles,
 } from "./runs/queries.ts";
 import { type RunRow, toRecord, toSummary } from "./runs/records.ts";
+import { cutResultText, readSessionHint } from "./runs/result-cut.ts";
 import {
   type Actor,
   continuationSubject,
@@ -1112,7 +1117,7 @@ export const createRunsService = ({
       ) {
         throw new ServiceError(
           "conflict",
-          "The parent ended or already has 5 live subagents"
+          `The parent ended or already has ${MAX_LIVE_SUBAGENTS} live subagents`
         );
       }
       ({ cause } = cause);
@@ -1120,7 +1125,7 @@ export const createRunsService = ({
     throw error;
   };
 
-  /** Runs inside the same atomic write as the child: concurrent starts cannot exceed five. */
+  /** Runs inside the same atomic write as the child: concurrent starts cannot exceed the live-subagent cap. */
   const subagentGuard = (
     prepared: Prepared,
     options: StartRunOptions
@@ -1142,7 +1147,7 @@ export const createRunsService = ({
             where a.subagent_level > 0 and r.agent_id = a.agent_id and a.hops < ${MAX_RUN_DEPTH}
         ) select 1 from ancestors where status not in ('running','waiting')) and
         (select count(*) from runs child where child.parent_run_id = ${parentId}
-          and child.subagent_level > 0 and child.status in ('queued','offered','running','waiting')) < 5
+          and child.subagent_level > 0 and child.status in ('queued','offered','running','waiting')) < ${MAX_LIVE_SUBAGENTS}
         then ${runs.inputText} else null end`,
         })
         .where(eq(runs.id, parentId)),
@@ -2470,8 +2475,10 @@ export const createRunsService = ({
    * it wakes nothing here. A hand-off to the parent's own agent is that agent's
    * own wake and wakes nothing, which ends chains of wakes; a subagent is the
    * same agent by design and does wake. A parent that is itself a subagent is not woken: a wake started without
-   * the subagent's scope would run with the agent's full access. A subagent the parent's cancellation
-   * cancels does not wake the cancelled parent. The woken run is a child of
+   * the subagent's scope would run with the agent's full access. A subagent the parent's own end
+   * cancels does not wake the ended parent, however the parent ended. A
+   * subagent whose end the parent already read through `subagent_status` or
+   * `wait_subagents` (a `run.result_read` event) does not wake it either. The woken run is a child of
    * the parent, one level deeper, so a chain of wakes ends at `MAX_RUN_DEPTH`.
    * A refused start leaves the child's end as it was.
    */
@@ -2487,7 +2494,8 @@ export const createRunsService = ({
         (child.subagentLevel === 0 && parent.agentId === child.agentId) ||
         (child.status === "cancelled" &&
           child.subagentLevel > 0 &&
-          parent.status === "cancelled")
+          !ACTIVE.includes(parent.status)) ||
+        (child.subagentLevel > 0 && (await resultRead(child)))
       ) {
         return;
       }
@@ -2524,6 +2532,7 @@ export const createRunsService = ({
               inputText: child.inputText,
               outcome: childOutcome(child),
               resultText: child.resultText,
+              sessionId: child.sessionId,
             }),
           },
           reply: parent.reply.kind === "a2a" ? { kind: "none" } : parent.reply,
@@ -3543,13 +3552,145 @@ export const createRunsService = ({
     return getRun(principal, started.runId);
   };
 
+  /** Whether the parent already read how this subagent ended. */
+  const resultRead = async (child: RunRecord): Promise<boolean> => {
+    const [read] = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(
+        and(
+          eq(events.runId, child.id),
+          eq(events.workspaceId, child.workspaceId),
+          eq(events.type, "run.result_read")
+        )
+      )
+      .limit(1);
+    return read !== undefined;
+  };
+
+  /**
+   * A subagent's parent saw how the child ended, so the child's wake would
+   * only repeat it. Records the read, which stops a wake not yet started, and
+   * cancels a wake that is still waiting behind the parent. Only the direct
+   * parent counts: it is the run a wake goes to.
+   */
+  const noteResultRead = async (
+    principal: Principal,
+    child: RunRecord,
+    summary: RunSummary
+  ): Promise<void> => {
+    if (
+      principal.kind !== "run" ||
+      child.parentRunId !== principal.runId ||
+      child.subagentLevel === 0 ||
+      !TERMINAL_STATUSES.includes(summary.status)
+    ) {
+      return;
+    }
+    const reader: Actor = { id: principal.runId, kind: "run" };
+    if (!(await resultRead(child))) {
+      await appendRunEvent(child, "run.result_read", reader);
+    }
+    const [wake] = await db
+      .select()
+      .from(runs)
+      .where(
+        and(
+          eq(runs.workspaceId, child.workspaceId),
+          eq(runs.requestId, `${HANDOFF_WAKE_PREFIX}${child.id}`),
+          inArray(runs.status, STARTING)
+        )
+      )
+      .limit(1);
+    if (wake) {
+      try {
+        await cancelOwnedRun(toRecord(wake), reader);
+      } catch (error) {
+        // The wake started meanwhile; it runs as before.
+        if (!(error instanceof ServiceError && error.code === "conflict")) {
+          throw error;
+        }
+      }
+    }
+  };
+
+  /** A subagent's summary for its parent, with a long result or error cut. */
+  const forParent = (summary: RunSummary): RunSummary => ({
+    ...summary,
+    error:
+      summary.error === null
+        ? null
+        : cutResultText(summary.error, readSessionHint(summary.sessionId)),
+    resultText:
+      summary.resultText === null
+        ? null
+        : cutResultText(summary.resultText, readSessionHint(summary.sessionId)),
+  });
+
   const subagentStatus = async (
     principal: Principal,
     id: string,
     waitMs = 0
   ) => {
-    await ownSubagent(principal, id);
-    return waitForRun(principal, id, waitMs);
+    const child = await ownSubagent(principal, id);
+    const summary = await waitForRun(principal, id, waitMs);
+    await noteResultRead(principal, child, summary);
+    return forParent(summary);
+  };
+
+  /**
+   * Waits until every listed subagent has ended or `waitMs` has passed, then
+   * returns each one's summary in the order asked. Every id must be one of the
+   * caller's own subagents, checked before any waiting.
+   */
+  const waitSubagents = async (
+    principal: Principal,
+    ids: string[],
+    waitMs = 0
+  ): Promise<RunSummary[]> => {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0 || unique.length > MAX_LIVE_SUBAGENTS) {
+      throw new ServiceError(
+        "invalid",
+        `Wait on 1 to ${MAX_LIVE_SUBAGENTS} subagents at a time`
+      );
+    }
+    const children: RunRecord[] = [];
+    let workspaceId = "";
+    for (const id of unique) {
+      // biome-ignore lint/performance/noAwaitInLoops: every id is checked before any waiting
+      const child = await ownSubagent(principal, id);
+      children.push(child);
+      ({ workspaceId } = child);
+    }
+    const deadline =
+      clock.now().getTime() + Math.min(Math.max(waitMs, 0), WAIT_MAX_MS);
+    // One query per poll: a Worker invocation has a bounded number of them.
+    for (;;) {
+      // biome-ignore lint/performance/noAwaitInLoops: polling is sequential by nature
+      const statuses = await db
+        .select({ status: runs.status })
+        .from(runs)
+        .where(
+          and(inArray(runs.id, unique), eq(runs.workspaceId, workspaceId))
+        );
+      const remaining = deadline - clock.now().getTime();
+      if (
+        remaining <= 0 ||
+        statuses.every((row) => TERMINAL_STATUSES.includes(row.status))
+      ) {
+        break;
+      }
+      await clock.sleep(Math.min(WAIT_POLL_MS, remaining));
+    }
+    const summaries: RunSummary[] = [];
+    for (const child of children) {
+      // biome-ignore lint/performance/noAwaitInLoops: each read is authorized and noted in turn
+      const summary = await getRun(principal, child.id);
+      await noteResultRead(principal, child, summary);
+      summaries.push(forParent(summary));
+    }
+    return summaries;
   };
 
   const messageSubagent = async (
@@ -3712,6 +3853,7 @@ export const createRunsService = ({
     subagentTools,
     sweepQueuedRuns,
     waitForRun,
+    waitSubagents,
   };
 };
 

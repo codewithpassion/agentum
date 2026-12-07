@@ -21,6 +21,12 @@ const ports = new Proxy(
       start: async () => run,
       status: async () => run,
       stop: async () => ({ ...run, status: "cancelled" }),
+      wait: async ({ ids }: { ids: string[] }) =>
+        ids.map((id) =>
+          id === "child"
+            ? { ...run, answer: "found it", status: "done" }
+            : { ...run, runId: id, sessionId: `${id}-session` }
+        ),
     },
   },
   {
@@ -74,6 +80,37 @@ test("disabled agents can still manage helpers without sending new work", () => 
   expect(offered).not.toContain("start_subagent");
   expect(offered).not.toContain("message_subagent");
   expect(offered).toContain("subagent_status");
+  expect(offered).toContain("wait_subagents");
   expect(offered).toContain("stop_subagent");
   expect(offered).toContain("list_subagents");
+});
+
+test("wait_subagents is offered only beside the other subagent tools", () => {
+  expect(names()).not.toContain("wait_subagents");
+  expect(names(false)).toContain("wait_subagents");
+  expect(names(true)).toContain("wait_subagents");
+});
+
+test("wait_subagents returns each child's state and answer, and takes at most five ids", async () => {
+  const server = createAgentumMcpServer(ports, { subagents: { start: true } });
+  const { client } = await connectClient(server);
+  const result = await client.callTool({
+    arguments: { ids: ["child", "slow"], waitMs: 1000 },
+    name: "wait_subagents",
+  });
+  expect(result.structuredContent).toMatchObject({
+    subagents: [
+      { answer: "found it", runId: "child", state: "done" },
+      { runId: "slow", state: "pending" },
+    ],
+  });
+  const [text] = result.content as { text: string }[];
+  expect(text?.text).toContain("child (done): found it");
+  expect(text?.text).toContain("slow (pending): Run slow is running.");
+  const tooMany = await client.callTool({
+    arguments: { ids: ["a", "b", "c", "d", "e", "f"] },
+    name: "wait_subagents",
+  });
+  expect(tooMany.isError).toBe(true);
+  await client.close();
 });
