@@ -72,6 +72,14 @@ export function PublicFooter() {
             GitHub →
           </a>
           {" · "}
+          <a className="df-footer-link" href="/privacy">
+            Privacy
+          </a>
+          {" · "}
+          <a className="df-footer-link" href="/terms">
+            Terms
+          </a>
+          {" · "}
           Runs on Cloudflare Workers
         </span>
       </div>

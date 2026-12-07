@@ -858,3 +858,40 @@
 .df-notice a:hover {
   color: var(--burnt-orange);
 }
+
+/* --- legal pages ----------------------------------------------------------- */
+
+.df-legal {
+  display: grid;
+  gap: 1rem;
+  color: var(--text-body);
+}
+
+.df-legal h2 {
+  margin: 1.5rem 0 0;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 900;
+  color: var(--text-primary);
+  text-transform: uppercase;
+}
+
+.df-legal p,
+.df-legal ul {
+  margin: 0;
+}
+
+.df-legal ul {
+  display: grid;
+  gap: 0.5rem;
+  padding-left: 1.25rem;
+  list-style: disc;
+}
+
+.df-legal a {
+  color: var(--electric-cyan);
+}
+
+.df-legal a:hover {
+  color: var(--burnt-orange);
+}

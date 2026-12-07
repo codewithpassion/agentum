@@ -15,7 +15,9 @@ import { Route as AcceptInvitationRouteImport } from './routes/accept-invitation
 import { Route as ChooseOrganizationRouteImport } from './routes/choose-organization'
 import { Route as DevLoginRouteImport } from './routes/dev-login'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as SignUpRouteImport } from './routes/sign-up'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as AppArtifactsRouteImport } from './routes/_app/artifacts'
 import { Route as AppAssistantRouteImport } from './routes/_app/assistant'
 import { Route as AppDeskRouteImport } from './routes/_app/desk'
@@ -88,9 +90,19 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SignUpRoute = SignUpRouteImport.update({
   id: '/sign-up',
   path: '/sign-up',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AppArtifactsRoute = AppArtifactsRouteImport.update({
@@ -314,7 +326,9 @@ export interface FileRoutesByFullPath {
   '/choose-organization': typeof ChooseOrganizationRoute
   '/dev-login': typeof DevLoginRoute
   '/login': typeof LoginRoute
+  '/privacy': typeof PrivacyRoute
   '/sign-up': typeof SignUpRoute
+  '/terms': typeof TermsRoute
   '/artifacts': typeof AppArtifactsRoute
   '/assistant': typeof AppAssistantRoute
   '/desk': typeof AppDeskRoute
@@ -364,7 +378,9 @@ export interface FileRoutesByTo {
   '/choose-organization': typeof ChooseOrganizationRoute
   '/dev-login': typeof DevLoginRoute
   '/login': typeof LoginRoute
+  '/privacy': typeof PrivacyRoute
   '/sign-up': typeof SignUpRoute
+  '/terms': typeof TermsRoute
   '/artifacts': typeof AppArtifactsRoute
   '/assistant': typeof AppAssistantRoute
   '/desk': typeof AppDeskRoute
@@ -415,7 +431,9 @@ export interface FileRoutesById {
   '/choose-organization': typeof ChooseOrganizationRoute
   '/dev-login': typeof DevLoginRoute
   '/login': typeof LoginRoute
+  '/privacy': typeof PrivacyRoute
   '/sign-up': typeof SignUpRoute
+  '/terms': typeof TermsRoute
   '/_app/artifacts': typeof AppArtifactsRoute
   '/_app/assistant': typeof AppAssistantRoute
   '/_app/desk': typeof AppDeskRoute
@@ -467,7 +485,9 @@ export interface FileRouteTypes {
     | '/choose-organization'
     | '/dev-login'
     | '/login'
+    | '/privacy'
     | '/sign-up'
+    | '/terms'
     | '/artifacts'
     | '/assistant'
     | '/desk'
@@ -517,7 +537,9 @@ export interface FileRouteTypes {
     | '/choose-organization'
     | '/dev-login'
     | '/login'
+    | '/privacy'
     | '/sign-up'
+    | '/terms'
     | '/artifacts'
     | '/assistant'
     | '/desk'
@@ -567,7 +589,9 @@ export interface FileRouteTypes {
     | '/choose-organization'
     | '/dev-login'
     | '/login'
+    | '/privacy'
     | '/sign-up'
+    | '/terms'
     | '/_app/artifacts'
     | '/_app/assistant'
     | '/_app/desk'
@@ -619,7 +643,9 @@ export interface RootRouteChildren {
   ChooseOrganizationRoute: typeof ChooseOrganizationRoute
   DevLoginRoute: typeof DevLoginRoute
   LoginRoute: typeof LoginRoute
+  PrivacyRoute: typeof PrivacyRoute
   SignUpRoute: typeof SignUpRoute
+  TermsRoute: typeof TermsRoute
   AArtifactIdRoute: typeof AArtifactIdRoute
   ConnectTokenRoute: typeof ConnectTokenRoute
   STokenRoute: typeof STokenRoute
@@ -669,11 +695,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/sign-up': {
       id: '/sign-up'
       path: '/sign-up'
       fullPath: '/sign-up'
       preLoaderRoute: typeof SignUpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_app/artifacts': {
@@ -1077,7 +1117,9 @@ const rootRouteChildren: RootRouteChildren = {
   ChooseOrganizationRoute: ChooseOrganizationRoute,
   DevLoginRoute: DevLoginRoute,
   LoginRoute: LoginRoute,
+  PrivacyRoute: PrivacyRoute,
   SignUpRoute: SignUpRoute,
+  TermsRoute: TermsRoute,
   AArtifactIdRoute: AArtifactIdRoute,
   ConnectTokenRoute: ConnectTokenRoute,
   STokenRoute: STokenRoute,
