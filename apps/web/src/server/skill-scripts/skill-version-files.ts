@@ -1,3 +1,4 @@
+import { scanSkillFiles } from "@repo/services/skill-scan";
 import type { SkillsStoreService } from "@repo/services/skills-store";
 import type { Principal } from "@repo/services/workspaces";
 import type { SkillVersionFiles } from "./run-skill-script.ts";
@@ -7,7 +8,8 @@ import type { SkillVersionFiles } from "./run-skill-script.ts";
  * script. The store decides what the run may read: an approved version of a
  * skill its agent owns or carries, and the agent's own proposals. Anything
  * else is "not found". When the agent owns a skill and carries another of the
- * same name, its own is the one meant.
+ * same name, its own is the one meant. A version made before the content scan
+ * has no stored findings, so its files are scanned here.
  */
 export const skillVersionFiles =
   (
@@ -31,8 +33,13 @@ export const skillVersionFiles =
       version,
       withContents: true,
     });
-    return shown.files.map((file) => ({
+    const files = shown.files.map((file) => ({
       bytes: file.content ?? new Uint8Array(),
       path: file.path,
     }));
+    return {
+      approved: shown.version.status === "approved",
+      files,
+      findings: shown.version.findings ?? scanSkillFiles(files),
+    };
   };

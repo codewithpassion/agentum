@@ -26,10 +26,12 @@ import type {
 } from "#/integrations/trpc/types";
 import { errorMessage } from "#/lib/error-message";
 import { SkillDiff } from "./skill-diff.tsx";
+import { SkillScanFindings } from "./skill-scan.tsx";
 import {
   type AgentNames,
   authorLabel,
   saveBase64File,
+  scanSummary,
   statusLabel,
   versionLabel,
 } from "./skills-logic.ts";
@@ -307,6 +309,7 @@ function VersionRow({
           ? null
           : ` · based on ${versionLabel(version.parent)}`}
       </p>
+      <VersionScanLine findings={version.findings} />
       <div className="flex flex-wrap gap-2">
         <Button
           data-testid="skill-version-download"
@@ -332,6 +335,25 @@ function VersionRow({
         ) : null}
       </div>
     </li>
+  );
+}
+
+/** The scan's counts under a version, with the critical ones marked. */
+function VersionScanLine({ findings }: { findings: SkillVersion["findings"] }) {
+  const summary = scanSummary(findings);
+  if (summary === null) {
+    return null;
+  }
+  const critical = findings?.some((finding) => finding.severity === "critical");
+  return (
+    <p
+      className={
+        critical ? "text-destructive text-sm" : "text-muted-foreground text-sm"
+      }
+      data-testid="skill-version-scan"
+    >
+      {summary}
+    </p>
   );
 }
 
@@ -485,6 +507,8 @@ function ReviewPanel({
           {authorLabel(version.author, agentNames)}
         </p>
       </header>
+
+      <SkillScanFindings findings={version.findings} />
 
       {loadError === undefined ? null : (
         <p className="text-destructive text-sm" role="alert">

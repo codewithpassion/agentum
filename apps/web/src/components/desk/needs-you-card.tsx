@@ -20,6 +20,8 @@ import type {
   RequestView,
 } from "#/components/requests/request-card-logic.ts";
 import { AgentTile } from "#/components/shell/agent-tile.tsx";
+import { SkillScanFindings } from "#/components/skills/skill-scan.tsx";
+import type { ProposedVersion } from "#/components/skills/skills-logic.ts";
 import { SpendPause } from "#/components/spend/spend-pause-card.tsx";
 import { Button, buttonVariants } from "#/components/ui/button.tsx";
 import { SuggestionReview } from "#/components/wiki-suggestions/suggestion-review.tsx";
@@ -210,7 +212,7 @@ interface NeedsYouBodyProps {
   request: RequestView | null;
   /** Replaces an approval's raw "Use <tool>" line. */
   title?: string;
-  version: { number: number; skillId: string } | null;
+  version: ProposedVersion | null;
 }
 
 /** What a Needs you card asks, by kind. The desk and the rail pane both draw it. */
@@ -275,6 +277,9 @@ export function NeedsYouBody({
       return (
         <div className="flex flex-col gap-3">
           <CardSummary card={card} />
+          {card.needsYouKind === "skill_proposal" && version !== null ? (
+            <SkillScanFindings findings={version.findings} limit={3} />
+          ) : null}
           <ProposalActions
             card={card}
             onChanged={onChanged}
@@ -324,7 +329,7 @@ export function NeedsYouCard({
   onAnswer: (view: RequestView, payload: AnswerPayload) => Promise<void>;
   onChanged: () => void;
   request: RequestView | null;
-  version: { number: number; skillId: string } | null;
+  version: ProposedVersion | null;
 }) {
   return (
     <section

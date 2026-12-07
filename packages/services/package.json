@@ -132,6 +132,8 @@
     "./secrets/rules": "./src/secrets/rules.ts",
     "./secrets/scrub": "./src/secrets/scrub.ts",
     "./sessions": "./src/sessions.ts",
+    "./skill-scan": "./src/skill-scan/scan.ts",
+    "./skill-scan/types": "./src/skill-scan/types.ts",
     "./skills": "./src/skills.ts",
     "./skills-store": "./src/skills-store.ts",
     "./skills-store/memory": "./src/skills-store/memory.ts",

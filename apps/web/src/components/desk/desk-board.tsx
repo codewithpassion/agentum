@@ -8,17 +8,12 @@ import type {
   AnswerPayload,
   RequestView,
 } from "#/components/requests/request-card-logic.ts";
+import type { ProposedVersion } from "#/components/skills/skills-logic.ts";
 import { Button } from "#/components/ui/button.tsx";
 import type { DeskView } from "#/integrations/trpc/types.ts";
 import { DeskCardView } from "./desk-card.tsx";
 import { DeskLaneColumn } from "./desk-lane.tsx";
 import { NeedsYouCard } from "./needs-you-card.tsx";
-
-/** The skill version a proposal card stands for. */
-export interface ProposedVersion {
-  number: number;
-  skillId: string;
-}
 
 /** How many Done cards a phone shows before "Show more". */
 const DONE_PREVIEW = 5;

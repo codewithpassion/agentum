@@ -4,6 +4,7 @@ import {
   type Extension,
   type ToolExecutionResult,
 } from "@earendil-works/pi-durable";
+import type { ScanFinding } from "@repo/services/skill-scan/types";
 import type { SkillSummary, SkillsPort } from "../pi-run-skills.ts";
 import {
   type SandboxFile,
@@ -29,11 +30,46 @@ export interface ScriptLimits {
   timeoutMs: number;
 }
 
-/** Reads the files of one version of a skill, paths relative to the skill folder, SKILL.md included. Rejects when the run may not read that version. */
+/** One version of a skill as the test path runs it. */
+export interface SkillVersionRead {
+  approved: boolean;
+  /** Paths relative to the skill folder, SKILL.md included. */
+  files: SandboxFile[];
+  /** The version's content scan. */
+  findings: readonly Pick<ScanFinding, "rule" | "severity">[];
+}
+
+/** Reads one version of a skill. Rejects when the run may not read that version. */
 export type SkillVersionFiles = (
   skill: string,
   version: number
-) => Promise<SandboxFile[]>;
+) => Promise<SkillVersionRead>;
+
+/**
+ * Why a version must run without the run's secrets, or null when it may have
+ * them. A version no person approved, whose scan found something critical,
+ * gets none: no person has looked at it, and the scan says it may take them.
+ */
+export const withheldSecretsNote = (
+  skill: string,
+  version: number,
+  read: Pick<SkillVersionRead, "approved" | "findings">
+): string | null => {
+  if (read.approved) {
+    return null;
+  }
+  const critical = [
+    ...new Set(
+      read.findings
+        .filter((finding) => finding.severity === "critical")
+        .map((finding) => finding.rule)
+    ),
+  ];
+  if (critical.length === 0) {
+    return null;
+  }
+  return `Ran with no secrets: version ${version} of ${skill} is not approved and its content scan found critical problems (${critical.join(", ")}). Once a person approves it, it runs with the agent's secrets.`;
+};
 
 /** The sentences of the tool's guidance that depend on where the script runs. */
 export interface ScriptTexts {
@@ -251,15 +287,16 @@ export const skillScriptsExtension = (
       ? ""
       : " To test a version that is not approved yet (for example one you proposed), pass its number as version; the skill need not be in the catalog. Without version the approved version runs.";
 
-  /** Runs the entry with the granted secrets, if any, and describes the result. */
+  /** Runs the entry with the granted secrets, if any and unless `withhold` is set, and describes the result. */
   const runScript = async (
     skill: string,
     entry: string,
     files: SandboxFile[],
-    argv: string[]
+    argv: string[],
+    withhold = false
   ): Promise<ToolExecutionResult> => {
     let granted: Awaited<ReturnType<ScriptSecrets["forRun"]>> | undefined;
-    if (secrets !== undefined) {
+    if (secrets !== undefined && !withhold) {
       try {
         granted = await secrets.forRun();
       } catch (error) {
@@ -287,6 +324,51 @@ export const skillScriptsExtension = (
     );
   };
 
+  /** Runs a script of one version, which may not be approved. A critical unapproved version gets no secrets. */
+  const runVersion = async (
+    read: SkillVersionFiles,
+    skill: string,
+    version: number,
+    path: string,
+    argv: string[]
+  ): Promise<ToolExecutionResult> => {
+    let found: SkillVersionRead;
+    try {
+      found = await read(skill, version);
+    } catch (error) {
+      return textResult(
+        `Could not read version ${version} of ${skill}: ${errorText(error)}`,
+        true
+      );
+    }
+    const checked = entryFor(
+      skill,
+      found.files.map((file) => file.path),
+      path
+    );
+    if ("problem" in checked) {
+      return textResult(checked.problem, true);
+    }
+    const note =
+      secrets === undefined ? null : withheldSecretsNote(skill, version, found);
+    const result = await runScript(
+      skill,
+      checked.entry,
+      found.files,
+      argv,
+      note !== null
+    );
+    return note === null
+      ? result
+      : {
+          ...result,
+          output: [
+            { text: `${note}\n\n`, type: "text" },
+            ...(result.output ?? []),
+          ],
+        };
+  };
+
   const run = defineTool({
     description: `Runs a skill's TypeScript or JavaScript script and returns its exit code, stdout and stderr. Give the path relative to the skill folder, as activate_skill lists it. args become process.argv from index 2. ${texts.capabilities}${versionSentence}`,
     execute: async (args) => {
@@ -311,24 +393,13 @@ export const skillScriptsExtension = (
         }
         return runScript(skill.name, checked.entry, files, args.args ?? []);
       }
-      let files: SandboxFile[];
-      try {
-        files = await versions(args.skill, version);
-      } catch (error) {
-        return textResult(
-          `Could not read version ${version} of ${args.skill}: ${errorText(error)}`,
-          true
-        );
-      }
-      const checked = entryFor(
+      return runVersion(
+        versions,
         args.skill,
-        files.map((file) => file.path),
-        args.path
+        version,
+        args.path,
+        args.args ?? []
       );
-      if ("problem" in checked) {
-        return textResult(checked.problem, true);
-      }
-      return runScript(args.skill, checked.entry, files, args.args ?? []);
     },
     name: TOOL_NAME,
     parameters:

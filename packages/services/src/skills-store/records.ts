@@ -1,6 +1,7 @@
 import type { skillSources, skillVersions } from "@repo/db/schema/skills";
 import type { SkillAuthorKind, SkillVersionStatus } from "@repo/db/shared";
 import { z } from "zod";
+import { SCAN_SEVERITIES, type ScanFinding } from "../skill-scan/types.ts";
 
 export const MESSAGE_MAX = 500;
 
@@ -109,6 +110,8 @@ export interface VersionRecord {
   approvedBy: string | null;
   author: { id: string; kind: SkillAuthorKind; runId: string | null };
   createdAt: string;
+  /** The advisory content scan, most severe first. Null for a version made before the scan existed. */
+  findings: ScanFinding[] | null;
   id: string;
   message: string;
   number: number;
@@ -166,11 +169,41 @@ export interface MigrationResult {
 
 type VersionRow = typeof skillVersions.$inferSelect;
 
+const storedScanSchema = z.object({
+  findings: z.array(
+    z.object({
+      file: z.string(),
+      line: z.int(),
+      reason: z.string(),
+      rule: z.string(),
+      severity: z.enum(SCAN_SEVERITIES),
+    })
+  ),
+  scanner: z.string(),
+});
+
+/** What `skill_versions.scan` holds. */
+export type StoredScan = z.infer<typeof storedScanSchema>;
+
+/** The stored scan of a version, or null when it has none or it can't be read. */
+export const readScan = (value: string | null): StoredScan | null => {
+  if (value === null) {
+    return null;
+  }
+  try {
+    const parsed = storedScanSchema.safeParse(JSON.parse(value) as unknown);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+};
+
 export const toVersionRecord = (row: VersionRow): VersionRecord => ({
   approvedAt: row.approvedAt,
   approvedBy: row.approvedBy,
   author: { id: row.authorId, kind: row.authorKind, runId: row.authorRunId },
   createdAt: row.createdAt,
+  findings: readScan(row.scan)?.findings ?? null,
   id: row.id,
   message: row.message,
   number: row.number,

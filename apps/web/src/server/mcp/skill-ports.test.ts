@@ -436,9 +436,10 @@ test("a run is refused approve, reject, assign, unassign and pin, and its commit
     composed.services.skillsStore,
     await runOf(agent.id)
   );
-  expect((await readable("shared", 1)).map((file) => file.path)).toContain(
-    "SKILL.md"
-  );
+  const sharedV1 = await readable("shared", 1);
+  expect(sharedV1.files.map((file) => file.path)).toContain("SKILL.md");
+  expect(sharedV1.approved).toBe(true);
+  expect(sharedV1.findings).toEqual([]);
   await person.close();
   await run.close();
   await otherRun.close();
