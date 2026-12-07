@@ -22,7 +22,7 @@ export const HIT_CLOSE = "\u0003";
 /** Tokens the default tokenizer keeps: anything with a letter or digit. */
 const WORD = /[\p{L}\p{N}]/u;
 const WHITESPACE = /\s+/u;
-/** Control characters and lone surrogates, which break an FTS5 string even inside quotes. */
+/** NUL and lone surrogates break an FTS5 string even inside quotes; other control characters are word breaks anyway. */
 const UNQUOTABLE = /[\p{Cc}\p{Cs}]/gu;
 
 /**
