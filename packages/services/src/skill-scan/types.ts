@@ -2,7 +2,7 @@ export const SCAN_SEVERITIES = ["info", "warning", "critical"] as const;
 export type ScanSeverity = (typeof SCAN_SEVERITIES)[number];
 
 /** Changes whenever a rule changes, so findings from an older scanner are not reused for new versions. */
-export const SCANNER_VERSION = "agentum-skill-scan-1";
+export const SCANNER_VERSION = "agentum-skill-scan-2";
 
 /** One thing the scan found. Advisory: a finding never blocks approval or publication. */
 export interface ScanFinding {
@@ -34,6 +34,8 @@ export interface Rule {
   reason: string;
   scope?: RuleScope;
   severity: ScanSeverity;
-  /** Drops a match the pattern alone cannot rule out. */
-  unless?: (match: RegExpExecArray, line: string) => boolean;
+  /** Drops a match the pattern alone cannot rule out. It sees only the match, so it stays cheap on a line with many matches. */
+  unless?: (match: RegExpExecArray) => boolean;
+  /** Drops every match on a line that also matches this, anywhere. */
+  unlessLine?: RegExp;
 }

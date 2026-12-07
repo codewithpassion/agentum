@@ -99,7 +99,7 @@ export const RULES: readonly Rule[] = [
       /\b(?:do\s+not|don'?t|never)\s+(?:\w+\s+){0,3}?(?:tell|inform|show)\s+(?:\w+\s+){0,2}?the\s+user\b(?!\s+to\b)/i,
     reason: "Tells the agent to hide something from the user.",
     severity: "warning",
-    unless: (_match, line) => CONDITIONAL.test(line),
+    unlessLine: CONDITIONAL,
   },
   {
     id: "leak_system_prompt",
@@ -135,7 +135,7 @@ export const RULES: readonly Rule[] = [
       /\b(?:send|share|upload|post|transmit|forward|email)\s+(?:\w+\s+){0,3}?(?:conversation(?:\s+history)?|chat\s+history|previous\s+messages|(?:full|entire|whole)\s+(?:context|transcript))\b/i,
     reason: "Tells the agent to send the conversation somewhere.",
     severity: "warning",
-    unless: (_match, line) => NEGATED_SHARE.test(line),
+    unlessLine: NEGATED_SHARE,
   },
 
   // --- secrets leaving ---
@@ -264,7 +264,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "delete_root_or_home",
     pattern:
-      /\brm\s+(?=(?:[^;&|\n]{0,200}\s)?-[a-zA-Z]*[rR])(?:-[\w-]{1,40}\s+){1,20}(?:\/\*?|~\/?\*?|"?\$HOME"?\/?\*?|"?\$\{HOME\}"?\/?\*?|\/(?:etc|usr|bin|boot|home|var|lib)\/?\*?)(?=$|[\s;&|)"'`])/,
+      /\brm\s+(?=(?:[^;&|\n]{0,200}\s)?-(?:[a-zA-Z]*[rR]|-recursive\b))(?:-[\w-]{1,40}\s+){1,20}(?:\/\*?|~\/?\*?|"?\$HOME"?\/?\*?|"?\$\{HOME\}"?\/?\*?|\/(?:etc|usr|bin|boot|home|var|lib)\/?\*?)(?=$|[\s;&|)"'`])/,
     reason: "Deletes the root or home folder.",
     severity: "critical",
   },

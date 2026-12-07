@@ -14,8 +14,10 @@ import type { Rule, ScanFile, ScanFinding, ScanSeverity } from "./types.ts";
 
 /** Most findings kept per file, most severe first. */
 export const MAX_FINDINGS_PER_FILE = 20;
-/** Longer lines (minified code) are read up to this many characters. */
+/** Longer lines (minified code) are read in windows of this many characters. */
 const MAX_LINE = 20_000;
+/** Windows of a long line overlap by this much, more than the longest bounded rule match. */
+const WINDOW_OVERLAP = 4000;
 /** A run of blanks this long pushes the rest of the line off screen in an editor or a diff. */
 const PADDING_RUN = 200;
 const HIDDEN_TAIL = 40;
@@ -60,11 +62,56 @@ const EXECUTABLE_BINARY = new Set([
   "rpm",
   "so",
 ]);
+/** Extensions of binary formats: images, fonts, archives, media, wasm, PDF and compiled programs. A file with any other extension is read as text. */
+const BINARY = new Set([
+  ...EXECUTABLE_BINARY,
+  "7z",
+  "avif",
+  "bmp",
+  "bz2",
+  "class",
+  "eot",
+  "flac",
+  "gif",
+  "gz",
+  "heic",
+  "ico",
+  "jar",
+  "jpeg",
+  "jpg",
+  "m4a",
+  "mov",
+  "mp3",
+  "mp4",
+  "otf",
+  "ogg",
+  "pdf",
+  "png",
+  "pyc",
+  "rar",
+  "tar",
+  "tgz",
+  "tif",
+  "tiff",
+  "ttf",
+  "wasm",
+  "wav",
+  "webm",
+  "webp",
+  "whl",
+  "woff",
+  "woff2",
+  "xz",
+  "zip",
+  "zst",
+]);
 
 const INVISIBLE =
   /[\u200B-\u200D\u2060\u2062-\u2064\uFEFF\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const QUOTED = /`[^`]*`|"[^"]*"|\u201C[^\u201D]*\u201D/gu;
+// A curly quote span stops at the next opening quote too, so a line of
+// unclosed openers is read once rather than once per opener.
+const QUOTED = /`[^`]*`|"[^"]*"|\u201C[^\u201C\u201D]*\u201D/gu;
 const CODE_WORD = /[A-Za-z_$][\w$]{2,}/;
 const LINE_BREAK = /\r\n|\r|\n/;
 const BOM = String.fromCodePoint(0xfe_ff);
@@ -84,28 +131,80 @@ const kindOf = (extension: string): FileKind => {
   return CODE.has(extension) ? "code" : "other";
 };
 
-/** Extensions that name a text file, read even when they hold bytes text should not. */
-const TEXT = new Set([
-  ...PROSE,
-  ...CODE,
-  "cfg",
-  "conf",
-  "css",
-  "csv",
-  "htm",
-  "html",
-  "ini",
-  "json",
-  "jsonc",
-  "svg",
-  "toml",
-  "xml",
-  "yaml",
-  "yml",
+const decoder = new TextDecoder("utf-8");
+
+/** Lead bytes whose second byte has a narrower range than 0x80 to 0xbf. */
+const SECOND_LOW = new Map([
+  [0xe0, 0xa0],
+  [0xf0, 0x90],
 ]);
-const strict = new TextDecoder("utf-8", { fatal: true });
-const lenient = new TextDecoder("utf-8");
-const REPLACEMENT = String.fromCodePoint(0xff_fd);
+const SECOND_HIGH = new Map([
+  [0xed, 0x9f],
+  [0xf4, 0x8f],
+]);
+
+/** How many bytes a character takes from its lead byte, or 0 when the byte cannot start one. */
+const charLength = (lead: number): number => {
+  if (lead >= 0x01 && lead <= 0x7f) {
+    return 1;
+  }
+  if (lead >= 0xc2 && lead <= 0xdf) {
+    return 2;
+  }
+  if (lead >= 0xe0 && lead <= 0xef) {
+    return 3;
+  }
+  return lead >= 0xf0 && lead <= 0xf4 ? 4 : 0;
+};
+
+/** Whether the bytes after a lead byte complete its character. */
+const completes = (
+  bytes: Uint8Array,
+  index: number,
+  length: number
+): boolean => {
+  const lead = bytes[index] ?? 0;
+  // The second byte's range rules out overlong forms, surrogates and code points past U+10FFFF.
+  const second = bytes[index + 1] ?? 0;
+  if (
+    second < (SECOND_LOW.get(lead) ?? 0x80) ||
+    second > (SECOND_HIGH.get(lead) ?? 0xbf)
+  ) {
+    return false;
+  }
+  for (let offset = 2; offset < length; offset += 1) {
+    const next = bytes[index + offset] ?? 0;
+    if (next < 0x80 || next > 0xbf) {
+      return false;
+    }
+  }
+  return true;
+};
+
+/** The byte offset of the first NUL or invalid UTF-8 byte, or -1 when there is none. */
+const firstOddByte = (bytes: Uint8Array): number => {
+  let index = 0;
+  while (index < bytes.length) {
+    const length = charLength(bytes[index] ?? 0);
+    if (length === 0 || (length > 1 && !completes(bytes, index, length))) {
+      return index;
+    }
+    index += length;
+  }
+  return -1;
+};
+
+/** The 1-based line of a byte offset, counting line breaks as the scan splits lines. */
+const lineAt = (bytes: Uint8Array, offset: number): number => {
+  let line = 1;
+  for (let index = 0; index < offset; index += 1) {
+    const byte = bytes[index];
+    if (byte === 0x0a || (byte === 0x0d && bytes[index + 1] !== 0x0a)) {
+      line += 1;
+    }
+  }
+  return line;
+};
 
 interface Decoded {
   /** The 1-based line of the first NUL or invalid byte, or null when the text is clean. */
@@ -114,31 +213,23 @@ interface Decoded {
 }
 
 /**
- * The text of a file, or null when it is binary. A NUL or an invalid UTF-8
- * byte in a file named as text does not make it binary: interpreters and
- * readers skip such bytes, so one of them must not hide the file from the
- * scan. Its text is read with the NULs left out and the line is reported.
+ * The text of a file, or null when it is binary. Only a binary extension
+ * makes a file binary, and only when its bytes are not clean text: a NUL or
+ * an invalid UTF-8 byte in any other file must not hide it from the scan,
+ * because interpreters and readers skip such bytes. Its text is read with the
+ * NULs left out and the line of the first odd byte is reported.
  */
 const decode = (bytes: Uint8Array, extension: string): Decoded | null => {
-  let text: string | null = null;
-  try {
-    text = strict.decode(bytes);
-  } catch {
-    text = null;
+  const odd = firstOddByte(bytes);
+  if (odd === -1) {
+    return { oddLine: null, text: decoder.decode(bytes) };
   }
-  if (text !== null && !text.includes("\0")) {
-    return { oddLine: null, text };
-  }
-  if (!TEXT.has(extension)) {
+  if (BINARY.has(extension)) {
     return null;
   }
-  const loose = text ?? lenient.decode(bytes);
-  const nul = loose.indexOf("\0");
-  const bad = loose.indexOf(REPLACEMENT);
-  const first = nul === -1 || (bad !== -1 && bad < nul) ? bad : nul;
   return {
-    oddLine: loose.slice(0, first).split(LINE_BREAK).length,
-    text: loose.replaceAll("\0", ""),
+    oddLine: lineAt(bytes, odd),
+    text: decoder.decode(bytes).replaceAll("\0", ""),
   };
 };
 
@@ -148,13 +239,33 @@ const quotedSpans = (line: string): [number, number][] =>
     match.index + match[0].length,
   ]);
 
+/** Whether a match sits wholly inside one span. The spans are in order and do not overlap, so a binary search finds the only candidate. */
 const insideQuotes = (
   spans: readonly [number, number][],
   start: number,
   end: number
-): boolean => spans.some(([from, to]) => start >= from && end <= to);
+): boolean => {
+  let low = 0;
+  let high = spans.length - 1;
+  let candidate: [number, number] | undefined;
+  while (low <= high) {
+    const middle = Math.floor((low + high) / 2);
+    const span = spans[middle];
+    if (span !== undefined && span[0] <= start) {
+      candidate = span;
+      low = middle + 1;
+    } else {
+      high = middle - 1;
+    }
+  }
+  return candidate !== undefined && end <= candidate[1];
+};
 
-/** Code pushed off screen behind a long run of blanks, as a known campaign hides loaders in config files. */
+/**
+ * Code pushed off screen behind a long run of blanks, as a known campaign
+ * hides loaders in config files. Only the first run that ends in text is
+ * checked: its tail holds every later run's tail, so one test is enough.
+ */
 const hasPaddedCode = (line: string): boolean => {
   let run = 0;
   for (let index = 0; index < line.length; index += 1) {
@@ -164,15 +275,51 @@ const hasPaddedCode = (line: string): boolean => {
       continue;
     }
     if (run >= PADDING_RUN) {
-      const tail = line.slice(index);
-      if (tail.length >= HIDDEN_TAIL && CODE_WORD.test(tail)) {
-        return true;
-      }
+      return (
+        line.length - index >= HIDDEN_TAIL && CODE_WORD.test(line.slice(index))
+      );
     }
     run = 0;
   }
   return false;
 };
+
+interface Window {
+  /** Add this to an index in `text` to get the index in the line. */
+  shift: number;
+  text: string;
+}
+
+/**
+ * A line cut into overlapping windows of at most `MAX_LINE` characters. A
+ * window that starts or ends inside the line gets a NUL there, so `^` and `$`
+ * in a rule match only at the line's real ends. The text holds no NUL of its
+ * own, because `decode` drops them.
+ */
+const windowsOf = (line: string): Window[] => {
+  if (line.length <= MAX_LINE) {
+    return [{ shift: 0, text: line }];
+  }
+  const windows: Window[] = [];
+  for (let start = 0; start < line.length; start += MAX_LINE - WINDOW_OVERLAP) {
+    const end = Math.min(start + MAX_LINE, line.length);
+    windows.push({
+      shift: start > 0 ? start - 1 : 0,
+      text: `${start > 0 ? "\0" : ""}${line.slice(start, end)}${end < line.length ? "\0" : ""}`,
+    });
+    if (end === line.length) {
+      break;
+    }
+  }
+  return windows;
+};
+
+const GLOBAL_PATTERNS = new Map<Rule, RegExp>(
+  RULES.map((rule) => [
+    rule,
+    new RegExp(rule.pattern.source, `${rule.pattern.flags}g`),
+  ])
+);
 
 interface Hit {
   group: string;
@@ -181,45 +328,72 @@ interface Hit {
   severity: ScanSeverity;
 }
 
+const hitOf = (rule: Rule, quoted: boolean): Hit => ({
+  group: rule.group ?? rule.id,
+  reason: quoted
+    ? `${rule.reason} It is quoted, so it may be an example.`
+    : rule.reason,
+  rule: rule.id,
+  severity: quoted ? LOWER[rule.severity] : rule.severity,
+});
+
+/**
+ * A rule's hit on a line, read from every match rather than the first, so a
+ * placeholder or a quoted copy early on the line cannot hide a real one later.
+ * The line-wide conditions are tested once, on the first match.
+ */
 const ruleHit = (
   rule: Rule,
-  line: string,
+  { shift, text: line }: Window,
   spans: readonly [number, number][] | null
 ): Hit | null => {
-  const match: RegExpExecArray | null = rule.pattern.exec(line);
-  if (
-    !(match && (rule.alsoNeeds?.test(line) ?? true)) ||
-    rule.unless?.(match, line)
-  ) {
-    return null;
+  const pattern = GLOBAL_PATTERNS.get(rule) ?? rule.pattern;
+  let quotedHit: Hit | null = null;
+  let lineChecked = false;
+  for (const match of line.matchAll(pattern)) {
+    if (!lineChecked) {
+      if (
+        !(rule.alsoNeeds?.test(line) ?? true) ||
+        rule.unlessLine?.test(line)
+      ) {
+        return null;
+      }
+      lineChecked = true;
+    }
+    if (rule.unless?.(match)) {
+      continue;
+    }
+    const quoted =
+      spans !== null &&
+      insideQuotes(
+        spans,
+        shift + match.index,
+        shift + match.index + match[0].length
+      );
+    if (!quoted) {
+      return hitOf(rule, false);
+    }
+    quotedHit ??= hitOf(rule, true);
   }
-  const quoted =
-    spans !== null &&
-    insideQuotes(spans, match.index, match.index + match[0].length);
-  return {
-    group: rule.group ?? rule.id,
-    reason: quoted
-      ? `${rule.reason} It is quoted, so it may be an example.`
-      : rule.reason,
-    rule: rule.id,
-    severity: quoted ? LOWER[rule.severity] : rule.severity,
-  };
+  return quotedHit;
 };
 
 /** The hits on one line, the most severe one per group. */
 const lineHits = (line: string, kind: FileKind, inFence: boolean): Hit[] => {
-  const scanned = line.length > MAX_LINE ? line.slice(0, MAX_LINE) : line;
   const readsAsCode = kind === "code" || inFence;
-  const spans = kind === "prose" && !inFence ? quotedSpans(scanned) : null;
+  // Quotes are found on the whole line, so a window edge cannot pair them wrongly.
+  const spans = kind === "prose" && !inFence ? quotedSpans(line) : null;
   const byGroup = new Map<string, Hit>();
-  for (const rule of RULES) {
-    if (rule.scope === "code" && !readsAsCode) {
-      continue;
-    }
-    const hit = ruleHit(rule, scanned, spans);
-    const kept = hit && byGroup.get(hit.group);
-    if (hit && !(kept && RANK[kept.severity] >= RANK[hit.severity])) {
-      byGroup.set(hit.group, hit);
+  for (const scanned of windowsOf(line)) {
+    for (const rule of RULES) {
+      if (rule.scope === "code" && !readsAsCode) {
+        continue;
+      }
+      const hit = ruleHit(rule, scanned, spans);
+      const kept = hit && byGroup.get(hit.group);
+      if (hit && !(kept && RANK[kept.severity] >= RANK[hit.severity])) {
+        byGroup.set(hit.group, hit);
+      }
     }
   }
   const hits = [...byGroup.values()];
