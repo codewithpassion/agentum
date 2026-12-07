@@ -309,22 +309,23 @@ export const createSlackRequests = ({
 
   /**
    * A DM from the agent's app to the person the run is for, or to the agent's
-   * owner when the run is for nobody (a routine, a trigger, mail) or that
-   * person has no Slack link. The first Slack team where the person is linked
-   * and the agent has an installed app is used.
+   * owner when the run is for nobody (a routine, a trigger, mail). A run for a
+   * person never goes to the owner: it may come from that person's private
+   * chat, which the owner cannot see. The first Slack team where the person is
+   * linked and the agent has an installed app is used.
    */
   const dmDestination = async (run: {
     agentId: string;
     onBehalfOfUserId: string | null;
     workspaceId: string;
   }): Promise<Destination | null> => {
-    const agent = await findAgent(db, {
-      id: run.agentId,
-      workspaceId: run.workspaceId,
-    });
+    const agent =
+      run.onBehalfOfUserId === null
+        ? await findAgent(db, { id: run.agentId, workspaceId: run.workspaceId })
+        : null;
     return await dmDestinationFor(db, clientOf, {
       agentId: run.agentId,
-      userIds: [run.onBehalfOfUserId, agent ? effectiveOwner(agent) : null],
+      userIds: [run.onBehalfOfUserId ?? (agent ? effectiveOwner(agent) : null)],
       workspaceId: run.workspaceId,
     });
   };

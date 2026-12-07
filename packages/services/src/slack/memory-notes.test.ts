@@ -233,11 +233,11 @@ test("nothing goes to Slack when the note applies", async () => {
   expect(calls).toEqual([]);
 });
 
-test("a note from a run started in a Slack thread is posted in that thread", async () => {
-  await setLevel("ask_first");
+const startInThread = (onBehalfOfUserId: string) =>
   world.db
     .update(runs)
     .set({
+      onBehalfOfUserId,
       reply: JSON.stringify({
         channel: THREAD_CHANNEL,
         kind: "slack",
@@ -248,12 +248,30 @@ test("a note from a run started in a Slack thread is posted in that thread", asy
     .where(eq(runs.id, RUN.room))
     .run();
 
+test("a note from a run the owner started in a Slack thread is posted in that thread", async () => {
+  await setLevel("ask_first");
+  startInThread(OWNER);
+
   await world.service.add(run(RUN.room), note);
 
   expect(callsTo("conversations.open")).toEqual([]);
   const [posted] = callsTo("chat.postMessage");
   expect(posted?.body?.channel).toBe(THREAD_CHANNEL);
   expect(posted?.body?.thread_ts).toBe(THREAD_TS);
+});
+
+test("a shared note from a thread another member started goes to the owner's DM, since only the owner may decide it", async () => {
+  await setLevel("ask_first");
+  startInThread(USER_B);
+
+  await world.service.add(run(RUN.room), note);
+
+  expect(callsTo("conversations.open").map((call) => call.body?.users)).toEqual(
+    [OWNER_SLACK]
+  );
+  const [posted] = callsTo("chat.postMessage");
+  expect(posted?.body?.channel).toBe(`${DM_CHANNEL}_${OWNER_SLACK}`);
+  expect(posted?.body?.thread_ts).toBeUndefined();
 });
 
 test("a private note goes by DM to the person it belongs to, never to the owner", async () => {

@@ -552,10 +552,9 @@ test("a run for nobody (a routine, a trigger, mail) DMs the agent's owner", asyn
   );
 });
 
-test("a run for a person with no Slack link DMs the owner, who falls back to the agent's maker", async () => {
-  seedRun(null, "u_unlinked");
+test("a run for nobody DMs the agent's maker when it has no owner set", async () => {
+  seedRun(null, null);
   seedRequest();
-  // The agent has no owner set, so its maker answers for it.
   linkSlackUser(LINKED_SLACK_ID, CLERK_USER);
 
   await gateway.onEvent(eventOf("request.opened", REQUEST));
@@ -563,6 +562,17 @@ test("a run for a person with no Slack link DMs the owner, who falls back to the
   const opened = callsTo("conversations.open");
   expect(opened.map((call) => field(call, "users"))).toEqual([LINKED_SLACK_ID]);
   expect(callsTo("chat.postMessage")).toHaveLength(1);
+});
+
+test("a run for a person with no Slack link is not sent to the owner", async () => {
+  seedRun(null, "u_unlinked");
+  seedRequest();
+  linkSlackUser(LINKED_SLACK_ID, CLERK_USER);
+
+  await gateway.onEvent(eventOf("request.opened", REQUEST));
+
+  expect(callsTo("conversations.open")).toHaveLength(0);
+  expect(callsTo("chat.postMessage")).toHaveLength(0);
 });
 
 test("posts nothing when the agent's Slack app is not installed", async () => {

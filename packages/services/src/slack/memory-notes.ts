@@ -109,27 +109,41 @@ export const createSlackMemoryNotes = ({
     return row ?? null;
   };
 
-  /** The Slack thread the note's run was started in, when it was started in Slack. */
+  /**
+   * The Slack thread the note's run was started in, when it was started in
+   * Slack by someone who may decide the note: the owner or the backup owner.
+   * Anyone else in the thread would only be refused, and the owner would
+   * never see the card, so it goes to the owner's DM instead.
+   */
   const threadOf = async (
     row: ChangeRow,
-    agentId: string
+    agent: {
+      backupUserId: string | null;
+      createdBy: string;
+      id: string;
+      ownerUserId: string | null;
+    }
   ): Promise<Destination | null> => {
     if (row.sourceKind !== "run" || row.sourceId === null) {
       return null;
     }
     const [run] = await db
-      .select({ reply: runs.reply })
+      .select({ onBehalfOfUserId: runs.onBehalfOfUserId, reply: runs.reply })
       .from(runs)
       .where(eq(runs.id, row.sourceId))
       .limit(1);
     const stored = run?.reply ?? null;
     const reply =
       stored === null ? null : replyTargetSchema.parse(JSON.parse(stored));
-    if (reply?.kind !== "slack") {
+    const asker = run?.onBehalfOfUserId ?? null;
+    const mayDecide =
+      asker !== null &&
+      (asker === effectiveOwner(agent) || asker === agent.backupUserId);
+    if (!(reply?.kind === "slack" && mayDecide)) {
       return null;
     }
     const app = await findInstalledApp(db, {
-      agentId,
+      agentId: agent.id,
       teamId: reply.teamId,
       workspaceId: row.workspaceId,
     });
@@ -154,7 +168,7 @@ export const createSlackMemoryNotes = ({
     }
     // A private note is shown to its person alone, never in a thread.
     const destination: Destination | null =
-      (row.userScope === null ? await threadOf(row, agent.id) : null) ??
+      (row.userScope === null ? await threadOf(row, agent) : null) ??
       (await dmDestinationFor(db, clientOf, {
         agentId: agent.id,
         userIds: [row.userScope ?? effectiveOwner(agent)],

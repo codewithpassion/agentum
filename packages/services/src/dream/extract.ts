@@ -26,8 +26,10 @@ export interface ExtractInput {
 
 export interface Extracted {
   candidates: NoteCandidate[];
-  /** True when a note cites evidence from outside text. The learn level cannot let that write on its own. */
+  /** True when a note cites evidence from outside text (mail, a peer, a guest). */
   outside: boolean;
+  /** True when a note cites evidence from an A2A peer or a guest. The learn level cannot let that write on its own. */
+  untrusted: boolean;
 }
 
 /** The model gave nothing, or an answer that is not the object asked for. */
@@ -145,6 +147,7 @@ const extractGroup = async (input: ExtractInput): Promise<Extracted> => {
   }
   const candidates: NoteCandidate[] = [];
   let outside = false;
+  let untrusted = false;
   for (const entry of parse(raw)) {
     if (candidates.length >= MAX_CANDIDATES) {
       break;
@@ -169,6 +172,7 @@ const extractGroup = async (input: ExtractInput): Promise<Extracted> => {
       continue;
     }
     outside = outside || evidence.some((item) => item.scope === "outside");
+    untrusted = untrusted || evidence.some((item) => item.untrusted === true);
     candidates.push({
       action: "add",
       kind,
@@ -177,7 +181,7 @@ const extractGroup = async (input: ExtractInput): Promise<Extracted> => {
       userScope: scope.userScope,
     });
   }
-  return { candidates, outside };
+  return { candidates, outside, untrusted };
 };
 
 /**
@@ -197,5 +201,6 @@ export const extractCandidates = async (
   return {
     candidates: results.flatMap((result) => result.candidates),
     outside: results.some((result) => result.outside),
+    untrusted: results.some((result) => result.untrusted),
   };
 };
