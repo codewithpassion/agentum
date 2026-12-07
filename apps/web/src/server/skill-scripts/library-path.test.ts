@@ -26,20 +26,31 @@ describe("libraryPathOf", () => {
     expect(libraryPathOf("agents/robo", "/library")).toBe("");
   });
 
+  test("reads a path that starts with a top-level folder from the root", () => {
+    expect(libraryPathOf("agents/robo", "agents/robo/tasks/r1/x.png")).toBe(
+      "agents/robo/tasks/r1/x.png"
+    );
+    expect(libraryPathOf("agents/robo", "shared/a.md")).toBe("shared/a.md");
+  });
+
   test("rejects an absolute path outside /library", () => {
     expect(() => libraryPathOf("agents/robo", "/etc/passwd")).toThrow(
-      "Path is outside /library: /etc/passwd"
+      "/etc/passwd is not in the library"
     );
   });
 
   test("rejects a path that only looks like /library", () => {
     expect(() => libraryPathOf("", "/library2/a")).toThrow(
-      "Path is outside /library: /library2/a"
+      "/library2/a is not in the library"
     );
   });
 
-  test("keeps .. at the root", () => {
-    expect(libraryPathOf("agents/robo", "../../../")).toBe("");
-    expect(libraryPathOf("", "../../..")).toBe("");
+  test("rejects a .. that climbs above the root", () => {
+    expect(() => libraryPathOf("agents/robo", "../../../")).toThrow(
+      "Path leaves the library"
+    );
+    expect(() => libraryPathOf("", "../../..")).toThrow(
+      "Path leaves the library"
+    );
   });
 });

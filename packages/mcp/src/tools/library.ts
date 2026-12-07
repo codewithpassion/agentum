@@ -1,4 +1,5 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/server";
+import { libraryWriteReceipt } from "@repo/protocol/library-receipt";
 import { z } from "zod";
 import type { LibraryBashResult, McpPorts } from "../ports";
 import { ToolError } from "../result";
@@ -57,7 +58,7 @@ const path = z
   .string()
   .min(1)
   .describe(
-    "Library path from library_list, without /library; use the task folder agents/<slug>/tasks/<runId>/ for task files."
+    "Library path from the root, as agents/<slug>/notes.md or /library/agents/<slug>/notes.md (both name the same file); use the task folder agents/<slug>/tasks/<runId>/ for task files."
   );
 
 const base64Of = (bytes: Uint8Array): string => {
@@ -93,13 +94,13 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
   defineTool({
     annotations: READ_ONLY,
     description:
-      "Lists files and folders in one library directory, with etags and metadata. The empty directory is the library root. Use the task folder agents/<slug>/tasks/<runId>/ for task files; paths are relative to /library. Access is limited to the caller's library grants.",
+      "Lists files and folders in one library directory, with etags and metadata. The empty directory is the library root. Use the task folder agents/<slug>/tasks/<runId>/ for task files; paths are read from the library root, and a leading /library/ is accepted. Access is limited to the caller's library grants.",
     inputSchema: z.strictObject({
       dir: z
         .string()
         .default("")
         .describe(
-          "Library directory; defaults to the root. Use the task folder agents/<slug>/tasks/<runId>/ for task files."
+          "Library directory from the root, with or without /library; defaults to the root. Use the task folder agents/<slug>/tasks/<runId>/ for task files."
         ),
     }),
     name: "library_list",
@@ -125,7 +126,7 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
   defineTool({
     annotations: WRITE_UPDATE,
     description:
-      "Writes a library file from text (UTF-8, the default) or base64 bytes, up to 10 MB. Use the task folder agents/<slug>/tasks/<runId>/ for task files. Pass ifEtag from library_read to avoid overwriting a changed file; on conflict read again and reconcile before retrying. Wiki edits without write access use wiki_suggest_edit.",
+      "Writes a library file from text (UTF-8, the default) or base64 bytes, up to 10 MB. Use the task folder agents/<slug>/tasks/<runId>/ for task files. The result says where the file landed and whether it is in this run's task folder. Pass ifEtag from library_read to avoid overwriting a changed file; on conflict read again and reconcile before retrying. Wiki edits without write access use wiki_suggest_edit.",
     inputSchema: z
       .strictObject({
         content: z
@@ -178,7 +179,16 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
           }
           throw error;
         });
-      return { data: { entry }, text: JSON.stringify({ entry }, null, 2) };
+      const { taskFolder, ...written } = entry;
+      const receipt = libraryWriteReceipt({
+        bytes: written.size,
+        path: written.path,
+        ...(taskFolder === undefined ? {} : { taskFolder }),
+      });
+      return {
+        data: { entry: written },
+        text: `${receipt}\n${JSON.stringify({ entry: written }, null, 2)}`,
+      };
     },
     title: "Write a library file",
   }),

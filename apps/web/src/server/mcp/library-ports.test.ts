@@ -123,6 +123,71 @@ test("an agent writes its task folder, then lists, reads and versions the file",
   expect(history[0]).toMatchObject({ authorKind: "agent", op: "write" });
 });
 
+const textOf = (result: { content?: unknown }) =>
+  ((result.content ?? []) as { text?: string }[])
+    .map((part) => part.text ?? "")
+    .join("");
+
+test("a write's text names the file under /library and says it is in the run's task folder", async () => {
+  const call = await connect(run);
+  if (run.kind !== "run") {
+    throw new Error("expected a run");
+  }
+  const folder = `agents/${slug}/tasks/${run.runId}`;
+  const inside = await call("library_write", {
+    content: "hello",
+    path: `${folder}/out.md`,
+  });
+  expect(textOf(inside)).toStartWith(
+    `Saved /library/${folder}/out.md (5 bytes). It is in this run's task folder, so it shows in the task's Files panel.`
+  );
+  const outside = await call("library_write", {
+    content: "hello",
+    path: `agents/${slug}/notes.md`,
+  });
+  expect(textOf(outside)).toContain(
+    `It is not in this run's task folder, /library/${folder}/,`
+  );
+});
+
+// 9 Nov 2026: library_read("/library/agents/<slug>/...") read library/agents/... and found nothing.
+test("the library tools take /library/... and /workspace/library/... paths as the same file", async () => {
+  const call = await connect(run);
+  const path = `agents/${slug}/transcripts/a.md`;
+  await call("library_write", { content: "hello", path: `/library/${path}` });
+  for (const spelling of [
+    path,
+    `/library/${path}`,
+    `/workspace/library/${path}`,
+  ]) {
+    // biome-ignore lint/performance/noAwaitInLoops: each spelling is checked in turn
+    const read = await call("library_read", { path: spelling });
+    expect(dataOf(read)).toMatchObject({ content: "hello" });
+  }
+  const listed = await call("library_list", {
+    dir: `/library/agents/${slug}/transcripts`,
+  });
+  expect(
+    (dataOf(listed).entries as { path: string }[]).map((entry) => entry.path)
+  ).toEqual([path]);
+  const versions = await call("library_versions", { path: `/library/${path}` });
+  expect(dataOf(versions).versions).toHaveLength(1);
+});
+
+test("a missing file is named by its /library path, and a path outside the library is refused", async () => {
+  const call = await connect(run);
+  const missing = await call("library_read", {
+    path: `/library/agents/${slug}/nope.md`,
+  });
+  expect(missing.isError).toBe(true);
+  expect(textOf(missing)).toContain(
+    `Not found: /library/agents/${slug}/nope.md`
+  );
+  const outside = await call("library_read", { path: "/etc/passwd" });
+  expect(outside.isError).toBe(true);
+  expect(textOf(outside)).toContain("/etc/passwd is not in the library");
+});
+
 test("a write with a stale etag is a conflict, and a write outside the agent's scope is refused", async () => {
   const call = await connect(run);
   const path = `agents/${slug}/tasks/t1/a.md`;

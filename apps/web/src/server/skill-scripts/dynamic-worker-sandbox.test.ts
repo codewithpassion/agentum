@@ -73,7 +73,12 @@ const hostStub = (
     sent,
     write: (path, bytes) => {
       files.set(path, bytes);
-      return Promise.resolve();
+      return Promise.resolve({
+        bytes: bytes.byteLength,
+        inTaskFolder: false,
+        path: `/library/${path}`,
+        receipt: `Saved /library/${path} (${bytes.byteLength} bytes).`,
+      });
     },
   };
 };
@@ -229,7 +234,7 @@ describe("dynamicWorkerSandbox", () => {
 
   test("a hosted run reads and writes the library and gets stdin and args", async () => {
     const host = hostStub({
-      entries: [{ kind: "file", name: "a.txt" }],
+      entries: [{ kind: "file", name: "a.txt", path: "/library/a.txt" }],
     });
     const sandbox = dynamicWorkerSandbox(helper.loader, undefined, () => host);
     const result = await sandbox.run(
@@ -238,7 +243,7 @@ describe("dynamicWorkerSandbox", () => {
           fileOf(
             "scripts/main.ts",
             [
-              'await library.write("a.txt", "hi");',
+              'console.log(JSON.stringify(await library.write("a.txt", "hi")));',
               'console.log(await library.read("a.txt"));',
               'console.log(JSON.stringify(await library.list("")));',
               "console.log(stdin);",
@@ -253,8 +258,10 @@ describe("dynamicWorkerSandbox", () => {
 
     expect(result).toEqual({
       exitCode: 0,
-      stderr: "",
-      stdout: 'hi\n[{"kind":"file","name":"a.txt"}]\ntyped input\nx,y\n',
+      // Each write prints its receipt on stderr, and the script gets the rest.
+      stderr: "Saved /library/a.txt (2 bytes).\n",
+      stdout:
+        '{"bytes":2,"inTaskFolder":false,"path":"/library/a.txt"}\nhi\n[{"kind":"file","name":"a.txt","path":"/library/a.txt"}]\ntyped input\nx,y\n',
     });
   });
 

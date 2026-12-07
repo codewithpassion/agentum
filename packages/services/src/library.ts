@@ -40,7 +40,12 @@ import { invalid, notFound, ServiceError } from "./errors.ts";
 import type { EventsService } from "./events.ts";
 import { agentGrants } from "./library/access.ts";
 import { isMemoryPath, mayReadMemoryPath } from "./library/memory-paths.ts";
-import { ancestorsOf, normalizePath, parentOf } from "./library/path.ts";
+import {
+  ancestorsOf,
+  normalizePath,
+  parentOf,
+  refuseDoubledHome,
+} from "./library/path.ts";
 import { privateNotesUserOf } from "./library/private-notes.ts";
 import { librarySyncScope } from "./library/sync-paths.ts";
 import {
@@ -614,6 +619,7 @@ export const createLibraryService = ({
     if (path === ROOT) {
       throw invalid("The library root is a folder");
     }
+    refuseDoubledHome(path);
     if (!canWriteAt(member, path)) {
       throw new ForbiddenError("library.write");
     }

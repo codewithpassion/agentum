@@ -30,6 +30,7 @@ import {
 } from "@earendil-works/pi-durable/env";
 import { LIBRARY_FILE_MAX_BYTES } from "@repo/db/shared";
 import type { LibraryEntry } from "@repo/services/library";
+import { resolveLibraryPath } from "@repo/services/library/path";
 import {
   clamp,
   type LibraryOps,
@@ -73,9 +74,6 @@ const lastSegment = (path: string): string =>
 const errnoOf = (error: Error): string | undefined =>
   "code" in error && typeof error.code === "string" ? error.code : undefined;
 
-const absoluteOf = (cwd: string, path: string): string =>
-  clamp(path.startsWith("/") ? path : `${cwd}/${path}`);
-
 const targetOf = (absolute: string): Target | null => {
   if (absolute === LIBRARY_MOUNT) {
     return { absolute, library: "" };
@@ -89,6 +87,28 @@ const targetOf = (absolute: string): Target | null => {
   return null;
 };
 
+const messageOf = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/**
+ * The absolute path a tool's path names, by `resolveLibraryPath`: a relative
+ * path starts in the home the cwd names, unless it starts with a top-level
+ * library folder such as `agents/`. `/workspace/library/...` is read as
+ * `/library/...`. Any other absolute path is kept, and `targetOf` refuses it.
+ */
+const absoluteOf = (cwd: string, path: string): Result<string, FileError> => {
+  const cwdTarget = targetOf(clamp(cwd));
+  const home = cwdTarget === null ? "" : cwdTarget.library;
+  try {
+    const library = resolveLibraryPath(path, { home });
+    return ok(library === "" ? LIBRARY_MOUNT : `${LIBRARY_MOUNT}/${library}`);
+  } catch (error) {
+    return path.startsWith("/")
+      ? ok(clamp(path))
+      : err(new FileError("invalid", messageOf(error), path));
+  }
+};
+
 const parentTarget = (target: Target): Target => {
   const cut = target.library.lastIndexOf("/");
   return {
@@ -100,7 +120,7 @@ const parentTarget = (target: Target): Target => {
 const outsideLibrary = (absolute: string): FileError =>
   new FileError(
     "permission_denied",
-    "Only paths under /library are available",
+    `Only paths under /library are available. ${absolute} is not in the library: use /library/agents/<slug>/... or a path relative to your home.`,
     absolute
   );
 
@@ -119,14 +139,17 @@ const withTarget = <T>(
   context: Context,
   task: (target: Target) => Promise<Result<T, FileError>>
 ): Promise<Result<T, FileError>> => {
-  const absolute = absoluteOf(cwd, path);
-  const aborted = abortedError(context, absolute);
+  const aborted = abortedError(context, path);
   if (aborted) {
     return Promise.resolve(err<T, FileError>(aborted));
   }
-  const target = targetOf(absolute);
+  const absolute = absoluteOf(cwd, path);
+  if (!absolute.ok) {
+    return Promise.resolve(absolute);
+  }
+  const target = targetOf(absolute.value);
   if (target === null) {
-    return Promise.resolve(err<T, FileError>(outsideLibrary(absolute)));
+    return Promise.resolve(err<T, FileError>(outsideLibrary(absolute.value)));
   }
   return task(target);
 };
@@ -536,9 +559,7 @@ export const createLibraryEnv = ({
     absolutePath: (path, context) => {
       const aborted = abortedError(context, path);
       return Promise.resolve(
-        aborted
-          ? err<string, FileError>(aborted)
-          : ok(absoluteOf(env.cwd, path))
+        aborted ? err<string, FileError>(aborted) : absoluteOf(env.cwd, path)
       );
     },
 
@@ -601,7 +622,8 @@ export const createLibraryEnv = ({
       if (aborted) {
         return err(aborted);
       }
-      const target = targetOf(absoluteOf(env.cwd, path));
+      const absolute = absoluteOf(env.cwd, path);
+      const target = absolute.ok ? targetOf(absolute.value) : null;
       if (target === null) {
         return ok(false);
       }
@@ -640,9 +662,7 @@ export const createLibraryEnv = ({
       const joined = parts.join("/");
       const aborted = abortedError(context, joined);
       return Promise.resolve(
-        aborted
-          ? err<string, FileError>(aborted)
-          : ok(absoluteOf(env.cwd, joined))
+        aborted ? err<string, FileError>(aborted) : absoluteOf(env.cwd, joined)
       );
     },
 
@@ -730,9 +750,12 @@ export const createLibraryEnv = ({
     renameFile: (sourcePath, destinationPath, context) =>
       withTarget(env.cwd, sourcePath, context, async (source) => {
         const destination = absoluteOf(env.cwd, destinationPath);
-        const target = targetOf(destination);
+        if (!destination.ok) {
+          return destination;
+        }
+        const target = targetOf(destination.value);
         if (target === null) {
-          return err(outsideLibrary(destination));
+          return err(outsideLibrary(destination.value));
         }
         const moved = await callLibrary("rename", source.absolute, () =>
           ops.move(source.library, target.library)

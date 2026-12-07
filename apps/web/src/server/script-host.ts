@@ -6,17 +6,19 @@ import type {
   HostEntry,
   HostFetchRequest,
   HostFetchResult,
+  HostWriteResult,
   ScriptHostApi,
 } from "./skill-scripts/script-host-api.ts";
 import { createScriptHost } from "./skill-scripts/script-host-core.ts";
 import { ownHostsOf } from "./web-fetch/guard.ts";
 import { runWebFetcher } from "./web-fetch/run-fetcher.ts";
 
-/** What a run_script isolate may do: its home folder, whether it may use the network, and who is asking. */
+/** What a run_script isolate may do: its home folder, whether it may use the network, and who is asking. `taskFolder` is the run's, for write receipts. */
 export interface ScriptHostProps {
   home: string;
   network: boolean;
   run: { agentId: string; runId: string; workspaceId: string };
+  taskFolder?: string;
 }
 
 /**
@@ -37,7 +39,7 @@ export class ScriptHost
       (work) => this.ctx.waitUntil(work),
       this.ctx.exports
     );
-    const { home, network, run } = this.ctx.props;
+    const { home, network, run, taskFolder } = this.ctx.props;
     const principal: Principal = {
       agentId: run.agentId,
       kind: "run",
@@ -55,6 +57,7 @@ export class ScriptHost
         : undefined,
       home,
       ops: bindLibraryOps(services.library, principal),
+      ...(taskFolder === undefined ? {} : { taskFolder }),
     });
   }
 
@@ -70,7 +73,7 @@ export class ScriptHost
     return this.#host().send(request);
   }
 
-  write(path: string, bytes: Uint8Array): Promise<void> {
+  write(path: string, bytes: Uint8Array): Promise<HostWriteResult> {
     return this.#host().write(path, bytes);
   }
 }

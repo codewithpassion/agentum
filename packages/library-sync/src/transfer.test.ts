@@ -337,8 +337,10 @@ describe("push", () => {
     expect(output.split("\n")[0]).toBe(
       "written 2, deleted 1, conflicts 0, skipped 0 over 10 MB, refused 0, failed 0"
     );
-    expect(output).toContain("wrote agents/ada/notes.md");
-    expect(output).toContain("wrote agents/ada/fresh.md");
+    expect(output).toContain(
+      "wrote /library/agents/ada/notes.md (3 bytes), not in this run's task folder, so it does not show in the task's Files panel"
+    );
+    expect(output).toContain("wrote /library/agents/ada/fresh.md (5 bytes)");
     expect(output).toContain("deleted agents/ada/old.md");
     expect(stubText("agents/ada/notes.md")).toBe("new");
     expect(stubText("agents/ada/fresh.md")).toBe("fresh");
@@ -415,6 +417,45 @@ describe("push", () => {
     expect(output).toContain(
       "conflict copy waiting: agents/ada/notes.md.conflict-run_1"
     );
+  });
+});
+
+describe("library paths", () => {
+  test("push says which files are in the run's task folder", async () => {
+    await writeLocal("agents/ada/tasks/run_1/slide.png", "png");
+
+    const { code, output } = await push("agents/ada/tasks/run_1");
+
+    expect(code).toBe(0);
+    expect(output).toContain(
+      "wrote /library/agents/ada/tasks/run_1/slide.png (3 bytes), in this run's task folder, so it shows in the task's Files panel"
+    );
+  });
+
+  test("a path under /library, /workspace/library or the working copy names the library path", async () => {
+    putStub("agents/ada/a.md", "a");
+    putStub("agents/ada/b.md", "b");
+    putStub("agents/ada/c.md", "c");
+
+    const { code } = await pull(
+      "/library/agents/ada/a.md",
+      "/workspace/library/agents/ada/b.md",
+      `${dir}/agents/ada/c.md`
+    );
+
+    expect(code).toBe(0);
+    expect(await readLocal("agents/ada/a.md")).toBe("a");
+    expect(await readLocal("agents/ada/b.md")).toBe("b");
+    expect(await readLocal("agents/ada/c.md")).toBe("c");
+  });
+
+  test("any other absolute path exits 2 and names /library", async () => {
+    const { code } = await pull("/tmp/slide.png");
+
+    expect(code).toBe(2);
+    expect(logs).toEqual([
+      "error: bad path /tmp/slide.png: it is not in the library. Use a library path such as agents/<slug>/tasks/<runId> or /library/agents/<slug>/...",
+    ]);
   });
 });
 

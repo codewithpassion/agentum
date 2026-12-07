@@ -389,7 +389,10 @@ export class PiRun extends DurableObject<Env> {
     this.registry.install(
       libraryToolsExtension(
         () => this.#agentSlug(),
-        () => this.ctx.storage.get<string>(TASK_FOLDER_KEY)
+        () => this.ctx.storage.get<string>(TASK_FOLDER_KEY),
+        undefined,
+        false,
+        (path) => this.#librarySize(path)
       )
     );
     this.registry.install(repeatGuardExtension());
@@ -488,7 +491,8 @@ export class PiRun extends DurableObject<Env> {
       this.#runScriptDeps(),
       () => this.ctx.storage.get<string>(TASK_FOLDER_KEY),
       () => this.ctx.storage.get<StoredComputer>(COMPUTER_KEY),
-      teamRoom
+      teamRoom,
+      (path) => this.#librarySize(path)
     );
   }
 
@@ -625,11 +629,13 @@ export class PiRun extends DurableObject<Env> {
         const home = await this.#agentHome();
         const network =
           (await this.ctx.storage.get<boolean>(NETWORK_KEY)) ?? true;
+        const taskFolder = await this.ctx.storage.get<string>(TASK_FOLDER_KEY);
         return dynamicWorkerSandbox(this.env.LOADER, undefined, () =>
           this.ctx.exports.ScriptHost({
             props: {
               home,
               network,
+              ...(taskFolder === undefined ? {} : { taskFolder }),
               run: {
                 agentId: run.agentId,
                 runId: run.runId,
@@ -644,6 +650,21 @@ export class PiRun extends DurableObject<Env> {
 
   #agentSlug() {
     return this.ctx.storage.get<string>(AGENT_SLUG_KEY);
+  }
+
+  /** A library file's size as the newest run sees it, for the receipts of Pi's `write` and `edit`. Undefined when it cannot be read. */
+  async #librarySize(path: string): Promise<number | undefined> {
+    const run = await this.ctx.storage.get<RunRef>(RUN_KEY);
+    if (!run) {
+      return;
+    }
+    // A failed stat leaves the write as it is, without a receipt.
+    return this.#services()
+      .library.stat(principalOf(run), path)
+      .then(
+        (entry) => entry.size,
+        () => undefined
+      );
   }
 
   /** The agent's library home, `agents/<slug>`, or "" for the root when no agent is stored. */

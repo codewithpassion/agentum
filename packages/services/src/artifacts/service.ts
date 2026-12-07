@@ -61,7 +61,7 @@ import {
   ServiceError,
 } from "../errors.ts";
 import type { EventsService, PeopleLookup } from "../events.ts";
-import { normalizePath } from "../library/path.ts";
+import { resolveLibraryPath } from "../library/path.ts";
 import type { LibraryBlobs, LibraryService } from "../library.ts";
 import type { Clock } from "../runs/types.ts";
 import { visibleSessions } from "../sessions.ts";
@@ -461,7 +461,7 @@ export const createArtifactsService = ({
     member: Member,
     rawFolder: string
   ): Promise<{ files: Omit<ResolvedFile, "sha256">[]; folder: string }> => {
-    const folder = normalizePath(rawFolder);
+    const folder = resolveLibraryPath(rawFolder);
     if (folder === "") {
       throw invalid("fromLibraryPath must name a folder");
     }
