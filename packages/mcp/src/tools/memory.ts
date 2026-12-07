@@ -8,6 +8,7 @@ import {
   UNTRUSTED_NOTICE,
   WRITE_CREATE,
 } from "./define";
+import { passageLine } from "./sessions";
 
 const changeReply = (change: MemoryChangeInfo) => ({
   data: change,
@@ -91,7 +92,7 @@ export const memoryTools = (ports: McpPorts): ToolDefinition[] => {
                   .map(({ session, passages }) =>
                     [
                       `${session.id} ${session.createdAt} ${session.title}`,
-                      ...passages.map((passage) => `  ${passage}`),
+                      ...passages.map(passageLine),
                     ].join("\n")
                   )
                   .join("\n"),

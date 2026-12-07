@@ -22,7 +22,6 @@ import {
   inArray,
   isNotNull,
   isNull,
-  like,
   ne,
   or,
   type SQL,
@@ -32,7 +31,6 @@ import { ulid } from "ulidx";
 import { z } from "zod";
 import { authorize, ForbiddenError } from "./authz.ts";
 import { ServiceError } from "./errors.ts";
-import { payloadSchema } from "./events/payload.ts";
 import type { EventRecord, EventsService } from "./events.ts";
 import { inboxSessionVisibleTo } from "./inbox/room-access.ts";
 import { loadPrivateNotesUser } from "./library/private-notes.ts";
@@ -47,6 +45,13 @@ import {
   storedTitle,
   TITLE_MAX,
 } from "./mail-title-text.ts";
+import {
+  ftsQuery,
+  HIT_CLOSE,
+  HIT_OPEN,
+  MESSAGE_SEARCH,
+  passageFromSnippet,
+} from "./message-search.ts";
 import { currentGuestRun } from "./runs/guest-scope.ts";
 import { loadRun } from "./runs/queries.ts";
 import { toRecord, toSummary } from "./runs/records.ts";
@@ -67,37 +72,19 @@ const SESSION_KIND = "session";
 export const SESSION_LIST_LIMIT = 50;
 /** The longest name a person may give a thread. */
 const TITLE_MAX_STORED = 200;
-/** Matching message events one search reads, newest first. */
-const SEARCH_EVENT_LIMIT = 200;
 const SEARCH_SESSION_LIMIT = 20;
 const SEARCH_PASSAGES_PER_SESSION = 3;
 const SEARCH_QUERY_MAX = 200;
-const PASSAGE_WINDOW = 160;
+/** Tokens an FTS snippet spans before it is cut to a passage. */
+const SNIPPET_TOKENS = 24;
+/** Sessions an automation started. Search ranks them below conversations with people. */
+const AUTOMATION_ORIGINS = [
+  "trigger",
+  "routine",
+] as const satisfies readonly SessionOrigin[];
 
 /** The SQL form of `activityOf`, the order of the list. */
 const ACTIVITY = sql<string>`coalesce(${sessions.lastRunAt}, ${sessions.createdAt})`;
-
-/** Matched message events grouped by session, newest first, with a few passages each. */
-const groupHits = (
-  hits: { event: typeof eventRows.$inferSelect; session: SessionRow }[],
-  term: string
-): Map<string, { passages: string[]; session: SessionRow }> => {
-  const groups = new Map<string, { passages: string[]; session: SessionRow }>();
-  for (const { event, session } of hits) {
-    let group = groups.get(session.id);
-    if (!group) {
-      if (groups.size === SEARCH_SESSION_LIMIT) {
-        continue;
-      }
-      group = { passages: [], session };
-      groups.set(session.id, group);
-    }
-    if (group.passages.length < SEARCH_PASSAGES_PER_SESSION) {
-      group.passages.push(passageOf(event.payload ?? "{}", term));
-    }
-  }
-  return groups;
-};
 
 /** The principals that read sessions: a user, or a run acting for an agent. */
 type Reader = Extract<Principal, { kind: "user" | "run" }>;
@@ -125,9 +112,15 @@ export interface SessionListItem extends SessionRecord {
   title: string;
 }
 
-/** A session that matched a search, with up to three passages from its messages. */
+/** One matching message: the event it is in, and a short passage around the hit. */
+export interface SessionSearchPassage {
+  eventId: string;
+  snippet: string;
+}
+
+/** A session that matched a search, with up to three passages from its messages, best first. */
 export interface SessionSearchHit {
-  passages: string[];
+  passages: SessionSearchPassage[];
   session: SessionListItem;
 }
 
@@ -215,31 +208,8 @@ const labelOf = (payload: string | null): string | null => {
     : null;
 };
 
-const escapeRegExp = (text: string): string =>
-  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/** The text as it appears inside a JSON string literal, so it matches raw payload JSON. */
-const jsonEscape = (text: string): string => JSON.stringify(text).slice(1, -1);
-
 /** Escapes the LIKE wildcards and the escape character itself. */
 const likeEscape = (text: string): string => text.replace(/[\\%_]/g, "\\$&");
-
-/** `PASSAGE_WINDOW` characters around the first case-insensitive match, with "..." at a cut end. */
-const cutAround = (source: string, term: string): string => {
-  const at = Math.max(0, source.search(new RegExp(escapeRegExp(term), "i")));
-  const span = Math.max(PASSAGE_WINDOW, term.length);
-  const start = Math.max(0, at - Math.floor((span - term.length) / 2));
-  const end = Math.min(source.length, start + span);
-  return `${start > 0 ? "..." : ""}${source.slice(start, end)}${end < source.length ? "..." : ""}`;
-};
-
-/** The passage of a matched event: its `text`, else its raw payload JSON. */
-const passageOf = (rawPayload: string, term: string): string => {
-  const { text } = payloadSchema.parse(JSON.parse(rawPayload));
-  return typeof text === "string"
-    ? cutAround(text, term)
-    : cutAround(rawPayload, jsonEscape(term));
-};
 
 /**
  * The user a reader acts for, whose UI sessions it may see. Null when a run is
@@ -812,10 +782,123 @@ export const createSessionsService = ({
       .limit(SEARCH_SESSION_LIMIT);
 
   /**
-   * Sessions of one agent whose messages contain `query`, newest match first,
-   * then those whose stored title does.
-   * The query is matched against the payload JSON, so it is JSON-escaped first.
-   * Payloads in blob storage are not searched.
+   * The best matching messages of one agent's sessions: up to three per
+   * session, in up to `SEARCH_SESSION_LIMIT` sessions, ranked by bm25 with
+   * automation sessions after the rest. The visibility rules sit in the same
+   * query as `MATCH`, before ranking, so a hidden session never takes a slot.
+   */
+  const rankedHits = async (
+    reader: Reader,
+    agentId: string,
+    match: string
+  ): Promise<{ eventId: string; ftsRowid: number; sessionId: string }[]> =>
+    db.all<{ eventId: string; ftsRowid: number; sessionId: string }>(sql`
+      with hits as (
+        select ${eventRows.id} as event_id, ${sessions.id} as session_id,
+          ${MESSAGE_SEARCH}.rowid as fts_rowid, bm25(${MESSAGE_SEARCH}) as score,
+          ${sessions.origin} in (${sql.join(
+            AUTOMATION_ORIGINS.map((origin) => sql`${origin}`),
+            sql`, `
+          )}) as automated
+        from ${MESSAGE_SEARCH}
+        join ${eventRows} on ${eventRows.id} = ${MESSAGE_SEARCH}.event_id
+        join ${sessions} on ${sessions.id} = ${eventRows.sessionId}
+        where ${MESSAGE_SEARCH} match ${match}
+          and ${and(
+            await visibleTo(reader),
+            ne(sessions.origin, DRY_RUN_ORIGIN),
+            eq(eventRows.workspaceId, reader.workspaceId),
+            eq(eventRows.agentId, agentId),
+            sql`${eventRows.type} like 'message.%'`
+          )}
+      ),
+      ranked as (
+        select event_id, session_id, fts_rowid, automated,
+          row_number() over (partition by session_id order by score, event_id desc) as nth,
+          min(score) over (partition by session_id) as best
+        from hits
+      ),
+      placed as (
+        select event_id, session_id, fts_rowid, nth,
+          dense_rank() over (order by automated, best, session_id) as place
+        from ranked where nth <= ${SEARCH_PASSAGES_PER_SESSION}
+      )
+      select event_id as eventId, session_id as sessionId, fts_rowid as ftsRowid
+      from placed where place <= ${SEARCH_SESSION_LIMIT}
+      order by place, nth
+    `);
+
+  /** The passage of each ranked hit, by FTS rowid. Only the kept rows get a snippet. */
+  const snippetsOf = async (
+    match: string,
+    rowids: number[]
+  ): Promise<Map<number, string>> => {
+    if (rowids.length === 0) {
+      return new Map();
+    }
+    const rows = await db.all<{ ftsRowid: number; snippet: string }>(sql`
+      select rowid as ftsRowid,
+        snippet(${MESSAGE_SEARCH}, 0, ${HIT_OPEN}, ${HIT_CLOSE}, '...', ${SNIPPET_TOKENS}) as snippet
+      from ${MESSAGE_SEARCH}
+      where ${MESSAGE_SEARCH} match ${match}
+        and rowid in (${sql.join(
+          rowids.map((rowid) => sql`${rowid}`),
+          sql`, `
+        )})
+    `);
+    return new Map(
+      rows.map((row) => [row.ftsRowid, passageFromSnippet(row.snippet)])
+    );
+  };
+
+  /**
+   * The sessions whose messages match `term`, best first, each with the
+   * passages of its best hits.
+   */
+  const messageHits = async (
+    reader: Reader,
+    agentId: string,
+    term: string
+  ): Promise<{
+    ordered: SessionRow[];
+    passages: Map<string, SessionSearchPassage[]>;
+  }> => {
+    const passages = new Map<string, SessionSearchPassage[]>();
+    const match = ftsQuery(term);
+    if (match === null) {
+      return { ordered: [], passages };
+    }
+    const hits = await rankedHits(reader, agentId, match);
+    const snippets = await snippetsOf(
+      match,
+      hits.map((hit) => hit.ftsRowid)
+    );
+    for (const hit of hits) {
+      passages.set(hit.sessionId, [
+        ...(passages.get(hit.sessionId) ?? []),
+        { eventId: hit.eventId, snippet: snippets.get(hit.ftsRowid) ?? "" },
+      ]);
+    }
+    if (passages.size === 0) {
+      return { ordered: [], passages };
+    }
+    const matched = await db
+      .select()
+      .from(sessions)
+      .where(inArray(sessions.id, [...passages.keys()]));
+    const byId = new Map(matched.map((row) => [row.id, row]));
+    const ordered = [...passages.keys()].flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+    return { ordered, passages };
+  };
+
+  /**
+   * Sessions of one agent whose messages match `query`, best match first, then
+   * those whose stored title contains it. Every word of the query must appear
+   * in a message, by word and stem, not by substring. Text in blob storage is
+   * searched too, since it is indexed when it is written.
    */
   const search = async (
     principal: Principal,
@@ -836,38 +919,17 @@ export const createSessionsService = ({
     if (reader.kind === "run" && agentId !== reader.agentId) {
       return [];
     }
-    const pattern = `%${likeEscape(jsonEscape(term))}%`;
-    const hits = await db
-      .select({ event: eventRows, session: sessions })
-      .from(eventRows)
-      .innerJoin(sessions, eq(eventRows.sessionId, sessions.id))
-      .where(
-        and(
-          await visibleTo(reader),
-          ne(sessions.origin, DRY_RUN_ORIGIN),
-          eq(eventRows.workspaceId, reader.workspaceId),
-          eq(eventRows.agentId, agentId),
-          like(eventRows.type, "message.%"),
-          isNull(eventRows.payloadRef),
-          sql`${eventRows.payload} LIKE ${pattern} ESCAPE '\\'`
-        )
-      )
-      .orderBy(desc(eventRows.id))
-      .limit(SEARCH_EVENT_LIMIT);
-
-    const groups = groupHits(hits, term);
-    for (const session of await namedMatches(reader, agentId, term)) {
-      if (groups.size < SEARCH_SESSION_LIMIT && !groups.has(session.id)) {
-        groups.set(session.id, { passages: [], session });
+    const { ordered, passages } = await messageHits(reader, agentId, term);
+    for (const row of await namedMatches(reader, agentId, term)) {
+      if (ordered.length < SEARCH_SESSION_LIMIT && !passages.has(row.id)) {
+        passages.set(row.id, []);
+        ordered.push(row);
       }
     }
 
-    const items = await withRuns(
-      [...groups.values()].map((group) => group.session),
-      reader.workspaceId
-    );
+    const items = await withRuns(ordered, reader.workspaceId);
     return items.map((session) => ({
-      passages: groups.get(session.id)?.passages ?? [],
+      passages: passages.get(session.id) ?? [],
       session,
     }));
   };
