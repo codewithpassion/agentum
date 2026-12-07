@@ -84,6 +84,13 @@ export type LibraryLinkIndex = (
   changes: readonly { path: string; bytes: Uint8Array | null }[]
 ) => Statement[];
 
+/** A write whose bytes are stored and whose rows wait for the caller's atomic write. */
+export interface StagedWrite {
+  abandon: () => Promise<void>;
+  path: string;
+  statements: Statement[];
+}
+
 export interface LibraryEntry {
   /** Null for a folder. */
   etag: string | null;
@@ -707,6 +714,75 @@ export const createLibraryService = ({
       "write",
       approval
     );
+  };
+  /**
+   * A write to a new path whose rows the caller commits in its own atomic
+   * write: the bytes are stored now, and `statements` record the version, the
+   * entry, its folders and the event. A hand-off wake commits them with its
+   * run, so the rows may name a run that does not exist yet. After the commit
+   * the caller calls `announce`; when the rows never land, `abandon` removes
+   * the stored objects.
+   */
+  const stageWrite = async (
+    principal: Principal,
+    rawPath: string,
+    bytes: Uint8Array
+  ): Promise<StagedWrite> => {
+    const member = await resolveMember(
+      requireWriter(principal, "library.write")
+    );
+    authorize(member, "library.write", {
+      kind: LIBRARY_KIND,
+      workspaceId: member.workspaceId,
+    });
+    const path = normalizePath(rawPath);
+    if (path === ROOT) {
+      throw invalid("The library root is a folder");
+    }
+    refuseDoubledHome(path);
+    if (!canWriteAt(member, path)) {
+      throw new ForbiddenError("library.write");
+    }
+    if (bytes.byteLength > LIBRARY_FILE_MAX_BYTES) {
+      throw invalid("Library files are limited to 10 MB");
+    }
+    if (await entryAt(member.workspaceId, path)) {
+      throw new ServiceError("conflict", "The path already exists");
+    }
+    const folders = await missingFolders(member.workspaceId, path);
+    if (
+      (await libraryBytes(member.workspaceId)) + bytes.byteLength >
+      LIBRARY_MAX_BYTES
+    ) {
+      throw invalid("The library is limited to 1 GB");
+    }
+    const key = objectKey(member.workspaceId, path);
+    const stored = await blobs.put(key, bytes);
+    if (!stored) {
+      throw new ServiceError("conflict", "Could not store the file");
+    }
+    const row = rowOf(member, path, {
+      etag: stored.etag,
+      kind: "file",
+      size: bytes.byteLength,
+    });
+    const version = await versionOf(member, row, 1, "write", bytes);
+    return {
+      abandon: () =>
+        blobs.delete(version.blobKey ? [key, version.blobKey] : [key]),
+      path,
+      statements: [
+        ...(linkIndex?.(member.workspaceId, [{ bytes, path }]) ?? []),
+        history.insertNext(version),
+        ...folderStatements(member, folders),
+        entryUpsert(row),
+        eventStatement(member, "library.write", path, row.size),
+      ],
+    };
+  };
+  /** Tells listeners about staged writes once their rows are committed. */
+  const announce = async (principal: Principal, paths: string[]) => {
+    await changed(requireMember(principal, "library.write"), paths);
   };
   /** Puts each overwritten object back. Best effort, so the error that caused the rollback is the one the caller sees. */
   const restoreObjects = async (
@@ -1562,6 +1638,7 @@ export const createLibraryService = ({
   };
 
   return {
+    announce,
     compare,
     list,
     listConflicts,
@@ -1577,6 +1654,7 @@ export const createLibraryService = ({
     remove,
     resolveConflict,
     restore,
+    stageWrite,
     stat,
     versions,
     write,

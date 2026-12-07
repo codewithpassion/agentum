@@ -4,6 +4,7 @@ import { agents as agentRows } from "@repo/db/schema/agents";
 import { artifacts } from "@repo/db/schema/artifacts";
 import { events as eventRows } from "@repo/db/schema/events";
 import { inboxThreads } from "@repo/db/schema/inbox";
+import { libraryEntries, libraryVersions } from "@repo/db/schema/library";
 import { artifactMembers } from "@repo/db/schema/live-artifacts";
 import { machines as machineRows } from "@repo/db/schema/machines";
 import { runs as runRows } from "@repo/db/schema/runs";
@@ -16,6 +17,12 @@ import { type AgentsService, createAgentsService } from "./agents.ts";
 import { ForbiddenError } from "./authz.ts";
 import { ServiceError } from "./errors.ts";
 import { createEventsService } from "./events.ts";
+import {
+  type MemoryLibraryBlobs,
+  memoryLibraryBlobs,
+} from "./library/memory.ts";
+import { createLibraryService, type LibraryService } from "./library.ts";
+import { HANDOFF_COPY_MAX_FILES } from "./runs/handoff-files.ts";
 import type { Clock } from "./runs/types.ts";
 import { createRunsService, type RunsService } from "./runs.ts";
 import { createSessionsService, type SessionsService } from "./sessions.ts";
@@ -46,6 +53,8 @@ let nowMs: number;
 let agents: AgentsService;
 let runs: RunsService;
 let sessions: SessionsService;
+let library: LibraryService;
+let libraryBlobs: MemoryLibraryBlobs;
 let agentId: string;
 let otherAgentId: string;
 
@@ -125,6 +134,14 @@ beforeEach(async () => {
       runtime: "fake",
     })
   ).id;
+  libraryBlobs = memoryLibraryBlobs();
+  library = createLibraryService({
+    atomic: sqliteAtomic(db),
+    blobs: libraryBlobs,
+    clock,
+    db,
+    events,
+  });
   runs = createRunsService({
     adapters: [],
     atomic: sqliteAtomic(db),
@@ -133,6 +150,7 @@ beforeEach(async () => {
     db,
     devFakeRuntime: true,
     gateways: [],
+    library,
   });
   sessions = createSessionsService({ db, events });
 });
@@ -1592,6 +1610,163 @@ test("a failed hand-off child says it failed", async () => {
   });
 
   expect(wakesOf(parent)[0]?.inputText).toContain("failed");
+});
+
+const slugOf = (id: string) =>
+  db.select().from(agentRows).where(eq(agentRows.id, id)).get()?.slug ?? "";
+
+const writeTaskFile = (
+  run: { runId: string },
+  agent: string,
+  name: string,
+  bytes: Uint8Array
+) =>
+  library.write(
+    runAs(run.runId, agent),
+    `agents/${slugOf(agent)}/tasks/${run.runId}/${name}`,
+    bytes
+  );
+
+const finishChild = (child: { runId: string }) =>
+  runs.completeRun(SYSTEM_PRINCIPAL, child.runId, {
+    status: "done",
+    text: "made it",
+  });
+
+test("a finished hand-off child's files are copied into the wake run's task folder", async () => {
+  const { child, parent } = await handoffFixture();
+  const video = new Uint8Array([0, 1, 2, 250]);
+  const cover = new TextEncoder().encode("png bytes");
+  await writeTaskFile(child, otherAgentId, "talk.mp4", video);
+  await writeTaskFile(child, otherAgentId, "stills/cover.png", cover);
+
+  await finishChild(child);
+
+  const [wake] = wakesOf(parent);
+  if (!wake) {
+    throw new Error("no wake");
+  }
+  const folder = `agents/${slugOf(agentId)}/tasks/${wake.id}`;
+  const own = runAs(wake.id, agentId);
+  expect((await library.read(own, `${folder}/talk.mp4`)).bytes).toEqual(video);
+  expect((await library.read(own, `${folder}/stills/cover.png`)).bytes).toEqual(
+    cover
+  );
+  expect(wake.inputText).toContain(
+    `Its files were copied into your task folder ${folder}.`
+  );
+  expect(wake.inputText).toContain(`${folder}/talk.mp4`);
+  expect(wake.inputText).toContain(`${folder}/stills/cover.png`);
+  // Versions made by the wake run are what a Slack reply uploads.
+  expect(
+    db
+      .select({ path: libraryVersions.path })
+      .from(libraryVersions)
+      .where(eq(libraryVersions.runId, wake.id))
+      .all()
+      .map((row) => row.path)
+      .sort()
+  ).toEqual([`${folder}/stills/cover.png`, `${folder}/talk.mp4`]);
+  // The names come from another agent, so they sit inside the untrusted block.
+  const close = wake.inputText.indexOf("</untrusted-handoff-result>");
+  expect(wake.inputText.indexOf(`${folder}/talk.mp4`)).toBeLessThan(close);
+  expect(wake.inputText.indexOf(`${folder}/talk.mp4`)).toBeGreaterThan(
+    wake.inputText.indexOf("<untrusted-handoff-result>")
+  );
+});
+
+test("files over the copy limit stay in the child's folder and the wake names them", async () => {
+  const { child, parent } = await handoffFixture();
+  const names = Array.from(
+    { length: HANDOFF_COPY_MAX_FILES + 2 },
+    (_, index) => `f${String(index).padStart(2, "0")}.txt`
+  );
+  for (const name of names) {
+    // biome-ignore lint/performance/noAwaitInLoops: one write after another
+    await writeTaskFile(child, otherAgentId, name, new Uint8Array([1]));
+  }
+
+  await finishChild(child);
+
+  const [wake] = wakesOf(parent);
+  const childFolder = `agents/${slugOf(otherAgentId)}/tasks/${child.runId}`;
+  const folder = `agents/${slugOf(agentId)}/tasks/${wake?.id}`;
+  const skipped = names.slice(HANDOFF_COPY_MAX_FILES);
+  for (const name of skipped) {
+    expect(wake?.inputText).toContain(`${childFolder}/${name}`);
+  }
+  await Promise.all(
+    skipped.map((name) =>
+      expect(library.read(user("u1"), `${folder}/${name}`)).rejects.toThrow()
+    )
+  );
+  expect(wake?.inputText).toContain("stay in the folder");
+  expect(
+    (await library.read(user("u1"), `${folder}/${names[0]}`)).bytes
+  ).toEqual(new Uint8Array([1]));
+});
+
+test("a refused wake leaves no copied files behind", async () => {
+  const { child, parent } = await handoffFixture();
+  await writeTaskFile(child, otherAgentId, "talk.mp4", new Uint8Array([7]));
+  db.update(agentRows)
+    .set({ status: "archived" })
+    .where(eq(agentRows.id, agentId))
+    .run();
+
+  await finishChild(child);
+
+  expect(wakesOf(parent)).toHaveLength(0);
+  const parentHome = `agents/${slugOf(agentId)}/`;
+  expect(
+    db
+      .select({ path: libraryEntries.path })
+      .from(libraryEntries)
+      .all()
+      .filter((row) => row.path.endsWith("talk.mp4"))
+      .map((row) => row.path)
+  ).toEqual([`agents/${slugOf(otherAgentId)}/tasks/${child.runId}/talk.mp4`]);
+  // The copy was stored, then removed with its version bytes.
+  expect(libraryBlobs.touched.some((key) => key.includes(parentHome))).toBe(
+    true
+  );
+  expect(
+    [...libraryBlobs.objects.keys()].filter((key) => key.includes(parentHome))
+  ).toEqual([]);
+  expect(
+    [...libraryBlobs.objects.keys()].filter((key) =>
+      key.includes("/library-versions/")
+    )
+  ).toHaveLength(1);
+});
+
+test("a hand-off child with an empty folder adds nothing to the wake", async () => {
+  const { child, parent } = await handoffFixture();
+
+  await finishChild(child);
+
+  const [wake] = wakesOf(parent);
+  expect(wake?.inputText).not.toContain("copied");
+  expect(wake?.inputText).not.toContain("files");
+});
+
+test("a failed hand-off child copies nothing", async () => {
+  const { child, parent } = await handoffFixture();
+  await writeTaskFile(child, otherAgentId, "half.mp4", new Uint8Array([9]));
+
+  await runs.completeRun(SYSTEM_PRINCIPAL, child.runId, {
+    error: "boom",
+    status: "failed",
+  });
+
+  const [wake] = wakesOf(parent);
+  expect(wake?.inputText).not.toContain("copied");
+  await expect(
+    library.read(
+      user("u1"),
+      `agents/${slugOf(agentId)}/tasks/${wake?.id}/half.mp4`
+    )
+  ).rejects.toThrow();
 });
 
 const startHeldSubagent = (parentRunId: string) =>

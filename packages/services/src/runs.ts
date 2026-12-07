@@ -96,6 +96,7 @@ import {
   guestUnavailable,
   isGuestStartGuardFailure,
 } from "./runs/guest-scope.ts";
+import { type HandoffFiles, stageHandoffFiles } from "./runs/handoff-files.ts";
 import { type ChildOutcome, handoffWakeText } from "./runs/handoff-wake.ts";
 import { claimForMachine } from "./runs/machine-claim.ts";
 import {
@@ -228,6 +229,31 @@ const childOutcome = (child: RunRecord): ChildOutcome => {
     ? "timed out"
     : "failed";
 };
+
+/** The session fields a hand-off wake reads. */
+interface WakeSession {
+  actorId: string;
+  actorKind: string;
+  origin: string;
+  private: boolean;
+}
+
+/** A private child session's files may reach only a parent session private to the same person. */
+const sharesPrivacy = (child: WakeSession, parent: WakeSession): boolean =>
+  !child.private ||
+  ((parent.private || parent.origin === "ui") &&
+    parent.actorKind === child.actorKind &&
+    parent.actorId === child.actorId);
+
+/** The run principal a run acts as. */
+const runPrincipalOf = (
+  run: RunRecord
+): Extract<Principal, { kind: "run" }> => ({
+  agentId: run.agentId,
+  kind: "run",
+  runId: run.id,
+  workspaceId: run.workspaceId,
+});
 
 /** Who a new session belongs to and whether it is private. */
 interface SessionOwner {
@@ -415,7 +441,7 @@ export interface RunsServiceOptions {
    * names no library paths and runs get no folder.
    */
   library?: Pick<LibraryService, "mkdir" | "pendingConflicts"> &
-    Partial<Pick<LibraryService, "read">>;
+    Partial<Pick<LibraryService, "announce" | "read" | "stageWrite">>;
   people?: PeopleLookup;
   /**
    * Where the app is, for the fake runtime's tool mode (`/api/proxy`) and lead mode (`/mcp`): the
@@ -1209,7 +1235,7 @@ export const createRunsService = ({
     const known = await knownSession(prepared, input, options);
     const now = clock.now();
     const created = now.toISOString();
-    const runId = nextRunId(now.getTime());
+    const runId = options.runId ?? nextRunId(now.getTime());
     const sessionId = known?.id ?? ulid(now.getTime());
     const sessionWrite = sessionStatement(prepared, input, {
       created,
@@ -2471,6 +2497,132 @@ export const createRunsService = ({
   };
 
   /**
+   * A finished hand-off to another agent leaves its files to the wake: they are
+   * staged into the wake run's task folder, and their rows commit with the run,
+   * so it can never start without them. A subagent shares its parent's
+   * folders and needs no copy. A child in a private session hands its files
+   * only to a parent session that is private to the same person.
+   */
+  const handoffFiles = async (
+    child: RunRecord,
+    parent: RunRecord,
+    wakeRunId: string,
+    sessionsOf: { child: WakeSession; parent: WakeSession }
+  ): Promise<HandoffFiles | null> => {
+    if (
+      !(library?.read && library.stageWrite) ||
+      childOutcome(child) !== "finished" ||
+      child.agentId === parent.agentId ||
+      !sharesPrivacy(sessionsOf.child, sessionsOf.parent)
+    ) {
+      return null;
+    }
+    const slugs = await db
+      .select({ id: agentRows.id, slug: agentRows.slug })
+      .from(agentRows)
+      .where(inArray(agentRows.id, [child.agentId, parent.agentId]));
+    const slugOf = (id: string) => slugs.find((row) => row.id === id)?.slug;
+    const childSlug = slugOf(child.agentId);
+    const parentSlug = slugOf(parent.agentId);
+    if (!(childSlug && parentSlug)) {
+      return null;
+    }
+    try {
+      return await stageHandoffFiles(
+        { db, library: { read: library.read, stageWrite: library.stageWrite } },
+        {
+          from: {
+            folder: taskFolderPath(childSlug, child.id),
+            principal: runPrincipalOf(child),
+          },
+          to: {
+            folder: taskFolderPath(parentSlug, wakeRunId),
+            principal: { ...runPrincipalOf(parent), runId: wakeRunId },
+          },
+        }
+      );
+    } catch (error) {
+      console.error(`Copying the files of ${child.id} failed:`, error);
+      return null;
+    }
+  };
+
+  /**
+   * Starts the wake with its staged files. Once the run is in, listeners hear
+   * of the files. When it is not (refused, or another call won the request
+   * id), the stored bytes are removed, and a refused start is tried once more
+   * without files, so a failed copy never costs the parent its wake.
+   */
+  const startWithFiles = async (
+    files: HandoffFiles | null,
+    wake: { runId: string; workspaceId: string; principal: Principal },
+    start: (files: HandoffFiles | null) => Promise<unknown>
+  ): Promise<void> => {
+    let failure: unknown = null;
+    try {
+      await start(files);
+    } catch (error) {
+      failure = error;
+    }
+    if (files && files.staged.length > 0) {
+      if (await loadRun(db, wake.runId, wake.workspaceId)) {
+        await library?.announce?.(wake.principal, files.copied);
+      } else {
+        await Promise.all(files.staged.map((staged) => staged.abandon()));
+        if (failure) {
+          await start(null);
+          return;
+        }
+      }
+    }
+    if (failure) {
+      throw failure;
+    }
+  };
+
+  /** The parent a child that ended wakes, with both sessions, or null when it wakes none. */
+  const wakeTarget = async (child: RunRecord) => {
+    if (!child.parentRunId || child.dryRun || child.scopeArtifactId) {
+      return null;
+    }
+    const parent = await loadRun(db, child.parentRunId, child.workspaceId);
+    if (
+      !parent ||
+      parent.subagentLevel > 0 ||
+      (child.subagentLevel === 0 && parent.agentId === child.agentId) ||
+      (child.status === "cancelled" &&
+        child.subagentLevel > 0 &&
+        !ACTIVE.includes(parent.status)) ||
+      (child.subagentLevel > 0 && (await resultRead(child)))
+    ) {
+      return null;
+    }
+    const [parentSession, childSession] = await Promise.all(
+      [parent.sessionId, child.sessionId].map(async (id) => {
+        const [row] = await db
+          .select({
+            actorId: sessions.actorId,
+            actorKind: sessions.actorKind,
+            origin: sessions.origin,
+            private: sessions.private,
+          })
+          .from(sessions)
+          .where(eq(sessions.id, id))
+          .limit(1);
+        return row;
+      })
+    );
+    if (
+      !parentSession ||
+      parentSession.origin === "artifact" ||
+      childSession?.origin !== HANDOFF_ORIGIN
+    ) {
+      return null;
+    }
+    return { childSession, parent, parentSession };
+  };
+
+  /**
    * A hand-off or subagent child that ends, however it ends (finished,
    * failed, cancelled, interrupted or never claimed), wakes the run that
    * started it in that run's own session, whether the parent is live or has
@@ -2485,68 +2637,64 @@ export const createRunsService = ({
    * subagent whose end the parent already read through `subagent_status` or
    * `wait_subagents` (a `run.result_read` event) does not wake it either. The woken run is a child of
    * the parent, one level deeper, so a chain of wakes ends at `MAX_RUN_DEPTH`.
-   * A refused start leaves the child's end as it was.
+   * A refused start leaves the child's end as it was. A finished child's
+   * files go to the wake first (`handoffFiles`).
    */
   const wakeHandoffParent = async (child: RunRecord): Promise<void> => {
-    if (!child.parentRunId || child.dryRun || child.scopeArtifactId) {
-      return;
-    }
     try {
-      const parent = await loadRun(db, child.parentRunId, child.workspaceId);
-      if (
-        !parent ||
-        parent.subagentLevel > 0 ||
-        (child.subagentLevel === 0 && parent.agentId === child.agentId) ||
-        (child.status === "cancelled" &&
-          child.subagentLevel > 0 &&
-          !ACTIVE.includes(parent.status)) ||
-        (child.subagentLevel > 0 && (await resultRead(child)))
-      ) {
+      const target = await wakeTarget(child);
+      if (!target) {
         return;
       }
-      const [parentSession, childSession] = await Promise.all(
-        [parent.sessionId, child.sessionId].map(async (id) => {
-          const [row] = await db
-            .select({ origin: sessions.origin })
-            .from(sessions)
-            .where(eq(sessions.id, id))
-            .limit(1);
-          return row;
-        })
-      );
-      if (
-        !parentSession ||
-        parentSession.origin === "artifact" ||
-        childSession?.origin !== HANDOFF_ORIGIN
-      ) {
+      const { childSession, parent, parentSession } = target;
+      const requestId = `${HANDOFF_WAKE_PREFIX}${child.id}`;
+      // The child woke its parent already; a second copy would have no run.
+      if (await loadRunByRequest(db, parent.workspaceId, requestId)) {
         return;
       }
-      await startRun(
-        {
-          agentId: parent.agentId,
-          kind: "run",
-          runId: parent.id,
-          workspaceId: parent.workspaceId,
-        },
-        {
-          agentId: parent.agentId,
-          input: {
-            text: handoffWakeText({
-              error: child.error,
-              id: child.id,
-              inputText: child.inputText,
-              outcome: childOutcome(child),
-              resultText: child.resultText,
-              sessionId: child.sessionId,
-            }),
-          },
-          reply: parent.reply.kind === "a2a" ? { kind: "none" } : parent.reply,
-          requestId: `${HANDOFF_WAKE_PREFIX}${child.id}`,
-          session: {
-            origin: parentSession.origin as StartRunInput["session"]["origin"],
-          },
-        },
-        { sessionId: parent.sessionId, wakesParent: true }
+      const runId = nextRunId(clock.now().getTime());
+      const files = await handoffFiles(child, parent, runId, {
+        child: childSession,
+        parent: parentSession,
+      });
+      const wakePrincipal = { ...runPrincipalOf(parent), runId };
+      await startWithFiles(
+        files,
+        { principal: wakePrincipal, runId, workspaceId: parent.workspaceId },
+        (staged) =>
+          startRun(
+            runPrincipalOf(parent),
+            {
+              agentId: parent.agentId,
+              input: {
+                text: handoffWakeText(
+                  {
+                    error: child.error,
+                    id: child.id,
+                    inputText: child.inputText,
+                    outcome: childOutcome(child),
+                    resultText: child.resultText,
+                    sessionId: child.sessionId,
+                  },
+                  staged
+                ),
+              },
+              reply:
+                parent.reply.kind === "a2a" ? { kind: "none" } : parent.reply,
+              requestId,
+              session: {
+                origin:
+                  parentSession.origin as StartRunInput["session"]["origin"],
+              },
+            },
+            {
+              alongside: () =>
+                staged?.staged.flatMap((write) => write.statements) ?? [],
+              runId,
+              sessionId: parent.sessionId,
+              wakesParent: true,
+            }
+          )
       );
     } catch (error) {
       if (!(error instanceof ServiceError || error instanceof ForbiddenError)) {

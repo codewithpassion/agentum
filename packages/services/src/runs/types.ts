@@ -124,6 +124,12 @@ export interface StartRunOptions {
   /** File descriptors still to be fetched. The run is not claimable until they are. */
   pendingFiles?: unknown[];
   /**
+   * The id the run gets, chosen by the caller so it can prepare the run's task
+   * folder before the run can be claimed (a hand-off wake gets the child's
+   * files). Trusted; never accepted by startRunInputSchema.
+   */
+  runId?: string;
+  /**
    * Continue this session of the run's agent and workspace instead of finding
    * or opening one by `session.externalKey`. It skips the `ui` and private
    * actor check, so only a trusted caller that has decided who may continue
