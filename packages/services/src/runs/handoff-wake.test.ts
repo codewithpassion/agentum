@@ -20,7 +20,7 @@ test("a cut result says so in the trusted header with its length and session", (
   const text = handoffWakeText({ ...child, resultText: "y".repeat(12_345) });
   const [header, untrusted] = text.split("<untrusted-handoff-result>");
   expect(header).toContain(
-    "The result was cut. [Cut at 8000 of 12345 characters. Read the rest with read_session on session child-session.]"
+    "The result was cut. [Cut at 8000 of 12345 characters. The full text stays in session child-session, where a person can read it.]"
   );
   expect(untrusted).not.toContain("Cut at");
   expect(untrusted).toContain(`"text":"${"y".repeat(8000)}"}`);

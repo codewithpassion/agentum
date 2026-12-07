@@ -112,7 +112,7 @@ import {
   requireFiles,
 } from "./runs/queries.ts";
 import { type RunRow, toRecord, toSummary } from "./runs/records.ts";
-import { cutResultText } from "./runs/result-cut.ts";
+import { cutResultText, readSessionHint } from "./runs/result-cut.ts";
 import {
   type Actor,
   continuationSubject,
@@ -3620,11 +3620,11 @@ export const createRunsService = ({
     error:
       summary.error === null
         ? null
-        : cutResultText(summary.error, summary.sessionId),
+        : cutResultText(summary.error, readSessionHint(summary.sessionId)),
     resultText:
       summary.resultText === null
         ? null
-        : cutResultText(summary.resultText, summary.sessionId),
+        : cutResultText(summary.resultText, readSessionHint(summary.sessionId)),
   });
 
   const subagentStatus = async (
@@ -3656,34 +3656,41 @@ export const createRunsService = ({
       );
     }
     const children: RunRecord[] = [];
+    let workspaceId = "";
     for (const id of unique) {
       // biome-ignore lint/performance/noAwaitInLoops: every id is checked before any waiting
-      children.push(await ownSubagent(principal, id));
+      const child = await ownSubagent(principal, id);
+      children.push(child);
+      ({ workspaceId } = child);
     }
     const deadline =
       clock.now().getTime() + Math.min(Math.max(waitMs, 0), WAIT_MAX_MS);
+    // One query per poll: a Worker invocation has a bounded number of them.
     for (;;) {
       // biome-ignore lint/performance/noAwaitInLoops: polling is sequential by nature
-      const summaries = await Promise.all(
-        unique.map((id) => getRun(principal, id))
-      );
+      const statuses = await db
+        .select({ status: runs.status })
+        .from(runs)
+        .where(
+          and(inArray(runs.id, unique), eq(runs.workspaceId, workspaceId))
+        );
       const remaining = deadline - clock.now().getTime();
       if (
         remaining <= 0 ||
-        summaries.every((summary) => TERMINAL_STATUSES.includes(summary.status))
+        statuses.every((row) => TERMINAL_STATUSES.includes(row.status))
       ) {
-        await Promise.all(
-          children.map((child, i) => {
-            const summary = summaries[i];
-            return summary
-              ? noteResultRead(principal, child, summary)
-              : Promise.resolve();
-          })
-        );
-        return summaries.map(forParent);
+        break;
       }
       await clock.sleep(Math.min(WAIT_POLL_MS, remaining));
     }
+    const summaries: RunSummary[] = [];
+    for (const child of children) {
+      // biome-ignore lint/performance/noAwaitInLoops: each read is authorized and noted in turn
+      const summary = await getRun(principal, child.id);
+      await noteResultRead(principal, child, summary);
+      summaries.push(forParent(summary));
+    }
+    return summaries;
   };
 
   const messageSubagent = async (

@@ -60,13 +60,15 @@ turn.
 A helper that ends wakes its parent with a new run in the parent's session,
 queued behind the parent if it is still working. Two cases skip the wake: a
 helper that the parent's own end cancelled, and a helper whose end the parent
-already saw through `subagent_status` or `wait_subagents`. A wake already queued
-for that helper is cancelled when the parent reads it.
+already saw through `subagent_status`, `wait_subagents` or `stop_subagent` (which
+returns the stopped helper). A wake already queued for that helper is cancelled
+when the parent reads it.
 
 A parent reads at most 8,000 characters of a helper's task, answer or error, in
 a wake or from `subagent_status` and `wait_subagents`. A longer text ends with a
-notice that gives its full length and the helper's session id, for reading the
-rest with `read_session`. Hand-offs and their helpers have their
+notice that gives its full length and the helper's session id. A parent reads
+the rest with `read_session`. A wake is a new run that cannot read the helper's
+session, so its notice only names the session, where a person can read it. Hand-offs and their helpers have their
 own lifetime and are not cancelled when the handing-off run ends. A helper's
 model usage and cost are recorded on its own run like any other run.
 
