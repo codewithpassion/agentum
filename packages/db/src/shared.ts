@@ -97,6 +97,9 @@ export const RUN_STATUSES = [
 ] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
+/** The most live subagents one parent run may have at a time. */
+export const MAX_LIVE_SUBAGENTS = 5;
+
 /** Runs in these states may still read the skills and connectors of their agent. */
 export const LIVE_RUN_STATUSES: readonly RunStatus[] = [
   "queued",
@@ -303,6 +306,8 @@ export const EVENT_TYPES = [
   "run.waiting",
   "run.resumed",
   "run.dry_run_skipped",
+  // The parent run saw how its subagent ended, so the child's end does not wake it.
+  "run.result_read",
   "request.opened",
   "request.answered",
   "request.expired",

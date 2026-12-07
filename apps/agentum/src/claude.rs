@@ -8,11 +8,16 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    process::Stdio,
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, Command},
-    sync::{Mutex, mpsc},
+    sync::{Mutex, mpsc, oneshot},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -21,6 +26,56 @@ use tokio_util::sync::CancellationToken;
 /// available. Passed as `--tools=<list>` (single-arg form, since `--tools` is
 /// variadic).
 const TEAM_ROOM_TOOLS: &str = "Read,Glob,Grep";
+/// How long a `result` waits for Claude Code to start the turn of a steered
+/// message it has not read yet. Claude starts a queued message right after the
+/// `result` (HX.3 spike: 16 ms), so this only bounds a message that never
+/// shows. The replay itself comes later, with the model's first output.
+const STEER_READ_GRACE: Duration = Duration::from_secs(30);
+
+/// A message a person sent while the run works, for the running session.
+/// `answer` gets true once the message is written to Claude's input.
+pub struct Steer {
+    pub operation_id: String,
+    pub text: String,
+    pub answer: oneshot::Sender<bool>,
+}
+
+/// The user frame of a steered message. Claude replays it, with this `uuid`,
+/// when it reads the message into the conversation.
+fn steer_frame(uuid: &str, text: &str) -> Value {
+    json!({"type":"user","uuid":uuid,"message":{"role":"user","content":text},"parent_tool_use_id":null})
+}
+
+/// The `result` frames of one run as one. A steered message Claude read after
+/// the model had answered runs as one more turn with its own `result`, so the
+/// answer is every turn's text, the token counts are summed, and the cost is
+/// the last one's, which is cumulative.
+pub fn merge_results(mut results: Vec<Value>) -> Option<Value> {
+    let mut last = results.pop()?;
+    if results.is_empty() {
+        return Some(last);
+    }
+    let all = || results.iter().chain(std::iter::once(&last));
+    let answer = all()
+        .filter(|r| r["subtype"] == "success")
+        .filter_map(|r| r["result"].as_str())
+        .filter(|t| !t.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let tokens = ["input_tokens", "output_tokens"].map(|key| {
+        (
+            key,
+            all().filter_map(|r| r["usage"][key].as_u64()).sum::<u64>(),
+        )
+    });
+    if last["subtype"] == "success" {
+        last["result"] = json!(answer);
+    }
+    for (key, sum) in tokens {
+        last["usage"][key] = json!(sum);
+    }
+    Some(last)
+}
 
 pub fn normalize(message: &Value) -> Vec<Value> {
     let mut events = vec![];
@@ -127,6 +182,12 @@ pub fn version_ok(version: &str) -> bool {
 /// be read counts as too old.
 pub fn supports_autocompact(version: &str) -> bool {
     parse_version(version).is_some_and(|v| v >= (2, 1, 327))
+}
+/// Steering needs `--replay-user-messages` and its replayed user frames, which
+/// the HX.3 spike checked on Claude Code 2.1.333. An older version keeps
+/// queueing, and so does one whose version can't be read.
+pub fn supports_steer(version: &str) -> bool {
+    parse_version(version).is_some_and(|v| v >= (2, 1, 333))
 }
 /// Build non-conversation probes. Tests never invoke this on a real binary.
 pub fn probe(
@@ -271,6 +332,10 @@ pub struct Driver<'a> {
     pub gate: Option<Arc<Gate>>,
     /// The installed Claude Code accepts `--autocompact`, read once at daemon start.
     pub autocompact: bool,
+    /// The installed Claude Code can be steered (`supports_steer`). Without it
+    /// every steer is refused and the server queues the message.
+    pub steer: bool,
+    pub steers: mpsc::UnboundedReceiver<Steer>,
     pub cancel: CancellationToken,
     pub events: mpsc::Sender<Value>,
 }
@@ -284,6 +349,8 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
         message,
         gate,
         autocompact,
+        steer,
+        mut steers,
         cancel,
         events,
     } = options;
@@ -324,6 +391,9 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
             "bypassPermissions",
             "--allow-dangerously-skip-permissions",
         ]);
+    if steer {
+        command.arg("--replay-user-messages");
+    }
     if claim["teamRoom"] == true {
         command.arg(format!("--tools={TEAM_ROOM_TOOLS}"));
     }
@@ -397,7 +467,13 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
     let controls = CancellationToken::new();
     let mut callbacks: HashMap<String, CancellationToken> = HashMap::new();
     let mut tasks = tokio::task::JoinSet::new();
-    let mut result = None;
+    let mut results = vec![];
+    // Steered messages written to Claude and not yet read by it, by frame uuid,
+    // and the operations already written, so a retry is written once.
+    let mut unread_steers: HashSet<String> = HashSet::new();
+    let mut steered_operations: HashSet<String> = HashSet::new();
+    let mut steers_open = true;
+    let mut read_deadline: Option<tokio::time::Instant> = None;
     let mut session = None;
     let mut failure = None;
     let mut exit_deadline = None;
@@ -422,6 +498,38 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
                 _ = cancel.cancelled()=>break,
                 _ = tokio::time::sleep_until(handshake_deadline), if !ready => return Err(Failure::local("Claude control handshake timed out")),
                 _ = tokio::time::sleep_until(exit_deadline.unwrap_or(handshake_deadline)), if exit_deadline.is_some() => break,
+                // A steered message never read: the run ends on the result it has.
+                _ = tokio::time::sleep_until(read_deadline.unwrap_or(handshake_deadline)), if read_deadline.is_some() && exit_deadline.is_none() => {
+                    stdin.lock().await.take();
+                    exit_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                    continue;
+                }
+                request = steers.recv(), if steers_open => {
+                    let Some(request) = request else {
+                        steers_open = false;
+                        continue;
+                    };
+                    // A retry of a message already written was taken. A new one
+                    // only between the first message and the final result.
+                    let taken = if steered_operations.contains(&request.operation_id) {
+                        true
+                    } else if !steer || !ready || exit_deadline.is_some() || request.answer.is_closed() {
+                        // An asker that gave up has had the message queued instead.
+                        // An asker that gives up during the write below still
+                        // sees false, so a message can rarely arrive twice.
+                        false
+                    } else {
+                        let uuid = uuid::Uuid::new_v4().to_string();
+                        let written = write_frame(&stdin, &steer_frame(&uuid, &request.text)).await.is_ok();
+                        if written {
+                            unread_steers.insert(uuid);
+                            steered_operations.insert(request.operation_id);
+                        }
+                        written
+                    };
+                    let _ = request.answer.send(taken);
+                    continue;
+                }
                 line=lines.next_line()=>line?
             };
             let Some(line) = line else { break };
@@ -474,14 +582,33 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
                     });
                 }
                 "result" => {
-                    result = Some(frame);
-                    stdin.lock().await.take();
-                    exit_deadline
-                        .get_or_insert(tokio::time::Instant::now() + Duration::from_secs(5));
+                    results.push(frame);
+                    // A steered message Claude has not read yet becomes one more
+                    // turn after this result, so the run is not over.
+                    if unread_steers.is_empty() {
+                        stdin.lock().await.take();
+                        exit_deadline
+                            .get_or_insert(tokio::time::Instant::now() + Duration::from_secs(5));
+                    } else {
+                        read_deadline = Some(tokio::time::Instant::now() + STEER_READ_GRACE);
+                    }
                 }
                 _ => {
                     if frame["type"] == "system" && frame["subtype"] == "init" {
                         session = frame["session_id"].as_str().map(str::to_owned);
+                    }
+                    // Claude replays a user frame when it reads it into the conversation.
+                    if frame["type"] == "user" && unread_steers.remove(text(&frame["uuid"])) {
+                        read_deadline = None;
+                    }
+                    // A new turn, or a steer's command starting, after a result means
+                    // Claude took the queued message: no grace while the model thinks.
+                    let turn_started = frame["type"] == "system" && frame["subtype"] == "init";
+                    let steer_started = frame["type"] == "command_lifecycle"
+                        && frame["state"] == "started"
+                        && unread_steers.contains(text(&frame["command_uuid"]));
+                    if turn_started || steer_started {
+                        read_deadline = None;
                     }
                     for event in normalize(&frame) {
                         let _ = events.send(event).await;
@@ -536,6 +663,7 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
             String::new()
         }
     };
+    let result = merge_results(results);
     if result.is_none() && !tail.trim().is_empty() {
         failure = Some(format!(
             "{}: {}",

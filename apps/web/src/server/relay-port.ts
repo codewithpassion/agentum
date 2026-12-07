@@ -31,6 +31,8 @@ export const durableRelayPort = (
     releaseHumanLease: (machineId, userId) =>
       relayOf(machineId).releaseHumanLease(userId),
     revoke: (machineId) => relayOf(machineId).revoke(),
+    steer: (machineId, runId, message) =>
+      relayOf(machineId).steerRun({ runId, ...message }),
     takeHumanLease: (machineId, userId) =>
       relayOf(machineId).takeHumanLease(userId),
   };

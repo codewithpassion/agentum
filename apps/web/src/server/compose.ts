@@ -298,6 +298,7 @@ import {
   createRoomSweep,
   type RoomSweep,
 } from "@repo/services/slack/room-sweep";
+import { createSlackRunStop } from "@repo/services/slack/run-stop";
 import {
   createDbStatusPorts,
   createSlackStatus,
@@ -1014,6 +1015,18 @@ export const composeWith = ({
     },
     secretsKey: infra.secretsKey,
   });
+  // A run that replies in a Slack thread shows a Stop button there while it works.
+  // `runs` is built below, so the button reaches it lazily.
+  const slackRunStop = createSlackRunStop({
+    clock: infra.clock,
+    db,
+    defer: infra.defer,
+    fetch: connectorFetch,
+    runs: {
+      cancelRun: (principal, runId) => runs.cancelRun(principal, runId),
+    },
+    secretsKey: infra.secretsKey,
+  });
   // An approval, a question or a decision queue goes to Slack as a card, and the card settles when it closes.
   // `requests` is built below, so the card code reaches it lazily.
   const slackRequests = createSlackRequests({
@@ -1031,6 +1044,7 @@ export const composeWith = ({
       cancel: (principal, requestId) => requests.cancel(principal, requestId),
       outcome: (principal, requestId) => requests.outcome(principal, requestId),
     },
+    runStop: slackRunStop,
     secretsKey: infra.secretsKey,
   });
   events.onAppend(slackRequests.onEvent);
@@ -1185,6 +1199,7 @@ export const composeWith = ({
   events.onAppend(takeover.onEvent);
   // Catches the run and tool events the runs service writes through its own events instance.
   runs.onEvent(slackStatus.onEvent);
+  runs.onEvent(slackRunStop.onEvent);
   // Moves an inbound A2A task as its run does: run events here, request events on `events`.
   runs.onEvent(appReplies.onEvent);
   runs.onEvent(a2aTasks.onEvent);

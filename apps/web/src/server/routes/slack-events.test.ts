@@ -138,6 +138,18 @@ const fakeSlack = async (
   const method = address.pathname.replace("/api/", "");
   const body: Record<string, unknown> =
     typeof init?.body === "string" ? JSON.parse(init.body) : {};
+  // The Stop message of a live run has its own tests in
+  // slack-run-controls.test.ts, so it is answered here and not recorded. So
+  // is the status it shows again right after posting: this harness has no
+  // `defer`, so nothing else runs in between.
+  if (
+    isStopMessageCall(method, body) ||
+    (method === STATUS_METHOD && statusAfterStopPost)
+  ) {
+    statusAfterStopPost = method === "chat.postMessage";
+    return Response.json({ ok: true, ts: STOP_MESSAGE_TS });
+  }
+  statusAfterStopPost = false;
   const call: SlackCall = {
     auth: headers.get("Authorization"),
     body,
@@ -190,6 +202,19 @@ const fakeSlack = async (
   return Response.json(answers[method] ?? { ok: false });
 };
 
+const STOP_MESSAGE_TS = "1789171399.000001";
+/** The last Slack call posted a Stop message, which is followed by its status call. */
+let statusAfterStopPost = false;
+
+const isStopMessageCall = (
+  method: string,
+  body: Record<string, unknown>
+): boolean =>
+  (method === "chat.postMessage" &&
+    JSON.stringify(body.blocks ?? []).includes("ag_stop:")) ||
+  (["chat.delete", "chat.update"].includes(method) &&
+    body.ts === STOP_MESSAGE_TS);
+
 const clerk: SlackDirectory = {
   findUserIdByEmail: () => Promise.resolve(directory.emailOwner),
   isOrgMember: () => Promise.resolve(directory.member),
@@ -226,6 +251,7 @@ beforeEach(async () => {
   dropDeferred = false;
   failAtomic = false;
   slackCalls = [];
+  statusAfterStopPost = false;
   slackEmail = "newcomer@example.com";
   slackUserTeam = "T0TEAM";
   downloadStatus = OK;

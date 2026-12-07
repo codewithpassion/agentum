@@ -47,6 +47,11 @@ export interface SlackClient {
   channelName: (
     channelId: string
   ) => Promise<SlackCallResult<{ name: string | null }>>;
+  /** Deletes a message the bot posted, through chat.delete. */
+  deleteMessage: (request: {
+    channel: string;
+    ts: string;
+  }) => Promise<SlackCallResult>;
   downloadFile: (url: string, maxBytes: number) => Promise<SlackDownload>;
   /** Reads one page of a channel's messages. Needs the channels:history and groups:history scopes. */
   history: (
@@ -475,6 +480,17 @@ export const createSlackClient = (deps: {
             name: typeof name === "string" && name !== "" ? name : null,
           };
         }
+      );
+    },
+
+    deleteMessage(request) {
+      return callSlack(
+        {
+          body: { channel: request.channel, ts: request.ts },
+          method: "POST",
+          url: apiUrl("chat.delete"),
+        },
+        () => ({})
       );
     },
 

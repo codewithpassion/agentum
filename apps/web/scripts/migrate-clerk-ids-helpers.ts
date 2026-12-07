@@ -169,7 +169,11 @@ export const parseMapping = (text: string, invert = false): Mapping => {
   };
 };
 
-const SKIP_TABLES = "m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\'";
+// The FTS5 index of message text (migration 0063) and its shadow tables are
+// left alone: writing a shadow table corrupts the index, and an id inside
+// indexed text only matters to search.
+const SKIP_TABLES =
+  "m.name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND m.name NOT LIKE 'message\\_search%' ESCAPE '\\'";
 
 /** Every text-affinity column of every table the app owns. */
 export const COLUMNS_SQL = `SELECT m.name AS tbl, p.name AS col FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table' AND ${SKIP_TABLES} AND m.name NOT LIKE '\\_cf\\_%' ESCAPE '\\' AND m.name <> 'd1_migrations' AND (p.type = '' OR upper(p.type) LIKE '%TEXT%' OR upper(p.type) LIKE '%CHAR%' OR upper(p.type) LIKE '%CLOB%') ORDER BY m.name, p.cid`;
@@ -372,8 +376,8 @@ export const run = async (
   const snapshot = await discover(driver);
   const plan = buildPlan(snapshot.occurrences, mapping);
   const report = [formatPlan(plan)];
+  // Other triggers on events (the message search index) may be there too.
   const triggersOk = (names: string[]): boolean =>
-    names.length === EVENTS_TRIGGER_NAMES.length &&
     EVENTS_TRIGGER_NAMES.every((name) => names.includes(name));
   if (
     !(

@@ -52,4 +52,20 @@ export const createMachineRuntime = ({
   },
   kind: "machine",
   offerNextOnEnd: true,
+  // The daemon that claimed the run holds its Claude Code session. An older
+  // daemon, or one that does not answer, leaves the message to be queued.
+  steer: async (run, message) => {
+    if (!run.claimedBy) {
+      return false;
+    }
+    try {
+      return await relay.steer(run.claimedBy, run.id, message);
+    } catch (error) {
+      console.error(
+        `Steering machine run ${run.id} failed, the message is queued:`,
+        error
+      );
+      return false;
+    }
+  },
 });

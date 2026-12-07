@@ -187,6 +187,14 @@ export class MachineRelay extends DurableObject<Env> {
     return Promise.resolve();
   }
 
+  steerRun(message: {
+    operationId: string;
+    runId: string;
+    text: string;
+  }): Promise<boolean> {
+    return this.#relay().daemon.steer(message);
+  }
+
   /** Closes every socket of the machine with 4401, whatever its tag. */
   revoke(): Promise<void> {
     this.#relay().revoke();

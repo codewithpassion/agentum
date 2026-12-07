@@ -144,8 +144,22 @@ pub enum RelayFrame {
     LibraryChanged {
         paths: Vec<String>,
     },
+    #[serde(rename_all = "camelCase")]
+    Steer {
+        id: String,
+        run_id: String,
+        operation_id: String,
+        text: String,
+    },
     #[serde(other)]
     Unknown,
+}
+/// The daemon's answer to a `steer` frame.
+#[derive(Deserialize, Serialize)]
+pub struct SteerResult {
+    pub r#type: String,
+    pub id: String,
+    pub taken: bool,
 }
 #[derive(Deserialize, Serialize)]
 pub struct Ping {
@@ -387,6 +401,21 @@ pub struct ErrorCodes {
 }
 
 pub fn daemon_hello(version: &str, claude_version: &str) -> DaemonHello {
+    let mut features = [
+        "library-sync",
+        "requests",
+        "library-live",
+        "current-approvals",
+        "parallel-subagents",
+        "parked-questions",
+        "team-room",
+    ]
+    .map(String::from)
+    .to_vec();
+    // Only a Claude Code the steer spike checked can take a mid-turn message.
+    if crate::claude::supports_steer(claude_version) {
+        features.push("steer".into());
+    }
     DaemonHello {
         r#type: "hello".into(),
         agents: vec![],
@@ -395,18 +424,6 @@ pub fn daemon_hello(version: &str, claude_version: &str) -> DaemonHello {
             agent_sdk: format!("claude-cli@{claude_version}"),
             container: false,
         },
-        features: Some(
-            [
-                "library-sync",
-                "requests",
-                "library-live",
-                "current-approvals",
-                "parallel-subagents",
-                "parked-questions",
-                "team-room",
-            ]
-            .map(String::from)
-            .to_vec(),
-        ),
+        features: Some(features),
     }
 }

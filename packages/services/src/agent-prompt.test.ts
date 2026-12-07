@@ -44,6 +44,7 @@ test("subagents advertise starting parallel work and checking its status", () =>
   const prompt = agentPrompt({ ...agent, subagents: true }, []);
   expect(prompt).toContain("start_subagent");
   expect(prompt).toContain("subagent_status");
+  expect(prompt).toContain("wait_subagents");
   expect(agentPrompt({ ...agent, subagents: false }, [])).not.toContain(
     "start_subagent"
   );

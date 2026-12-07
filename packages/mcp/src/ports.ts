@@ -64,9 +64,15 @@ export interface SessionTranscript {
   session: SessionInfo;
 }
 
+/** A short excerpt around a match, and the id of the message event it is in. */
+export interface SearchPassage {
+  eventId: string;
+  snippet: string;
+}
+
 export interface SearchHit {
-  /** Short excerpts around the matches, newest first. */
-  passages: string[];
+  /** Excerpts around the matches, best first. */
+  passages: SearchPassage[];
   session: SessionInfo;
 }
 
@@ -921,6 +927,7 @@ export interface SubagentsPort {
   }) => Promise<RunInfo>;
   status: (input: { id: string; waitMs: number }) => Promise<RunInfo>;
   stop: (input: { id: string }) => Promise<RunInfo>;
+  wait: (input: { ids: string[]; waitMs: number }) => Promise<RunInfo[]>;
 }
 
 /** Bound to one run's agent. The memory service refuses peer-origin runs, and the app limits history to sessions the run may read. */

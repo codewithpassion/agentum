@@ -78,6 +78,9 @@ export const runs = sqliteTable(
     slackStatusStopped: integer("slack_status_stopped", { mode: "boolean" })
       .notNull()
       .default(false),
+    // JSON `{ appId, channel, ts }`: the message with the Stop button in the
+    // Slack thread of a live run. Null when none was posted.
+    slackStopMessage: text("slack_stop_message"),
     startedAt: text("started_at"),
     status: text("status", { enum: RUN_STATUSES }).notNull(),
     subagentLevel: integer("subagent_level").notNull().default(0),

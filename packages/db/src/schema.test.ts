@@ -17,6 +17,9 @@ interface Column {
 }
 
 const NO_WORKSPACE_ID = new Set(["workspaces", "__drizzle_migrations"]);
+// The FTS5 index of message text and its shadow tables. It has no
+// workspace_id: every read joins it to events, which has one.
+const MESSAGE_SEARCH = /^message_search(_|$)/;
 
 test("the foundation, connector and OAuth client tables exist", () => {
   const { client } = migrated();
@@ -98,6 +101,12 @@ test("the foundation, connector and OAuth client tables exist", () => {
     "map_positions",
     "member_profiles",
     "memory_changes",
+    "message_search",
+    "message_search_config",
+    "message_search_content",
+    "message_search_data",
+    "message_search_docsize",
+    "message_search_idx",
     "oauth_clients",
     "oauth_states",
     "qa_answers",
@@ -136,7 +145,9 @@ test("every table except workspaces has workspace_id NOT NULL with no default", 
     )
     .all()
     .map((row) => row.name)
-    .filter((name) => !NO_WORKSPACE_ID.has(name));
+    .filter(
+      (name) => !(NO_WORKSPACE_ID.has(name) || MESSAGE_SEARCH.test(name))
+    );
   expect(tables.length).toBe(96);
 
   for (const table of tables) {
@@ -314,7 +325,7 @@ test("the live runs index is partial, and the events triggers survived its migra
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'events'"
     )
     .all();
-  expect(triggers).toHaveLength(2);
+  expect(triggers).toHaveLength(3);
 });
 
 test("the events type index exists and the events triggers survived the migration", () => {
@@ -329,7 +340,7 @@ test("the events type index exists and the events triggers survived the migratio
       "SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'events'"
     )
     .all();
-  expect(triggers).toHaveLength(2);
+  expect(triggers).toHaveLength(3);
   const rebuilt = client
     .query<{ name: string }, []>(
       "SELECT name FROM sqlite_master WHERE name LIKE '%__new_%'"
@@ -373,6 +384,7 @@ test("live columns preserve existing defaults and event immutability triggers", 
     )
     .all();
   expect(triggers.map((t) => t.name).sort()).toEqual([
+    "events_message_search",
     "events_no_delete",
     "events_no_update",
   ]);
