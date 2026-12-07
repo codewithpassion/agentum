@@ -93,6 +93,8 @@ export const isAllowedMime = (mime: string): boolean =>
 const CONNECT_LINK = /(?:https?:\/\/[^\s/<>|]+)?\/connect\/[^\s<>|)\]]+/g;
 const PRIVATE_NOTE = "(the link was sent to you privately)";
 const EMPTY_REPLY = "(no reply)";
+const NOT_ATTACHED = "These files could not be attached here:";
+const STILL_SAVED = "They are still in this task's folder in Agentum.";
 /**
  * How long a delivery may start new uploads. `waitUntil` gives the work 30 s
  * after the response, so a file not started by then is reported, not cut off.
@@ -306,6 +308,41 @@ export const createSlackGateway = ({
     return failures;
   };
 
+  /**
+   * Uploads the run's files, then tells the thread which ones did not arrive,
+   * because the reply may say they are attached. Returns the upload failures,
+   * and the reason when Slack refused that note.
+   */
+  const sendFiles = async (
+    client: SlackClient,
+    slack: Extract<ReplyTarget, { kind: "slack" }>,
+    outputs: { failure?: string; files: TaskOutput[] },
+    run: { agentId: string; runId: string; workspaceId: string },
+    deadline: number
+  ): Promise<string[]> => {
+    const failures = await uploadOutputs(
+      client,
+      slack,
+      outputs.files,
+      run,
+      deadline
+    );
+    const missing = outputs.failure ? [outputs.failure, ...failures] : failures;
+    if (missing.length === 0) {
+      return failures;
+    }
+    const noted = await withRetry(clock, () =>
+      client.postMessage({
+        channel: slack.channel,
+        text: `${NOT_ATTACHED} ${missing.join("; ")}. ${STILL_SAVED}`,
+        threadTs: slack.threadTs,
+      })
+    );
+    return noted.kind === "ok"
+      ? failures
+      : [...failures, `failure note: ${describeFailure(noted)}`];
+  };
+
   /** Posts the answer, the Connect link it carries to its requester alone, then its files. */
   const post = async (
     slack: Extract<ReplyTarget, { kind: "slack" }>,
@@ -361,10 +398,10 @@ export const createSlackGateway = ({
       }
     }
     failures.push(
-      ...(await uploadOutputs(
+      ...(await sendFiles(
         client,
         slack,
-        outputs.files,
+        outputs,
         {
           agentId: context.agentId,
           runId: context.runId,

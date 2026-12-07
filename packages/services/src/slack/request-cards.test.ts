@@ -472,3 +472,31 @@ test("a decision click answers keyed by the decision id", () => {
     )
   ).toEqual({ ok: false, reason: "invalid", requestId: "req1" });
 });
+
+test("an agent's question, take-over reason and decision show their markdown as mrkdwn", () => {
+  const asked = questionCard({
+    ...base,
+    questions: [{ question: "Use **these** slides? <!here>" }],
+  });
+  expect(sectionTexts(asked.blocks)).toContain(
+    "Use *these* slides? &lt;!here&gt;"
+  );
+  const handover = takeoverCard({
+    ...base,
+    publicBaseUrl: "",
+    reason: "Log in to **Gmail**",
+    runId: "run1",
+  });
+  expect(sectionTexts(handover.blocks)[0]).toBe(
+    "*Pilot* requests a take-over\nLog in to *Gmail*"
+  );
+  const decided = decisionsCard(
+    {
+      ...base,
+      answers: {},
+      decisions: [{ id: "d1", options: ["Yes"], text: "Ship **v2**?" }],
+    },
+    { settled: false }
+  );
+  expect(sectionTexts(decided.blocks)).toContain("*1.* Ship *v2*?");
+});

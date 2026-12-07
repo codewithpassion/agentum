@@ -794,6 +794,73 @@ test("deliver keeps uploading after one file fails and names that file in the ev
   ]);
 });
 
+test("deliver tells the thread which files could not be attached, after the uploads", async () => {
+  // What workerd did on production: the upload fetch threw a TypeError.
+  respond = (call) => {
+    if (call.url === UPLOAD_URL) {
+      throw new TypeError("Invalid redirect value");
+    }
+    return defaultResponder(call);
+  };
+  await writeTaskFile(`${TASK_FOLDER}/slide.png`, "png");
+
+  await deliverTask("The slide is attached.");
+
+  const posts = callsTo("chat.postMessage");
+  expect(posts.map((post) => post.body)).toEqual([
+    {
+      channel: CHANNEL,
+      text: "The slide is attached.",
+      thread_ts: THREAD,
+      unfurl_links: false,
+      unfurl_media: false,
+    },
+    {
+      channel: CHANNEL,
+      text: "These files could not be attached here: slide.png: TypeError. They are still in this task's folder in Agentum.",
+      thread_ts: THREAD,
+      unfurl_links: false,
+      unfurl_media: false,
+    },
+  ]);
+  expect(deliveredEvents()).toEqual([
+    {
+      channel: CHANNEL,
+      delivered: true,
+      error: "slide.png: TypeError",
+      threadTs: THREAD,
+    },
+  ]);
+});
+
+test("deliver records a failure note Slack refused", async () => {
+  let posts = 0;
+  respond = (call) => {
+    if (call.url === UPLOAD_URL) {
+      return new Response("oops", { status: 404 });
+    }
+    if (call.url === `${SLACK_API}chat.postMessage`) {
+      posts += 1;
+      if (posts > 1) {
+        return json({ error: "channel_not_found", ok: false });
+      }
+    }
+    return defaultResponder(call);
+  };
+  await writeTaskFile(`${TASK_FOLDER}/slide.png`, "png");
+
+  await deliverTask();
+
+  expect(deliveredEvents()).toEqual([
+    {
+      channel: CHANNEL,
+      delivered: true,
+      error: "slide.png: http_404; failure note: channel_not_found",
+      threadTs: THREAD,
+    },
+  ]);
+});
+
 test("deliver reports a task folder it could not list and still posts the text", async () => {
   const broken = createSlackGateway({
     ...gatewayOptions,
@@ -802,7 +869,10 @@ test("deliver reports a task folder it could not list and still posts the text",
 
   await broken.deliver(slackTarget, { fileIds: [], text: "Done." }, context);
 
-  expect(callsTo("chat.postMessage")).toHaveLength(1);
+  expect(callsTo("chat.postMessage")).toHaveLength(2);
+  expect(callsTo("chat.postMessage")[1]?.body).toMatchObject({
+    text: "These files could not be attached here: task files: folder unavailable. They are still in this task's folder in Agentum.",
+  });
   expect(deliveredEvents()).toEqual([
     {
       channel: CHANNEL,
