@@ -18,11 +18,18 @@ export const VM_HOME_DIR = `${VM_WORKDIR}/home`;
  * The working copy of part of the workspace library: the agent's folder
  * `agents/<slug>` and the paths its config names. It is synced when a run
  * starts and when it ends. It sits outside home on purpose, so a snapshot does
- * not keep it, and the library stays the only copy that lasts.
+ * not keep it, and the library stays the only copy that lasts. It is at
+ * `/library`, the path the isolate uses for the same files.
  */
-export const VM_LIBRARY_DIR = `${VM_WORKDIR}/library`;
-/** The sync manifest of the working copy, beside it and not inside it. */
-export const VM_LIBRARY_MANIFEST = `${VM_WORKDIR}/library.manifest.json`;
+export const VM_LIBRARY_DIR = "/library";
+/**
+ * The sync manifest of the working copy, beside it and not inside it. It must
+ * go when the copy goes, so it is never in home: a manifest that outlived its
+ * copy would read as every file deleted, and the next push would delete them.
+ */
+export const VM_LIBRARY_MANIFEST = "/library.manifest.json";
+/** Where the copy was before it moved to `/library`. It is a link to `/library` now, so commands and skills that name it keep working. */
+export const VM_LEGACY_LIBRARY_DIR = `${VM_WORKDIR}/library`;
 
 export interface VmExecInput {
   command: string;
