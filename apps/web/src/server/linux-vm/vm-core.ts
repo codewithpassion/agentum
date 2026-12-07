@@ -75,6 +75,23 @@ const KILLED_EXIT_CODE = 137;
 const KILL_AFTER_SECONDS = 2;
 /** Commands see a home folder, so tools that keep a cache there (bun, npm, git) work. */
 const VM_HOME = "/root";
+/** Where an agent's own installs go: inside the saved home folder, so they last across sessions. */
+const INSTALL_PREFIX = `${VM_HOME_DIR}/.local`;
+/** The PATH bash would pick with none set, after the agent's own bin folder. */
+const SYSTEM_PATH =
+  "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/**
+ * Sends npm and bun global installs into the saved home folder and puts their
+ * binaries on PATH. The container starts with no environment, so commands see
+ * only what exec passes. Caches stay under /root, outside the saved folder.
+ */
+export const INSTALL_ENV: Readonly<Record<string, string>> = {
+  BUN_INSTALL_BIN: `${INSTALL_PREFIX}/bin`,
+  BUN_INSTALL_GLOBAL_DIR: `${INSTALL_PREFIX}/share/bun-global`,
+  NODE_PATH: `${INSTALL_PREFIX}/lib/node_modules`,
+  NPM_CONFIG_PREFIX: INSTALL_PREFIX,
+  PATH: `${INSTALL_PREFIX}/bin:${SYSTEM_PATH}`,
+};
 
 export interface VmProcess {
   exitCode: Promise<number>;
@@ -486,6 +503,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
           {
             cwd: input.cwd ?? VM_HOME_DIR,
             env: {
+              ...INSTALL_ENV,
               HOME: VM_HOME,
               ...(trusted ? { NODE_EXTRA_CA_CERTS: CA_PATH } : {}),
               ...input.env,

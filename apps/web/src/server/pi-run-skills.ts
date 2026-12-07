@@ -108,6 +108,34 @@ export const loadSkills = async (port: SkillsPort): Promise<SkillSummary[]> => {
     .sort(byName);
 };
 
+/**
+ * The listed path that `path` names. A listed path is kept as is. A path
+ * relative to a skill folder ("scripts/run.sh") resolves to the one skill that
+ * has it. Returns the candidates when several skills have it, and the path
+ * unchanged when none does, so the port reports the miss.
+ */
+const resolveSkillPath = (
+  skills: readonly SkillSummary[],
+  path: string
+): string | { ambiguous: string[] } => {
+  const listed = (skill: SkillSummary): string[] => [
+    `${skill.name}/${SKILL_FILE}`,
+    ...skill.files,
+  ];
+  if (skills.some((skill) => listed(skill).includes(path))) {
+    return path;
+  }
+  const matches = skills
+    .map((skill) => `${skill.name}/${path}`)
+    .filter((candidate) =>
+      skills.some((skill) => listed(skill).includes(candidate))
+    );
+  if (matches.length > 1) {
+    return { ambiguous: matches };
+  }
+  return matches[0] ?? path;
+};
+
 const textResult = (text: string, isError = false): ToolExecutionResult => ({
   isError,
   output: [{ text, type: "text" }],
@@ -155,10 +183,17 @@ export const skillsExtension = (
 
   const read = defineTool({
     description:
-      "Reads one file bundled with a skill, by the path that activate_skill lists. The file is returned as UTF-8 text. To run a script, use run_skill_script.",
+      "Reads one file bundled with a skill, by the path that activate_skill lists or by its path inside the skill folder. The file is returned as UTF-8 text. To run a script, use run_skill_script.",
     execute: async (args) => {
+      const resolved = resolveSkillPath(skills, args.path);
+      if (typeof resolved !== "string") {
+        return textResult(
+          `${args.path} is in more than one skill. Use one of: ${resolved.ambiguous.join(FILES_SEPARATOR)}`,
+          true
+        );
+      }
       try {
-        return textResult(await readText(port, args.path));
+        return textResult(await readText(port, resolved));
       } catch (error) {
         return textResult(errorText(error), true);
       }
