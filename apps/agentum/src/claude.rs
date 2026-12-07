@@ -515,6 +515,8 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
                         true
                     } else if !steer || !ready || exit_deadline.is_some() || request.answer.is_closed() {
                         // An asker that gave up has had the message queued instead.
+                        // An asker that gives up during the write below still
+                        // sees false, so a message can rarely arrive twice.
                         false
                     } else {
                         let uuid = uuid::Uuid::new_v4().to_string();

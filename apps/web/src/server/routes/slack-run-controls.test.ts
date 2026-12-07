@@ -465,11 +465,15 @@ test("a second click after a stop changes nothing", async () => {
   await clickStop(runId, SLACK_DOM);
   const eventsAfterStop = runEvents(runId).length;
 
+  const updatesAfterStop = callsTo("chat.update").length;
+
   await clickStop(runId, SLACK_DOM);
 
   expect(runRow(runId)?.status).toBe("cancelled");
   expect(runEvents(runId)).toHaveLength(eventsAfterStop);
   expect(callsTo("chat.postEphemeral")).toEqual([]);
+  // The message keeps saying who stopped the run.
+  expect(callsTo("chat.update")).toHaveLength(updatesAfterStop);
 });
 
 test("a click on a Stop button of another agent's run is ignored", async () => {

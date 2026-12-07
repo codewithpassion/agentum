@@ -136,46 +136,36 @@ export const createSlackRunStop = ({
     return found?.kind === "ok" ? found.name : null;
   };
 
-  /**
-   * Takes the Stop message away once the run no longer works: it says who
-   * stopped a cancelled run, and is deleted otherwise. Safe to run more than
-   * once, and a no-op while the run is live or when no message was posted.
-   */
-  const settle = async (
-    runId: string,
-    workspaceId: string,
+  type StopMessage = z.infer<typeof stopMessageSchema>;
+
+  /** Replaces the Stop message with who stopped the run, without the button. */
+  const showStopped = async (
+    client: SlackClient,
+    app: SlackAppRow,
+    message: StopMessage,
     stoppedBy?: string
   ): Promise<void> => {
-    const run = await loadRun(runId, workspaceId);
-    if (!run || run.slackStopMessage === null || LIVE.has(run.status)) {
-      return;
+    const card = stoppedCard(
+      stoppedBy ? await nameOf(client, app, stoppedBy) : null
+    );
+    const updated = await withRetry(clock, () =>
+      client.updateMessage({
+        blocks: card.blocks,
+        channel: message.channel,
+        text: card.text,
+        ts: message.ts,
+      })
+    );
+    if (updated.kind !== "ok") {
+      console.warn("Slack Stop message not settled", describeFailure(updated));
     }
-    const message = stopMessageSchema.parse(JSON.parse(run.slackStopMessage));
-    const app = await findAppByApiId(db, message.appId);
-    const client = app ? await clientOf(app) : null;
-    if (!(app && client)) {
-      return;
-    }
-    if (run.status === "cancelled") {
-      const card = stoppedCard(
-        stoppedBy ? await nameOf(client, app, stoppedBy) : null
-      );
-      const updated = await withRetry(clock, () =>
-        client.updateMessage({
-          blocks: card.blocks,
-          channel: message.channel,
-          text: card.text,
-          ts: message.ts,
-        })
-      );
-      if (updated.kind !== "ok") {
-        console.warn(
-          "Slack Stop message not settled",
-          describeFailure(updated)
-        );
-      }
-      return;
-    }
+  };
+
+  /** Deletes the Stop message. One that is already gone is fine. */
+  const remove = async (
+    client: SlackClient,
+    message: StopMessage
+  ): Promise<void> => {
     const deleted = await withRetry(clock, () =>
       client.deleteMessage({ channel: message.channel, ts: message.ts })
     );
@@ -185,6 +175,39 @@ export const createSlackRunStop = ({
     ) {
       console.warn("Slack Stop message not removed", describeFailure(deleted));
     }
+  };
+
+  /**
+   * Takes the Stop message away once the run no longer works: it says who
+   * stopped a cancelled run, and is deleted otherwise. Safe to run more than
+   * once, and a no-op while the run is live or when no message was posted.
+   * `keepStopped` leaves a cancelled run's message as it is.
+   */
+  const settle = async (
+    runId: string,
+    workspaceId: string,
+    stoppedBy?: string,
+    { keepStopped = false }: { keepStopped?: boolean } = {}
+  ): Promise<void> => {
+    const run = await loadRun(runId, workspaceId);
+    const cancelled = run?.status === "cancelled";
+    if (
+      !run ||
+      run.slackStopMessage === null ||
+      LIVE.has(run.status) ||
+      (keepStopped && cancelled)
+    ) {
+      return;
+    }
+    const message = stopMessageSchema.parse(JSON.parse(run.slackStopMessage));
+    const app = await findAppByApiId(db, message.appId);
+    const client = app ? await clientOf(app) : null;
+    if (!(app && client)) {
+      return;
+    }
+    await (cancelled
+      ? showStopped(client, app, message, stoppedBy)
+      : remove(client, message));
   };
 
   /**
@@ -345,9 +368,10 @@ export const createSlackRunStop = ({
       // Cancelling settles the message through `onEvent`.
       await runsService.cancelRun(principal, runId);
     } catch (error) {
-      // The run had already ended: only the message is left to tidy.
+      // The run had already ended: only the message is left to tidy. A
+      // stopped run's message already says who stopped it.
       if (isServiceError(error) && error.code === "conflict") {
-        await settle(runId, app.workspaceId);
+        await settle(runId, app.workspaceId, undefined, { keepStopped: true });
         return;
       }
       if (isServiceError(error) || error instanceof ForbiddenError) {

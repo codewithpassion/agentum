@@ -1,7 +1,37 @@
 # HX.3 review: stop and steer a live run from Slack, machine steer spike
 
-Branch `task/HX.3-slack-stop-steer`. Review rounds, nits and Dom's steps are
-filled in at the end of the task.
+Branch `task/HX.3-slack-stop-steer`.
+
+## Review
+
+**Round 1 (986484fa): must-fix, one item.** `sendWhileWorking` on the web
+did not check that the sender is the person the run works for, so another
+member could steer a run in a shared hand-off sub-thread, and the new machine
+steer path widened that to machine runs. Fixed by moving the same-person
+check into `steerWorking`, with a test in `runs.test.ts`. Nit 1 was fixed
+too: a late click on a stopped run no longer rewrites "Stopped by Dom." as
+"Stopped.", and the test checks it.
+
+Nits left from round 1:
+
+- The steered `message.user` event is appended after the atomic write of the
+  dedupe row, not inside it, and its text is not cut to `EVENT_TEXT_CHARS`.
+  `sendWhileWorking` did the same before this task.
+- A steer can, rarely, be both written and queued: when the relay's 2 s runs
+  out after the daemon wrote it, or when the daemon's 1.5 s runs out during
+  the write. A comment in `claude.rs` says so.
+- `restoreStatus` can show "is thinking…" again if the run ends between its
+  read and its call. Slack expires the status.
+- A transient retry of the Stop post can leave a second Stop message. Other
+  Slack posts use the same `withRetry` pattern.
+- The fake-Slack flag in `slack-events.test.ts` hides the call after a Stop
+  post even when no status was shown again.
+- If the extra turn of a steered machine run fails, the run reports the
+  failure and the first turn's answer is not shown. The 30 s read grace has
+  no test.
+- `steerSchema.runId` has no `.min(1)`. The machine adapter cancels by
+  `agent.machineId` but steers by `run.claimedBy`, which is the machine that
+  holds the session.
 
 ## Machine steer spike
 
@@ -117,11 +147,13 @@ Otherwise the message queues as before. `operationId` is `slack-<event hash>`,
 so a Slack retry is one steer. The dedupe row, the stored message and
 `slack.received` are written after the steer, and point at the steered run.
 
-**Who may steer.** Only the person the running run is for. Another member's
-reply in the same thread still starts their own queued run under their own
-delegation. Steering it in would run their text with the first person's
-connectors and files. The web had no such case, because a `ui` session
-belongs to one person.
+**Who may steer.** Only the person the running run is for, on the web and
+in Slack: the check is in `steerWorking`, which both paths call. Another
+member's message in the same thread starts their own queued run under their
+own delegation. Steering it in would run their text with the first person's
+connectors and files. The web needed this too: a hand-off sub-thread of a
+shared Slack channel is visible to every member, and before this task any of
+them could steer a Pi run there (round 1 of the review found it).
 
 **Machine steering.** The spike worked, so machines can now be steered. The
 pieces:
