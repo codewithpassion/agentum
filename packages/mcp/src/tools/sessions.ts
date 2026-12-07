@@ -2,6 +2,7 @@ import { z } from "zod";
 import type {
   McpPorts,
   SearchHit,
+  SearchPassage,
   SessionInfo,
   TranscriptEntry,
 } from "../ports";
@@ -32,11 +33,12 @@ const entryText = (entry: TranscriptEntry): string => {
   return JSON.stringify(entry.payload).slice(0, PAYLOAD_TEXT_LIMIT);
 };
 
+/** One passage as a tool shows it, indented under its session: the event id, then the excerpt. */
+export const passageLine = ({ eventId, snippet }: SearchPassage): string =>
+  `  ${eventId} ${snippet}`;
+
 const hitText = ({ passages, session }: SearchHit): string =>
-  [
-    `${session.id} ${session.title}`,
-    ...passages.map((passage) => `  ${passage}`),
-  ].join("\n");
+  [`${session.id} ${session.title}`, ...passages.map(passageLine)].join("\n");
 
 export const sessionTools = (ports: McpPorts): ToolDefinition[] => [
   defineTool({

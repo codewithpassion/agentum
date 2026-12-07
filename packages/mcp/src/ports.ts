@@ -64,9 +64,15 @@ export interface SessionTranscript {
   session: SessionInfo;
 }
 
+/** A short excerpt around a match, and the id of the message event it is in. */
+export interface SearchPassage {
+  eventId: string;
+  snippet: string;
+}
+
 export interface SearchHit {
-  /** Short excerpts around the matches, newest first. */
-  passages: string[];
+  /** Excerpts around the matches, best first. */
+  passages: SearchPassage[];
   session: SessionInfo;
 }
 

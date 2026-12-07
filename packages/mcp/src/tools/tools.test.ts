@@ -69,7 +69,10 @@ const TRANSCRIPT: SessionTranscript = {
 };
 
 const HITS: SearchHit[] = [
-  { passages: ["the deploy failed on step 2"], session: SESSION },
+  {
+    passages: [{ eventId: "evt_1", snippet: "the deploy failed on step 2" }],
+    session: SESSION,
+  },
 ];
 
 const THREAD: ThreadInfo = {
@@ -605,9 +608,11 @@ describe("search_sessions", () => {
       results: HITS,
     });
     expect(textOf(result)).toBe(
-      [UNTRUSTED, "ses_1 First question", "  the deploy failed on step 2"].join(
-        "\n"
-      )
+      [
+        UNTRUSTED,
+        "ses_1 First question",
+        "  evt_1 the deploy failed on step 2",
+      ].join("\n")
     );
   });
 

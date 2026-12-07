@@ -39,6 +39,7 @@ import {
 import { stripSecrets } from "./events/redact.ts";
 import { redactToolPayload } from "./events/scrub.ts";
 import { type PersonName, personLabel, summarize } from "./events/summary.ts";
+import { indexOffloadedMessage } from "./message-search.ts";
 import { visibleSessions } from "./sessions.ts";
 import { idString } from "./shared.ts";
 import type { Principal } from "./workspaces.ts";
@@ -313,6 +314,19 @@ export const createEventsService = ({
     });
     if (inserted.length === 0) {
       throw new ForbiddenError("events.append");
+    }
+    if (row.payloadRef !== null) {
+      // The event is stored and is the record; a message missing from search
+      // must not fail the write that stored it.
+      try {
+        await indexOffloadedMessage(db, {
+          id,
+          payload: redacted,
+          type: parsed.type,
+        });
+      } catch (error) {
+        console.error("Indexing an offloaded message failed", error);
+      }
     }
     const record = toRecord(row);
     await notify(record);
