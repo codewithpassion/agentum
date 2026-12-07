@@ -10,7 +10,7 @@ interface Recorded {
 
 /**
  * A fake fetch that records every call and answers with `respond`. Like
- * workerd, it throws a TypeError for `redirect: "error"`, which Workers do not
+ * workerd, it throws a TypeError for the "error" redirect mode, which Workers do not
  * support.
  */
 function fakeFetch(

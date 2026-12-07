@@ -87,7 +87,9 @@ export const createGithubSkillFetcher = (): GithubSkillFetcher => {
         "User-Agent": "Agentum",
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      redirect: "error",
+      // Workers throw a TypeError for the "error" mode. A 3xx comes back
+      // here and fails the `!ok` check below, so nothing follows it.
+      redirect: "manual",
     });
     if (
       response.status === 429 ||
