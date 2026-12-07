@@ -74,3 +74,81 @@ test("speakerLine escapes control syntax in the name, and a cut never leaves a t
   expect(cut.endsWith("…")).toBe(true);
   expect(cut.includes("<")).toBe(false);
 });
+
+test("toSlackMrkdwn keeps numbered and nested lists", () => {
+  expect(
+    toSlackMrkdwn("1. one\n2. **two**\n- a\n  - nested\n    * deeper")
+  ).toBe("1. one\n2. *two*\n• a\n  • nested\n    • deeper");
+});
+
+test("toSlackMrkdwn turns bold italics into bold around italics", () => {
+  expect(toSlackMrkdwn("***both*** and **bold _it_**")).toBe(
+    "*_both_* and *bold _it_*"
+  );
+});
+
+test("toSlackMrkdwn drops bold markers inside a heading", () => {
+  expect(toSlackMrkdwn("### Speakers for **Sydney** ##")).toBe(
+    "*Speakers for Sydney*"
+  );
+});
+
+test("toSlackMrkdwn keeps parentheses in a link URL and turns an image into a link", () => {
+  expect(
+    toSlackMrkdwn("[Foo](https://en.wikipedia.org/wiki/Foo_(bar)) here")
+  ).toBe("<https://en.wikipedia.org/wiki/Foo_(bar)|Foo> here");
+  expect(toSlackMrkdwn("![logo](https://x.io/a.png)")).toBe(
+    "<https://x.io/a.png|logo>"
+  );
+});
+
+test("toSlackMrkdwn leaves a link URL alone after converting it", () => {
+  expect(toSlackMrkdwn("[init](https://x.io/__init__.py)")).toBe(
+    "<https://x.io/__init__.py|init>"
+  );
+});
+
+test("toSlackMrkdwn converts a link label and restores escapes inside it", () => {
+  expect(toSlackMrkdwn("[**Foo**](https://x.io)")).toBe("<https://x.io|*Foo*>");
+  expect(toSlackMrkdwn("[a\\_b](https://x.io/\\_c)")).toBe(
+    "<https://x.io/_c|a_b>"
+  );
+});
+
+test("toSlackMrkdwn keeps an autolink as a link", () => {
+  expect(toSlackMrkdwn("see <https://x.io/a?b=1&c=2>")).toBe(
+    "see <https://x.io/a?b=1&amp;c=2>"
+  );
+});
+
+test("toSlackMrkdwn renders a table as aligned columns in a code block", () => {
+  expect(
+    toSlackMrkdwn(
+      "Speakers:\n\n| Name | Time |\n|:---|---:|\n| **Daniela** | 6:25pm |\n| Mack & co | `6:45` |\n\nDone."
+    )
+  ).toBe(
+    "Speakers:\n\n```\nName       Time\n---------  ------\nDaniela    6:25pm\nMack &amp; co  6:45\n```\n\nDone."
+  );
+});
+
+test("toSlackMrkdwn drops the language tag of a fenced block", () => {
+  expect(toSlackMrkdwn("```ts\nconst a = 1 < 2;\n```")).toBe(
+    "```\nconst a = 1 &lt; 2;\n```"
+  );
+});
+
+test("toSlackMrkdwn drops horizontal rules, flattens nested quotes and shows task boxes", () => {
+  expect(
+    toSlackMrkdwn("a\n---\nb\n* * *\n>> deep\n- [ ] todo\n- [x] done")
+  ).toBe("a\n\nb\n\n> deep\n• ☐ todo\n• ☑ done");
+});
+
+test("toSlackMrkdwn leaves a backslash-escaped character as written, without the backslash", () => {
+  expect(toSlackMrkdwn("2\\*3\\*4 and \\_x\\_")).toBe("2*3*4 and _x_");
+});
+
+test("toSlackMrkdwn still escapes Slack control syntax", () => {
+  expect(toSlackMrkdwn("<!channel> [x](https://a.io|<!here>)")).toBe(
+    "&lt;!channel&gt; [x](https://a.io|&lt;!here&gt;)"
+  );
+});

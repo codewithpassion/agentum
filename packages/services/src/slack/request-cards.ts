@@ -17,6 +17,7 @@ import {
 } from "@repo/protocol/requests";
 import { z } from "zod";
 import { TRAILING_SLASHES } from "../shared.ts";
+import { toSlackMrkdwn } from "./room-out-text.ts";
 
 interface PlainText {
   text: string;
@@ -136,7 +137,7 @@ export const questionCard = (request: QuestionRequest): RequestCard => ({
     section(`*${escapeSlack(request.agentName)}* has a question`),
     ...request.questions.flatMap((q, index): Block[] => [
       section(
-        `${q.header ? `*${escapeSlack(q.header)}*\n` : ""}${escapeSlack(q.question)}`
+        `${q.header ? `*${escapeSlack(q.header)}*\n` : ""}${toSlackMrkdwn(q.question)}`
       ),
       {
         elements:
@@ -163,7 +164,7 @@ export const questionCard = (request: QuestionRequest): RequestCard => ({
 export const takeoverCard = (request: TakeoverRequest): RequestCard => ({
   blocks: [
     section(
-      `*${escapeSlack(request.agentName)}* requests a take-over\n${escapeSlack(request.reason)}`
+      `*${escapeSlack(request.agentName)}* requests a take-over\n${toSlackMrkdwn(request.reason)}`
     ),
     expiry(request.expiresAt),
     {
@@ -199,7 +200,7 @@ const decisionBlocks = (
   decisionIndex: number,
   settled: boolean
 ): Block[] => {
-  const heading = `*${decisionIndex + 1}.* ${escapeSlack(decision.text)}`;
+  const heading = `*${decisionIndex + 1}.* ${toSlackMrkdwn(decision.text)}`;
   const answer = request.answers[decision.id];
   if (answer !== undefined) {
     return [section(`${heading}\nAnswer: ${escapeSlack(answer)}`)];

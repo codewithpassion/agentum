@@ -487,7 +487,10 @@ export const createSlackClient = (deps: {
         response = await deps.fetch(url, {
           headers: { Authorization: `Bearer ${deps.token}` },
           method: "GET",
-          redirect: "error",
+          // Workers reject `redirect: "error"` with a TypeError. "manual"
+          // hands back the 3xx, which `!ok` below refuses, so the request
+          // still never follows a redirect.
+          redirect: "manual",
           signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
         });
       } catch (error) {
@@ -679,7 +682,10 @@ export const createSlackClient = (deps: {
           body: request.bytes,
           headers: { "Content-Type": "application/octet-stream" },
           method: "POST",
-          redirect: "error",
+          // Workers reject `redirect: "error"` with a TypeError. "manual"
+          // hands back the 3xx, which `!ok` below refuses, so the request
+          // still never follows a redirect.
+          redirect: "manual",
           signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
         });
       } catch (error) {

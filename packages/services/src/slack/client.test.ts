@@ -8,13 +8,24 @@ interface Recorded {
   url: string;
 }
 
-/** A fake fetch that records every call and answers with `respond`. */
+/**
+ * A fake fetch that records every call and answers with `respond`. Like
+ * workerd, it throws a TypeError for `redirect: "error"`, which Workers do not
+ * support.
+ */
 function fakeFetch(
   respond: (url: string, init: RequestInit) => Response | Promise<Response>
 ): { calls: Recorded[]; fetch: SlackFetch } {
   const calls: Recorded[] = [];
   const fetch: SlackFetch = (url, init) => {
     calls.push({ init, url });
+    if (init.redirect === "error") {
+      return Promise.reject(
+        new TypeError(
+          'Invalid redirect value, must be one of "follow" or "manual"'
+        )
+      );
+    }
     return Promise.resolve(respond(url, init));
   };
   return { calls, fetch };
@@ -648,7 +659,7 @@ test("downloadFile returns the bytes with the bearer token and no redirects", as
   }
   expect(Array.from(result.bytes)).toEqual([1, 2, 3]);
   expect(result.contentType).toBe("image/png");
-  expect(firstCall(calls).init.redirect).toBe("error");
+  expect(firstCall(calls).init.redirect).toBe("manual");
   expect(new Headers(firstCall(calls).init.headers).get("authorization")).toBe(
     `Bearer ${TOKEN}`
   );
@@ -730,6 +741,21 @@ test("downloadFile accepts a .slack-files.com host", async () => {
   );
 
   expect(result.kind).toBe("ok");
+  expect(calls).toHaveLength(1);
+});
+
+test("downloadFile refuses a redirect instead of following it", async () => {
+  const { calls, fetch } = fakeFetch(() =>
+    Response.redirect("https://evil.example.com/a.png", 302)
+  );
+  const client = createSlackClient({ fetch, token: TOKEN });
+
+  const result = await client.downloadFile(
+    "https://files.slack.com/files-pri/T1-F1/a.png",
+    100
+  );
+
+  expect(result).toEqual({ error: "http_302", kind: "rejected" });
   expect(calls).toHaveLength(1);
 });
 
@@ -822,7 +848,7 @@ test("uploadFile runs the three-step flow and returns the file id", async () => 
     "application/octet-stream"
   );
   expect(new Headers(upload.init.headers).get("authorization")).toBeNull();
-  expect(upload.init.redirect).toBe("error");
+  expect(upload.init.redirect).toBe("manual");
 
   expect(sentBody(firstCall(calls.slice(2)))).toEqual({
     channel_id: "C1",
@@ -864,6 +890,22 @@ test("uploadFile sends nothing to an upload URL off Slack's file hosts", async (
 
   expect(result).toEqual({ error: "bad_host", kind: "rejected" });
   expect(calls).toHaveLength(1);
+});
+
+test("uploadFile refuses a redirect from the upload URL and skips complete", async () => {
+  const { calls, fetch } = uploadFetch({
+    upload: Response.redirect("https://evil.example.com/upload", 307),
+  });
+  const client = createSlackClient({ fetch, token: TOKEN });
+
+  const result = await client.uploadFile({
+    bytes: new Uint8Array([1]),
+    channel: "C1",
+    filename: "a.txt",
+  });
+
+  expect(result).toEqual({ error: "http_307", kind: "rejected" });
+  expect(calls).toHaveLength(2);
 });
 
 test("uploadFile returns transient on a 500 from the upload and skips complete", async () => {
