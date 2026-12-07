@@ -3,9 +3,9 @@ id: HX.3
 title: "Stop and steer a live run from Slack, machine steer spike"
 milestone: HX
 size: L
-status: in_progress
+status: done
 depends_on: []
-branch: task/HX.3-slack-stop-steer
+branch: null
 lane: slack-runtime
 executor: claude
 ---
@@ -28,3 +28,4 @@ From the Hermes comparison (`docs/analysis/hermes-2026-12/report.md`, consensus 
 ## Log
 - 2026-12-08: added by controller from the Hermes comparison debate.
 - 2026-12-08: dispatched to an Opus agent.
+- 2026-12-08: merged at b4ce3cca, review clean after round 3. Spike proved Claude Code 2.1.333 takes a mid-turn message, so machine steering shipped. Migration renumbered to 0064.
