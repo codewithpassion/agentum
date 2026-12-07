@@ -15,6 +15,7 @@ import {
   type RequestView,
   viewFromRecord,
 } from "#/components/requests/request-card-logic.ts";
+import { toProposedVersion } from "#/components/skills/skills-logic.ts";
 import { Button } from "#/components/ui/button.tsx";
 import { getTrpc } from "#/integrations/trpc/client";
 import { answerRequest } from "./answer.ts";
@@ -63,10 +64,7 @@ const loadPane = async () => {
     }
   }
   const versions = new Map(
-    proposals.map((version) => [
-      version.id,
-      { number: version.number, skillId: version.skillId },
-    ])
+    proposals.map((version) => [version.id, toProposedVersion(version)])
   );
   return { rail, requests, scope, startedAt, versions };
 };

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { PinnedDeskTiles } from "#/components/artifacts/pinned/pinned-tiles";
 import { AgentFilter } from "#/components/desk/agent-filter";
-import { DeskBoard, type ProposedVersion } from "#/components/desk/desk-board";
+import { DeskBoard } from "#/components/desk/desk-board";
 import { localMidnightIso } from "#/components/desk/desk-logic";
 import { MailStrip } from "#/components/desk/mail-strip";
 import { NewTaskDialog } from "#/components/desk/new-task-dialog";
@@ -19,6 +19,7 @@ import {
   type RequestView,
   viewFromRecord,
 } from "#/components/requests/request-card-logic";
+import { toProposedVersion } from "#/components/skills/skills-logic";
 import { buttonVariants } from "#/components/ui/button";
 import { useIsMobile } from "#/hooks/use-mobile";
 import { getTrpc } from "#/integrations/trpc/client";
@@ -62,11 +63,8 @@ const loadDesk = async (agentId: string | undefined) => {
       requests.set(view.id, view);
     }
   }
-  const versions = new Map<string, ProposedVersion>(
-    proposals.map((version) => [
-      version.id,
-      { number: version.number, skillId: version.skillId },
-    ])
+  const versions = new Map(
+    proposals.map((version) => [version.id, toProposedVersion(version)])
   );
   return { desk, mail, pins, requests, versions };
 };

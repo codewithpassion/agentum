@@ -61,6 +61,8 @@ import {
 } from "./errors.ts";
 import type { EventsService } from "./events.ts";
 import type { Clock } from "./runs/types.ts";
+import { compareFindings, scanFile } from "./skill-scan/scan.ts";
+import { SCANNER_VERSION, type ScanFinding } from "./skill-scan/types.ts";
 import { packArchive, unpackArchive } from "./skills-store/archive.ts";
 import { isTextBytes, unifiedDiff } from "./skills-store/diff.ts";
 import {
@@ -98,9 +100,11 @@ import {
   pinInputSchema,
   type ResolvedSkill,
   type RevertInput,
+  readScan,
   revertInputSchema,
   type ShownVersion,
   type SkillRecord,
+  type StoredScan,
   skillRefSchema,
   toVersionRecord,
   type VersionRecord,
@@ -151,10 +155,17 @@ interface Caller {
   workspaceId: string;
 }
 
+/** A version a new one shares files with, so the scan of an unchanged file is reused. */
+interface ScanBasis {
+  row: VersionRow;
+  tree: readonly TreeFile[];
+}
+
 /** A new version to write, with its tree already hashed and checked. */
 interface Publication {
   /** Also hand the new skill to this agent, following the latest approved version. */
   assignTo?: string;
+  basis?: ScanBasis;
   caller: Caller;
   conflict: string;
   event: SkillEvent;
@@ -545,7 +556,11 @@ export const createSkillsStoreService = ({
     });
 
   /** The inserts that make one version: the skill row when new, the version, its files and the event. */
-  const publicationStatements = (p: Publication, now: string): Statement[] => {
+  const publicationStatements = (
+    p: Publication,
+    now: string,
+    scan: StoredScan
+  ): Statement[] => {
     const { caller } = p;
     const approved = p.status
       ? p.status === "approved"
@@ -585,6 +600,7 @@ export const createSkillsStoreService = ({
         message: p.message,
         number: p.number,
         parentNumber: p.parentNumber,
+        scan: JSON.stringify(scan),
         skillId: p.skill.id,
         sourceCommitSha: p.sourceCommitSha,
         status: approved ? "approved" : "proposed",
@@ -675,17 +691,47 @@ export const createSkillsStoreService = ({
     );
   };
 
-  /** Checks the tree, stores the bytes and writes the version, the files and the event together. */
+  /**
+   * The advisory content scan of a version's files. A file the basis version
+   * holds unchanged keeps the basis's findings when the same scanner made
+   * them; any other file is read and scanned.
+   */
+  const scanOf = async (
+    files: readonly PlannedFile[],
+    basis?: ScanBasis
+  ): Promise<StoredScan> => {
+    const earlier = basis ? readScan(basis.row.scan) : null;
+    const reusable =
+      basis && earlier?.scanner === SCANNER_VERSION
+        ? new Set(basis.tree.map((file) => `${file.path}\0${file.hash}`))
+        : new Set<string>();
+    const perFile = await Promise.all(
+      files.map(async (file): Promise<ScanFinding[]> => {
+        if (earlier && reusable.has(`${file.path}\0${file.hash}`)) {
+          return earlier.findings.filter((found) => found.file === file.path);
+        }
+        const bytes = file.bytes ?? (await contentOf(file.hash));
+        return scanFile({ bytes, path: file.path });
+      })
+    );
+    return {
+      findings: perFile.flat().sort(compareFindings),
+      scanner: SCANNER_VERSION,
+    };
+  };
+
+  /** Checks the tree, scans and stores the bytes, and writes the version, the files and the event together. */
   const publish = async (p: Publication): Promise<VersionRecord> => {
     assertTree(p.skill.name, p.files);
     // A different upstream commit is reviewable even when its skill files are identical.
     if (!p.sourceCommitSha && p.previous && sameTree(p.previous, p.files)) {
       throw invalid("Nothing changed from the base version");
     }
+    const scan = await scanOf(p.files, p.basis);
     await storeBlobs(p.files);
     const now = clock.now().toISOString();
     try {
-      await atomic(publicationStatements(p, now));
+      await atomic(publicationStatements(p, now, scan));
     } catch (error) {
       if (isUniqueViolation(error)) {
         throw conflict(p.conflict);
@@ -708,6 +754,7 @@ export const createSkillsStoreService = ({
         runId: p.caller.runId,
       },
       createdAt: now,
+      findings: scan.findings,
       id: p.id,
       message: p.message,
       number: p.number,
@@ -835,8 +882,11 @@ export const createSkillsStoreService = ({
       versionId: ulid(),
     }));
     await storeBlobs(migrated.flatMap((entry) => entry.skill.files));
+    const scans = await Promise.all(
+      migrated.map((entry) => scanOf(entry.skill.files))
+    );
     const statements: Statement[] = [];
-    for (const entry of migrated) {
+    for (const [index, entry] of migrated.entries()) {
       statements.push(
         ...publicationStatements(
           {
@@ -856,7 +906,8 @@ export const createSkillsStoreService = ({
             previous: null,
             skill: { id: entry.id, name: entry.name },
           },
-          now
+          now,
+          scans[index] ?? { findings: [], scanner: SCANNER_VERSION }
         )
       );
     }
@@ -1344,6 +1395,7 @@ export const createSkillsStoreService = ({
       tree.set(file.path, file);
     }
     return publish({
+      basis: { row: head, tree: previous },
       caller: c,
       conflict: nextConflict(skill.name),
       event: "skill.committed",
@@ -1379,6 +1431,7 @@ export const createSkillsStoreService = ({
     }
     const tree = await treeOf(target.id);
     return publish({
+      basis: { row: target, tree },
       caller: c,
       conflict: nextConflict(skill.name),
       event: "skill.reverted",
@@ -2297,6 +2350,7 @@ export const createSkillsStoreService = ({
     }
     const before = new Map(previous.map((file) => [file.path, file.hash]));
     return publish({
+      basis: { row: head, tree: previous },
       caller: c,
       conflict: nextConflict(skill.name),
       event: "skill.imported",

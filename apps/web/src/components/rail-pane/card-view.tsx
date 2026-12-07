@@ -7,6 +7,7 @@ import {
   offersAlwaysAllow,
   type RequestView,
 } from "#/components/requests/request-card-logic.ts";
+import type { ProposedVersion } from "#/components/skills/skills-logic.ts";
 import { DreamHeldBody } from "./dream-held.tsx";
 import { DreamQuestionBody } from "./dream-question.tsx";
 import { HowItGotHere } from "./how-it-got-here.tsx";
@@ -45,7 +46,7 @@ function CardBody({
   card: RailCard;
   nowMs: number;
   request: RequestView | null;
-  version: { number: number; skillId: string } | null;
+  version: ProposedVersion | null;
   waitingOn: string | null;
 }) {
   const { onAnswer, onDismiss, onDone, onDreamAnswer, onDreamDecide } = actions;
@@ -145,7 +146,7 @@ export function CardView({
   first: boolean;
   nowMs: number;
   request: RequestView | null;
-  version: { number: number; skillId: string } | null;
+  version: ProposedVersion | null;
   waitingOn: string | null;
 }) {
   const Heading = first ? "h1" : "h3";

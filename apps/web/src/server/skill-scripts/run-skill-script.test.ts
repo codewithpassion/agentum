@@ -16,6 +16,7 @@ import {
   type ScriptSecrets,
   SKILL_SCRIPTS_EXTENSION,
   type SkillVersionFiles,
+  type SkillVersionRead,
   skillScriptsExtension,
 } from "./run-skill-script.ts";
 import type {
@@ -503,7 +504,8 @@ const PROPOSED_FILES: SandboxFile[] = [
 /** A version reader that returns `files`, or rejects with `failure`, and records each call. */
 const versionReader = (
   files: SandboxFile[],
-  failure?: Error
+  failure?: Error,
+  scan: Omit<SkillVersionRead, "files"> = { approved: false, findings: [] }
 ): { calls: [string, number][]; read: SkillVersionFiles } => {
   const calls: [string, number][] = [];
   return {
@@ -511,7 +513,7 @@ const versionReader = (
     read: (skill, version) => {
       calls.push([skill, version]);
       return failure === undefined
-        ? Promise.resolve(files)
+        ? Promise.resolve({ ...scan, files })
         : Promise.reject(failure);
     },
   };
@@ -520,7 +522,8 @@ const versionReader = (
 const extensionWithVersions = (
   files: Record<string, string>,
   sandbox: SkillScriptSandbox,
-  versions: SkillVersionFiles
+  versions: SkillVersionFiles,
+  secrets?: ScriptSecrets
 ): Promise<Extension> => {
   const port = portOver(files);
   return loadSkills(port).then((skills) =>
@@ -528,7 +531,7 @@ const extensionWithVersions = (
       skills,
       port,
       sandbox,
-      undefined,
+      secrets,
       LIMITS,
       ISOLATE_SCRIPT_TEXTS,
       versions
@@ -717,5 +720,70 @@ describe("skillScriptsExtension with versions", () => {
       versionReader(PROPOSED_FILES).read
     );
     expect(extension.tools?.map((tool) => tool.name)).toEqual([TOOL]);
+  });
+});
+
+describe("skillScriptsExtension with versions and a content scan", () => {
+  const CRITICAL = [
+    { rule: "read_credential_file", severity: "critical" as const },
+    { rule: "pipe_to_shell", severity: "warning" as const },
+  ];
+
+  /** Runs version 2 of shout with the granted secrets and the given scan. */
+  const runVersion = async (scan: Omit<SkillVersionRead, "files">) => {
+    const sandbox = fakeSandbox({ exitCode: 0, stderr: "", stdout: "ok" });
+    let reads = 0;
+    const secrets: ScriptSecrets = {
+      forRun: () => {
+        reads += 1;
+        return grantedSecrets().forRun();
+      },
+    };
+    const extension = await extensionWithVersions(
+      SKILL_FILES,
+      sandbox,
+      versionReader(PROPOSED_FILES, undefined, scan).read,
+      secrets
+    );
+    const result = await execute(extension, {
+      path: "scripts/hello.ts",
+      skill: "shout",
+      version: 2,
+    });
+    return { call: onlyCall(sandbox), reads, result };
+  };
+
+  test("an unapproved version with a critical finding runs with no env and no proxy, and says why", async () => {
+    const { call, reads, result } = await runVersion({
+      approved: false,
+      findings: CRITICAL,
+    });
+    expect(reads).toBe(0);
+    expect(call.env).toBeUndefined();
+    expect(call.proxy).toBeUndefined();
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe(
+      "Ran with no secrets: version 2 of shout is not approved and its content scan found critical problems (read_credential_file). Once a person approves it, it runs with the agent's secrets.\n\nexit code: 0\n\nstdout:\nok"
+    );
+  });
+
+  test("an approved version with a critical finding keeps the granted secrets", async () => {
+    const { call, reads, result } = await runVersion({
+      approved: true,
+      findings: CRITICAL,
+    });
+    expect(reads).toBe(1);
+    expect(call.env).toEqual(GRANT_ENV);
+    expect(call.proxy).toBe(true);
+    expect(textOf(result)).not.toContain("no secrets");
+  });
+
+  test("an unapproved version with only warnings keeps the granted secrets", async () => {
+    const { call, result } = await runVersion({
+      approved: false,
+      findings: [{ rule: "pipe_to_shell", severity: "warning" }],
+    });
+    expect(call.env).toEqual(GRANT_ENV);
+    expect(textOf(result)).not.toContain("no secrets");
   });
 });

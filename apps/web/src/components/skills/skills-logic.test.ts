@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
   authorLabel,
+  findingPlace,
   ownerLabel,
+  scanSummary,
   statusLabel,
   versionLabel,
 } from "./skills-logic.ts";
@@ -35,4 +37,25 @@ test("statusLabel and versionLabel", () => {
   expect(statusLabel("rejected")).toBe("Rejected");
   expect(versionLabel(3)).toBe("v3");
   expect(versionLabel(3, true)).toBe("v3 (pinned)");
+});
+
+test("scanSummary counts findings by severity, most severe first", () => {
+  const finding = (severity: "critical" | "info" | "warning") => ({
+    file: "SKILL.md",
+    line: 1,
+    reason: "r",
+    rule: "x",
+    severity,
+  });
+  expect(scanSummary(null)).toBeNull();
+  expect(scanSummary([])).toBe("Content scan: nothing found");
+  expect(
+    scanSummary([
+      finding("info"),
+      finding("warning"),
+      finding("critical"),
+      finding("warning"),
+    ])
+  ).toBe("Content scan: 1 critical, 2 warnings, 1 note");
+  expect(findingPlace({ ...finding("info"), line: 4 })).toBe("SKILL.md:4");
 });

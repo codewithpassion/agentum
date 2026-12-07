@@ -74,6 +74,10 @@ export const skillVersions = sqliteTable(
     number: integer("number").notNull(),
     // The number of the version this one was made on, null for version 1.
     parentNumber: integer("parent_number"),
+    // JSON `{ scanner, findings }`: the advisory content scan of the version's
+    // files, made when the version was written. Null for a version made before
+    // the scan existed.
+    scan: text("scan"),
     skillId: text("skill_id")
       .notNull()
       .references(() => skills.id),
