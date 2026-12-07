@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   CHECK_MS,
   createVmCore,
+  INSTALL_ENV,
   MAX_SNAPSHOT_FAILURES,
   READY_TIMEOUT_MS,
   type VmBackups,
@@ -643,7 +644,7 @@ describe("createVmCore: exec", () => {
     ]);
     expect(call.options?.cwd).toBe(VM_HOME_DIR);
     expect(call.options?.signal).toBeInstanceOf(AbortSignal);
-    expect(call.options?.env).toEqual({ HOME: "/root" });
+    expect(call.options?.env).toEqual({ ...INSTALL_ENV, HOME: "/root" });
     expect(result).toEqual({
       exitCode: 3,
       stderr: "err",
@@ -677,7 +678,27 @@ describe("createVmCore: exec", () => {
     const call = lastCall(env.container);
     expect(call.command.slice(0, 4)).toEqual(["timeout", "-k", "2", "1"]);
     expect(call.options?.cwd).toBe("/tmp");
-    expect(call.options?.env).toEqual({ A: "1", HOME: "/root" });
+    expect(call.options?.env).toEqual({
+      ...INSTALL_ENV,
+      A: "1",
+      HOME: "/root",
+    });
+  });
+
+  test("installs go under the home folder, so they last across sessions", async () => {
+    const env = setup();
+
+    await env.core.exec(input("npm i -g cowsay"));
+
+    const given = lastCall(env.container).options?.env ?? {};
+    expect(given.PATH?.split(":")[0]).toBe(`${VM_HOME_DIR}/.local/bin`);
+    expect(given.PATH).toContain("/usr/bin");
+    expect(given.NPM_CONFIG_PREFIX).toBe(`${VM_HOME_DIR}/.local`);
+    expect(given.NODE_PATH).toBe(`${VM_HOME_DIR}/.local/lib/node_modules`);
+    expect(given.BUN_INSTALL_BIN).toBe(`${VM_HOME_DIR}/.local/bin`);
+    expect(given.BUN_INSTALL_GLOBAL_DIR?.startsWith(`${VM_HOME_DIR}/`)).toBe(
+      true
+    );
   });
 
   test("output below the cap comes back whole and not truncated", async () => {

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   createVmCore,
+  INSTALL_ENV,
   type VmBackups,
   type VmContainer,
   type VmFiles,
@@ -240,7 +241,10 @@ describe("createVmCore: setEgress", () => {
     await expect(env.core.setEgress(EGRESS)).rejects.toThrow("could not trust");
 
     await env.core.exec(input("true"));
-    expect(lastCall(env.container).options?.env).toEqual({ HOME: "/root" });
+    expect(lastCall(env.container).options?.env).toEqual({
+      ...INSTALL_ENV,
+      HOME: "/root",
+    });
   });
 });
 
@@ -267,6 +271,7 @@ describe("createVmCore: egress across sleep and exec", () => {
     await env.core.exec(input("true", { env: { A: "1" } }));
     expect(lastCall(env.container).options?.env).toEqual({
       A: "1",
+      ...INSTALL_ENV,
       HOME: "/root",
     });
 
@@ -275,6 +280,7 @@ describe("createVmCore: egress across sleep and exec", () => {
 
     expect(lastCall(env.container).options?.env).toEqual({
       A: "1",
+      ...INSTALL_ENV,
       HOME: "/root",
       NODE_EXTRA_CA_CERTS: CA_PATH,
     });

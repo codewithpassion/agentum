@@ -227,6 +227,13 @@ describe("linuxVmToolsExtension", () => {
     expect(plain).not.toContain("run_script");
     expect(withLibrary).not.toContain("run_script");
   });
+
+  test("its prompt section says the agent may install software and where installs last", async () => {
+    const text = await renderSection();
+    expect(text).toContain("may install software");
+    expect(text).toContain(`${VM_HOME_DIR}/.local`);
+    expect(text).toContain("apt-get");
+  });
 });
 
 describe("VM_SCRIPT_TEXTS", () => {
