@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "825454ea-4f35-4414-a4ce-270d3874ec0d",
+  "id": "bc125998-0f9f-44ca-b731-3155d260f23c",
   "prevId": "31eb70dc-6f48-413f-bb90-c74e7c0fafaf",
   "tables": {
     "a2a_agent_cards": {
@@ -7801,6 +7801,13 @@
         },
         "outside_source": {
           "name": "outside_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "slack_message": {
+          "name": "slack_message",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

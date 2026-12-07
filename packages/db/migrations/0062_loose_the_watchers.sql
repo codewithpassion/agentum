@@ -1,1 +1,0 @@
-ALTER TABLE `memory_changes` ADD `outside_source` text;

@@ -309,20 +309,38 @@ const missingNote = (loaded: LoadedMemory, noteId: string) => {
   return notFound([`No note "${noteId}"`, ...unreadable].join(". "));
 };
 
+/** A held change that just waited for a person, or one a person just decided. */
+export interface HeldChangeEvent {
+  change: MemoryChange;
+  kind: "decided" | "held";
+}
+
 export const createMemoryService = ({
   atomic,
   clock,
   db,
   events,
   library,
+  onHeldChange,
 }: {
   atomic: Atomic;
   clock: Clock;
   db: Database;
   events: Pick<EventsService, "insertStatement">;
   library: MemoryLibrary;
+  /** Called after an agent's change is held and after a person decides one, so the Slack card can be posted or closed. A throw is logged and never fails the write. */
+  onHeldChange?: (event: HeldChangeEvent) => Promise<void>;
 }) => {
   const actors = createMemoryActors({ db });
+  const tellHeldChange = async (event: HeldChangeEvent): Promise<void> => {
+    try {
+      await onHeldChange?.(event);
+    } catch (error) {
+      console.error(
+        `Telling about held memory change ${event.change.id} failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  };
   const now = () => clock.now().toISOString();
   const today = () => now().slice(0, DATE_LENGTH);
 
@@ -515,6 +533,7 @@ export const createMemoryService = ({
     libraryVersionId,
     noteId: plan.noteId,
     outsideSource: outside,
+    slackMessage: null,
     sourceId: plan.source?.id ?? null,
     sourceKind: plan.source?.kind ?? null,
     status,
@@ -545,7 +564,9 @@ export const createMemoryService = ({
       const plan = planOf(await load(actor, agent));
       const row = changeRow(actor, agent, plan, "held", null, outside);
       await atomic([db.insert(memoryChanges).values(row)]);
-      return toChange(row);
+      const change = toChange(row);
+      await tellHeldChange({ change, kind: "held" });
+      return change;
     }
     let applied: ChangeRow | null = null;
     await writeWithRetry(actor, agent, (loaded) => {
@@ -857,7 +878,9 @@ export const createMemoryService = ({
     } else {
       await approve(decider, agent, row);
     }
-    return await reread(person.workspaceId, row.id);
+    const decided = await reread(person.workspaceId, row.id);
+    await tellHeldChange({ change: decided, kind: "decided" });
+    return decided;
   };
 
   /** The note as it stood in the library version before the change wrote its file. */

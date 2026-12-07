@@ -144,6 +144,7 @@
     "./slack/gateway": "./src/slack/gateway.ts",
     "./slack/guidance": "./src/slack/guidance.ts",
     "./slack/manifest": "./src/slack/manifest.ts",
+    "./slack/memory-notes": "./src/slack/memory-notes.ts",
     "./slack/request-cards": "./src/slack/request-cards.ts",
     "./slack/requests": "./src/slack/requests.ts",
     "./slack/room-out": "./src/slack/room-out.ts",

@@ -285,6 +285,7 @@ import {
   type SlackService,
 } from "@repo/services/slack";
 import { createSlackGateway } from "@repo/services/slack/gateway";
+import { createSlackMemoryNotes } from "@repo/services/slack/memory-notes";
 import {
   createSlackRequests,
   type SlackRequests,
@@ -1000,6 +1001,18 @@ export const composeWith = ({
   });
   // A connector that needs a login tells the person in Slack, privately.
   events.onAppend(slackGateway.notifyNeedsAuth);
+  // A memory note held for a person goes to Slack as a card with Approve and Reject.
+  // `memory` is built below, so the card code reaches it lazily.
+  const slackMemoryNotes = createSlackMemoryNotes({
+    clock: infra.clock,
+    db,
+    defer: infra.defer,
+    fetch: connectorFetch,
+    memory: {
+      decide: (principal, input) => memory.decide(principal, input),
+    },
+    secretsKey: infra.secretsKey,
+  });
   // An approval, a question or a decision queue goes to Slack as a card, and the card settles when it closes.
   // `requests` is built below, so the card code reaches it lazily.
   const slackRequests = createSlackRequests({
@@ -1008,6 +1021,7 @@ export const composeWith = ({
     defer: infra.defer,
     events,
     fetch: connectorFetch,
+    memoryNotes: slackMemoryNotes,
     publicBaseUrl: infra.publicBaseUrl,
     requests: {
       answer: (principal, input) => requests.answer(principal, input),
@@ -1454,6 +1468,7 @@ export const composeWith = ({
     db,
     events,
     library,
+    onHeldChange: slackMemoryNotes.onHeldChange,
   });
   const composed: Composed = {
     atomic: infra.atomic,

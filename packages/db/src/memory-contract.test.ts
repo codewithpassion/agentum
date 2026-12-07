@@ -30,6 +30,8 @@ const MEMORY_CHANGES_NULLABLE = [
   "dream_run_id",
   "group_id",
   "library_version_id",
+  "outside_source",
+  "slack_message",
   "source_id",
   "source_kind",
   "team_id",

@@ -533,6 +533,38 @@ test("sends a web run's card as a DM to the linked Slack user", async () => {
   );
 });
 
+test("a run for nobody (a routine, a trigger, mail) DMs the agent's owner", async () => {
+  seedRun(null, null);
+  seedRequest();
+  db.update(agentRows)
+    .set({ ownerUserId: "u_owner" })
+    .where(eq(agentRows.id, AGENT))
+    .run();
+  linkSlackUser("U0OWNER", "u_owner");
+
+  await gateway.onEvent(eventOf("request.opened", REQUEST));
+
+  const opened = callsTo("conversations.open");
+  expect(opened.map((call) => field(call, "users"))).toEqual(["U0OWNER"]);
+  expect(callsTo("chat.postMessage")).toHaveLength(1);
+  expect(readRequest()?.slackMessage).toBe(
+    JSON.stringify({ appId: APP_ID, channel: DM_CHANNEL, ts: POSTED_TS })
+  );
+});
+
+test("a run for a person with no Slack link DMs the owner, who falls back to the agent's maker", async () => {
+  seedRun(null, "u_unlinked");
+  seedRequest();
+  // The agent has no owner set, so its maker answers for it.
+  linkSlackUser(LINKED_SLACK_ID, CLERK_USER);
+
+  await gateway.onEvent(eventOf("request.opened", REQUEST));
+
+  const opened = callsTo("conversations.open");
+  expect(opened.map((call) => field(call, "users"))).toEqual([LINKED_SLACK_ID]);
+  expect(callsTo("chat.postMessage")).toHaveLength(1);
+});
+
 test("posts nothing when the agent's Slack app is not installed", async () => {
   db.update(slackApps)
     .set({ status: "revoked" })
