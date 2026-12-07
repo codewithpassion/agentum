@@ -121,7 +121,7 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
       "Reads a library file and its metadata, including etag. Images come back as images you can see: a PNG, JPEG, GIF or WebP up to 4.5 MB as base64 and 2000x2000 comes back as its metadata plus the picture, with no base64 text. Other content is text for valid UTF-8 without NUL, otherwise base64; encoding identifies which. Pass encoding base64 to get any file, an image too, as base64 bytes. Use the task folder agents/<slug>/tasks/<runId>/ for task files and library_list to find paths.",
     inputSchema: z.strictObject({
       encoding: z
-        .literal("base64")
+        .enum(["base64"])
         .optional()
         .describe(
           "base64 returns the raw bytes as base64 even for an image. Omit it to see images as pictures."
