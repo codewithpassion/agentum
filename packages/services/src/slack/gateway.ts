@@ -33,6 +33,7 @@ import {
   type SlackClient,
   type SlackFetch,
 } from "./client.ts";
+import { linkLibraryPaths } from "./library-links.ts";
 import { convertMentions } from "./mentions.ts";
 import { linkedPeople } from "./people.ts";
 import { describeFailure, withRetry } from "./post.ts";
@@ -362,7 +363,11 @@ export const createSlackGateway = ({
       workspaceId,
     });
     // The agent's file markers are paths on its machine, not something to show.
-    const text = stripAttachmentMarkers(message.text);
+    // VM paths become links to the Library page, since Slack can't open them.
+    const text = linkLibraryPaths(
+      stripAttachmentMarkers(message.text),
+      publicBaseUrl
+    );
     const link = findConnectLink(text, publicBaseUrl);
     const requester =
       link && context.onBehalfOfUserId
