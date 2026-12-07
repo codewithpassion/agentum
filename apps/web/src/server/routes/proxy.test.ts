@@ -1500,12 +1500,12 @@ test("unrelated service errors keep the proxy's unavailable response", async () 
   }
 });
 
-describe("holding notes after a connector answer", () => {
-  test("an answered tools/call holds the run's notes once, for the token's run", async () => {
+describe("marking notes after a connector answer", () => {
+  test("an answered tools/call marks the run's notes once, for the token's run", async () => {
     startStub();
     await seedHeaderCredential();
     addRun("run_1");
-    const hold = spyOn(composed.services.memory, "holdAfterOutsideText");
+    const hold = spyOn(composed.services.memory, "markOutsideText");
 
     expect(await echoed(await call(await tokenFor("run_1")))).toBe("hello");
 
@@ -1513,13 +1513,13 @@ describe("holding notes after a connector answer", () => {
     expect(hold).toHaveBeenCalledWith(SYSTEM_PRINCIPAL, "run_1");
   });
 
-  test("a call the connector refuses with 403 holds nothing", async () => {
+  test("a call the connector refuses with 403 marks nothing", async () => {
     mount({
       fetch: () => Promise.resolve(new Response("no", { status: 403 })),
     });
     await seedHeaderCredential();
     addRun("run_1");
-    const hold = spyOn(composed.services.memory, "holdAfterOutsideText");
+    const hold = spyOn(composed.services.memory, "markOutsideText");
 
     const rpc = (await (await call(await tokenFor("run_1"))).json()) as Rpc;
 
@@ -1527,12 +1527,12 @@ describe("holding notes after a connector answer", () => {
     expect(hold).not.toHaveBeenCalled();
   });
 
-  test("a hold that throws does not change the answer the agent gets", async () => {
+  test("a mark that throws does not change the answer the agent gets", async () => {
     startStub();
     await seedHeaderCredential();
     addRun("run_1");
-    const hold = spyOn(composed.services.memory, "holdAfterOutsideText");
-    hold.mockRejectedValue(new Error("hold unavailable"));
+    const hold = spyOn(composed.services.memory, "markOutsideText");
+    hold.mockRejectedValue(new Error("mark unavailable"));
 
     expect(await echoed(await call(await tokenFor("run_1")))).toBe("hello");
     expect(hold).toHaveBeenCalledTimes(1);

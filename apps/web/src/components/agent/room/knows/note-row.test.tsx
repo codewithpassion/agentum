@@ -32,6 +32,7 @@ const held = (overrides: Partial<MemoryChange> = {}): MemoryChange => ({
   kind: "people",
   libraryVersionId: null,
   noteId: "note_1",
+  outside: null,
   source: null,
   status: "held",
   teamId: null,
@@ -446,4 +447,35 @@ test("Edit opens the text, and Save sends the trimmed text to onEdit", async () 
     await act(async () => root.unmount());
     Object.assign(globalThis, previous);
   }
+});
+
+test("a note an agent wrote after reading mail shows where it came from", () => {
+  const document = render(
+    <NoteRow
+      busy={false}
+      canChange={true}
+      disabled={false}
+      note={note({ writtenBy: "agent" })}
+      onEdit={noop}
+      onForget={noop}
+      outside="mail"
+    />
+  );
+  expect(
+    document.querySelector('[data-testid="outside-marker"]')?.textContent
+  ).toBe("Learned after reading outside text: mail");
+});
+
+test("a note with no outside text shows no outside marker", () => {
+  const document = render(
+    <NoteRow
+      busy={false}
+      canChange={true}
+      disabled={false}
+      note={note()}
+      onEdit={noop}
+      onForget={noop}
+    />
+  );
+  expect(document.querySelector('[data-testid="outside-marker"]')).toBeNull();
 });

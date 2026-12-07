@@ -15,7 +15,7 @@ import {
 import { createLibraryService, type LibraryBlobs } from "../library.ts";
 import type { Clock } from "../runs/types.ts";
 import type { Principal } from "../workspaces.ts";
-import { createMemoryService } from "./service.ts";
+import { createMemoryService, type HeldChangeEvent } from "./service.ts";
 
 export const WORKSPACE = "w1";
 export const AGENT = "agent_scout";
@@ -145,6 +145,7 @@ export const makeWorld = (
   options: {
     atomic?: ReturnType<typeof sqliteAtomic>;
     blobs?: (inner: MemoryLibraryBlobs) => LibraryBlobs;
+    onHeldChange?: (event: HeldChangeEvent) => Promise<void>;
   } = {}
 ) => {
   const db = migrated();
@@ -175,6 +176,7 @@ export const makeWorld = (
     db,
     events: eventsService,
     library,
+    onHeldChange: options.onHeldChange,
   });
 
   const createdAt = new Date(START).toISOString();

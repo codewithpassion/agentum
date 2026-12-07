@@ -2,6 +2,7 @@ import {
   MEMORY_NOTE_MAX_CHARS,
   type MemoryChange,
   type MemoryNote,
+  type MemoryOutsideSource,
   type MemorySource,
   type MemoryWriter,
 } from "@repo/db/shared";
@@ -12,6 +13,7 @@ import { ConfirmButton } from "#/components/confirm-action/confirm-button";
 import { Badge } from "#/components/ui/badge";
 import { Button } from "#/components/ui/button";
 import { Textarea } from "#/components/ui/textarea";
+import { outsideMarker } from "./learned-logic.ts";
 import {
   formatNoteDate,
   heldLead,
@@ -44,6 +46,19 @@ function SourceLink({ source }: { source: MemorySource }): ReactElement {
   return <Link to="/desk">{label}</Link>;
 }
 
+function OutsideBadge({
+  outside,
+}: {
+  outside: MemoryOutsideSource | null;
+}): ReactElement | null {
+  const marker = outsideMarker(outside);
+  return marker === null ? null : (
+    <Badge data-testid="outside-marker" variant="outline">
+      {marker}
+    </Badge>
+  );
+}
+
 export function NoteRow({
   busy,
   canChange,
@@ -51,11 +66,14 @@ export function NoteRow({
   note,
   onEdit,
   onForget,
+  outside = null,
 }: {
   busy: boolean;
   canChange: boolean;
   disabled: boolean;
   note: MemoryNote;
+  /** Where the outside text the agent read before it wrote this note came from, or null. */
+  outside?: MemoryOutsideSource | null;
   onEdit: (noteId: string, text: string) => void;
   onForget: (noteId: string) => void;
 }): ReactElement {
@@ -127,6 +145,7 @@ export function NoteRow({
           )}
           {`, ${formatNoteDate(note.date)}`}
         </p>
+        <OutsideBadge outside={outside} />
         {note.userScope === null ? null : (
           <Badge data-testid="private-marker" variant="secondary">
             Private
@@ -198,6 +217,7 @@ export function HeldRow({
           </Badge>
         )}
         <span>{WRITER_LABELS[change.writtenBy]}</span>
+        <OutsideBadge outside={change.outside} />
       </div>
       {showDecisions ? (
         <div className="flex gap-2">

@@ -4,6 +4,7 @@ import {
   MEMORY_CHANGE_ACTIONS,
   MEMORY_CHANGE_STATUSES,
   MEMORY_NOTE_KINDS,
+  MEMORY_OUTSIDE_SOURCES,
   MEMORY_SOURCE_KINDS,
   MEMORY_WRITERS,
 } from "../shared.ts";
@@ -40,6 +41,10 @@ export const memoryChanges = sqliteTable(
       () => libraryVersions.id
     ),
     noteId: text("note_id").notNull(),
+    // Set when an agent wrote the change after its run read outside text: `mail`, `web` or `peer`. Null otherwise.
+    outsideSource: text("outside_source", { enum: MEMORY_OUTSIDE_SOURCES }),
+    // The Slack card of a held change, `{appId, channel, ts}` JSON, so it can be closed when the change is decided. Null when no card was posted.
+    slackMessage: text("slack_message"),
     // The id of the session, run or request the note came from. Both source columns are null for a note a person typed.
     sourceId: text("source_id"),
     sourceKind: text("source_kind", { enum: MEMORY_SOURCE_KINDS }),

@@ -23,6 +23,7 @@ import { findAgent } from "../agents.ts";
 import { ForbiddenError } from "../authz.ts";
 import { ERROR_REASON, isServiceError } from "../errors.ts";
 import type { EventRecord, EventsService } from "../events.ts";
+import { effectiveOwner } from "../guards.ts";
 import { isA2aApproval } from "../mail/approval.ts";
 import {
   outcomeOf,
@@ -44,6 +45,8 @@ import {
   type SlackClient,
   type SlackFetch,
 } from "./client.ts";
+import { dmDestinationFor, slackPrincipalOf } from "./identity.ts";
+import type { SlackMemoryNotes } from "./memory-notes.ts";
 import { describeFailure, withRetry } from "./post.ts";
 import {
   type CardRequest,
@@ -138,6 +141,8 @@ export interface SlackRequestsOptions {
   /** Records the failure of a card for a linked team room. */
   events: Pick<EventsService, "append">;
   fetch: SlackFetch;
+  /** Answers a click on a held memory note's card, after the same app, signature and team checks. */
+  memoryNotes?: Pick<SlackMemoryNotes, "handle" | "owns">;
   publicBaseUrl?: string;
   requests: Pick<
     RequestsService,
@@ -153,6 +158,7 @@ export const createSlackRequests = ({
   defer,
   events,
   fetch: slackFetch,
+  memoryNotes,
   publicBaseUrl = "",
   requests,
   secretsKey,
@@ -302,47 +308,26 @@ export const createSlackRequests = ({
   };
 
   /**
-   * A DM from the agent's app to the person the run is for, in the first Slack
-   * team where they are linked and the agent has an installed app.
+   * A DM from the agent's app to the person the run is for, or to the agent's
+   * owner when the run is for nobody (a routine, a trigger, mail). A run for a
+   * person never goes to the owner: it may come from that person's private
+   * chat, which the owner cannot see. The first Slack team where the person is
+   * linked and the agent has an installed app is used.
    */
   const dmDestination = async (run: {
     agentId: string;
     onBehalfOfUserId: string | null;
     workspaceId: string;
   }): Promise<Destination | null> => {
-    if (!run.onBehalfOfUserId) {
-      return null;
-    }
-    const links = await db
-      .select({
-        externalUserId: identityLinks.externalUserId,
-        teamId: identityLinks.teamId,
-      })
-      .from(identityLinks)
-      .where(
-        and(
-          eq(identityLinks.workspaceId, run.workspaceId),
-          eq(identityLinks.provider, "slack"),
-          eq(identityLinks.clerkUserId, run.onBehalfOfUserId)
-        )
-      );
-    for (const link of links) {
-      // biome-ignore lint/performance/noAwaitInLoops: the first team that works wins
-      const app = await findInstalledApp(db, {
-        agentId: run.agentId,
-        teamId: link.teamId,
-        workspaceId: run.workspaceId,
-      });
-      const client = app ? await clientOf(app) : null;
-      if (!(app && client)) {
-        continue;
-      }
-      const opened = await client.openDm(link.externalUserId);
-      if (opened.kind === "ok") {
-        return { app, channel: opened.channelId, client };
-      }
-    }
-    return null;
+    const agent =
+      run.onBehalfOfUserId === null
+        ? await findAgent(db, { id: run.agentId, workspaceId: run.workspaceId })
+        : null;
+    return await dmDestinationFor(db, clientOf, {
+      agentId: run.agentId,
+      userIds: [run.onBehalfOfUserId ?? (agent ? effectiveOwner(agent) : null)],
+      workspaceId: run.workspaceId,
+    });
   };
 
   const answeredByName = async (
@@ -581,32 +566,8 @@ export const createSlackRequests = ({
     await job;
   };
 
-  /** The Agentum user behind a Slack user, as the principal that answers. */
-  const principalOf = async (
-    app: SlackAppRow,
-    slackUserId: string
-  ): Promise<Principal | null> => {
-    const [link] = await db
-      .select({ clerkUserId: identityLinks.clerkUserId })
-      .from(identityLinks)
-      .where(
-        and(
-          eq(identityLinks.workspaceId, app.workspaceId),
-          eq(identityLinks.provider, "slack"),
-          eq(identityLinks.teamId, app.teamId),
-          eq(identityLinks.externalUserId, slackUserId)
-        )
-      )
-      .limit(1);
-    return link
-      ? {
-          kind: "user",
-          userId: link.clerkUserId,
-          via: "slack",
-          workspaceId: app.workspaceId,
-        }
-      : null;
-  };
+  const principalOf = (app: SlackAppRow, slackUserId: string) =>
+    slackPrincipalOf(db, app, slackUserId);
 
   /** Whether this Slack user may answer the request, and whether it is still open. */
   const accessOf = async (
@@ -862,6 +823,9 @@ export const createSlackRequests = ({
     });
     if (!verified || head.data.team.id !== app.teamId) {
       return { kind: "unauthorized" };
+    }
+    if (memoryNotes?.owns(payload)) {
+      return await memoryNotes.handle(app, head.data.user.id, payload);
     }
     return await handle(app, head.data, payload);
   };

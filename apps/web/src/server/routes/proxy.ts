@@ -355,7 +355,7 @@ const outcomeOf = (status: number): "ok" | "redirect" | "refused" => {
 const answer = async ({
   allowedTools,
   call,
-  holdNotes,
+  markNotes,
   note,
   ownerKind,
   record,
@@ -364,7 +364,7 @@ const answer = async ({
 }: {
   allowedTools: readonly string[] | null;
   call: RpcCall;
-  holdNotes: () => Promise<void>;
+  markNotes: () => Promise<void>;
   note: string | null;
   ownerKind: string | null;
   record: Recorder;
@@ -384,7 +384,7 @@ const answer = async ({
     tool: call.tool,
   });
   if (outcome === "ok") {
-    await holdNotes();
+    await markNotes();
   }
   if (status === UNAUTHORIZED || status === FORBIDDEN) {
     // Never hand the client a 401: it would start an OAuth flow of its own.
@@ -701,15 +701,14 @@ export const proxyRoutes = ({
       origin: new URL(c.req.url).origin,
       record,
     });
-    // A connector's text can carry outside text into the run, so notes applied
-    // earlier are held before the agent reads it. A hold that fails must not
-    // undo the call.
-    const holdNotes = async (): Promise<void> => {
+    // A connector's text is outside text, so notes the run wrote earlier are
+    // marked as having read it. A mark that fails must not undo the call.
+    const markNotes = async (): Promise<void> => {
       try {
-        await memory.holdAfterOutsideText(SYSTEM_PRINCIPAL, claims.runId);
+        await memory.markOutsideText(SYSTEM_PRINCIPAL, claims.runId);
       } catch (error: unknown) {
         log({
-          event: "proxy.hold_failed",
+          event: "proxy.mark_failed",
           message: error instanceof Error ? error.message : String(error),
           runId: claims.runId,
         });
@@ -767,7 +766,7 @@ export const proxyRoutes = ({
     return await answer({
       allowedTools: resolution.allowedTools,
       call,
-      holdNotes,
+      markNotes,
       note: resolution.note,
       ownerKind,
       record,

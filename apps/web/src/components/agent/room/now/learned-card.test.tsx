@@ -35,6 +35,7 @@ function makeChange(overrides: Partial<MemoryChange>): MemoryChange {
     kind: "people",
     libraryVersionId: null,
     noteId: "n1",
+    outside: null,
     source: null,
     status: "applied",
     teamId: null,

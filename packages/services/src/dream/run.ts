@@ -284,9 +284,10 @@ export const createDreamRunner = (deps: RunDeps) => {
     created: MemoryNote[];
     /** The notes once the plan applies, so a question shows the text a merge left. */
     notes: MemoryNote[];
-    outside: boolean;
     plan: DreamPlan;
     proposals: ProcedureDraft[];
+    /** True when the plan cites peer or guest evidence, which always waits for a person. */
+    untrusted: boolean;
   }
 
   /** The model's work: candidates, then merge, reconcile and prune, each on the last one's notes. */
@@ -363,9 +364,9 @@ export const createDreamRunner = (deps: RunDeps) => {
       return {
         created,
         notes: pruned.notes,
-        outside: extracted.outside,
         plan: [...changes, ...reconciled.changes, ...pruned.changes],
         proposals,
+        untrusted: extracted.untrusted,
         usage: model.usage(),
       };
     } catch (error) {
@@ -448,7 +449,7 @@ export const createDreamRunner = (deps: RunDeps) => {
     );
     const usage = JSON.stringify(thought.usage);
     const known = await openQuestionSets(agent.id);
-    const held = agent.rules.learnLevel === "ask_first" || thought.outside;
+    const held = agent.rules.learnLevel === "ask_first" || thought.untrusted;
     const created = new Map(thought.created.map((note) => [note.id, note]));
     // A question that is already open is not asked again. A held batch is not
     // in memory yet, so it asks nothing about the notes it would add.

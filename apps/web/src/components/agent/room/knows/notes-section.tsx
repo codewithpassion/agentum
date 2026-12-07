@@ -2,6 +2,7 @@ import {
   MEMORY_NOTE_KINDS,
   MEMORY_NOTE_MAX_CHARS,
   type MemoryNoteKind,
+  type MemoryOutsideSource,
 } from "@repo/db/shared";
 import type { ChangeEvent, FormEvent, ReactElement } from "react";
 import { useCallback, useId, useState } from "react";
@@ -19,6 +20,8 @@ import {
   type NoteGroup,
 } from "./notes-logic.ts";
 
+const NO_OUTSIDE: ReadonlyMap<string, MemoryOutsideSource> = new Map();
+
 function NoteGroupBlock({
   busyId,
   canChange,
@@ -27,6 +30,7 @@ function NoteGroupBlock({
   onDecide,
   onEdit,
   onForget,
+  outside,
 }: {
   busyId: string | null;
   canChange: boolean;
@@ -35,6 +39,7 @@ function NoteGroupBlock({
   onDecide: (changeId: string, decision: "approve" | "reject") => void;
   onEdit: (noteId: string, text: string) => void;
   onForget: (noteId: string) => void;
+  outside: ReadonlyMap<string, MemoryOutsideSource>;
 }): ReactElement {
   return (
     <section className="flex flex-col gap-1">
@@ -58,6 +63,7 @@ function NoteGroupBlock({
           note={note}
           onEdit={onEdit}
           onForget={onForget}
+          outside={outside.get(note.id) ?? null}
         />
       ))}
     </section>
@@ -74,11 +80,14 @@ export function NotesSection({
   onDecide,
   onEdit,
   onForget,
+  outside = NO_OUTSIDE,
 }: {
   busyId: string | null;
   canChange: boolean;
   disabled: boolean;
   groups: readonly NoteGroup[];
+  /** Notes an agent wrote after reading outside text, by note id. */
+  outside?: ReadonlyMap<string, MemoryOutsideSource>;
   onAdd: (kind: MemoryNoteKind, text: string) => void;
   onDecide: (changeId: string, decision: "approve" | "reject") => void;
   onEdit: (noteId: string, text: string) => void;
@@ -130,6 +139,7 @@ export function NotesSection({
             onDecide={onDecide}
             onEdit={onEdit}
             onForget={onForget}
+            outside={outside}
           />
         ))
       )}

@@ -53,6 +53,8 @@ export interface DreamInput {
     | "skill_proposal";
   text: string;
   truncated?: boolean;
+  /** Set on outside evidence from an A2A peer or a guest. A dream that cites it is held for a person whatever the learn level. Mail is outside but not this. */
+  untrusted?: true;
   userId?: string;
 }
 
@@ -73,7 +75,7 @@ export interface DreamCollectOptions {
   characterBudget?: number;
 }
 
-type Tags = Pick<DreamInput, "scope" | "userId">;
+type Tags = Pick<DreamInput, "scope" | "untrusted" | "userId">;
 
 const safeJson = (text: string): unknown => {
   try {
@@ -115,18 +117,21 @@ const tagsFor = (
     session.actorKind === "user"
       ? session.actorId
       : undefined;
+  const source = outsideSourceOf({
+    origin: session?.origin ?? null,
+    peer: peerRooted || actor.kind === "peer",
+    web: false,
+  });
+  const untrusted = source === "peer" || actor.kind === "guest";
   const outside =
-    outsideSourceOf({
-      origin: session?.origin ?? null,
-      peer: peerRooted || actor.kind === "peer",
-      web: false,
-    }) !== null ||
-    actor.kind === "guest" ||
+    source !== null ||
+    untrusted ||
     isMailActor(actor.kind, actor.id) ||
     isMailActor(session?.actorKind, session?.actorId ?? null);
   const localScope = userId || session?.private ? "private" : "workspace";
   return {
     scope: outside ? "outside" : localScope,
+    ...(untrusted ? { untrusted: true as const } : {}),
     ...(userId ? { userId } : {}),
   };
 };
@@ -334,10 +339,16 @@ const collectMessages = async (c: Collection) => {
     );
     // The run's own actor counts too: an assistant message of a mail-reply
     // run has the agent as its actor, but the run was started by outside mail.
+    const ofRun = await runTags(c, event.runId);
     const tags: Tags =
-      own.scope !== "outside" &&
-      (await runTags(c, event.runId)).scope === "outside"
-        ? { ...own, scope: "outside" }
+      ofRun.scope === "outside"
+        ? {
+            ...own,
+            scope: "outside",
+            ...(own.untrusted || ofRun.untrusted
+              ? { untrusted: true as const }
+              : {}),
+          }
         : own;
     c.add({
       ...tags,
@@ -424,6 +435,7 @@ const collectChange = async (c: Collection, change: MemoryChange) => {
   const tags: Tags = change.userScope
     ? {
         scope: source.scope === "outside" ? "outside" : "private",
+        ...(source.untrusted ? { untrusted: true as const } : {}),
         userId: change.userScope,
       }
     : source;

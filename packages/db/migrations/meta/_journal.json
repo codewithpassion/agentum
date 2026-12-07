@@ -435,6 +435,13 @@
       "when": 1795227960264,
       "tag": "0061_safe_yellowjacket",
       "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "6",
+      "when": 1796636990258,
+      "tag": "0062_outgoing_black_tarantula",
+      "breakpoints": true
     }
   ]
 }

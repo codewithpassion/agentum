@@ -37,6 +37,7 @@ function change(
     kind: "people",
     libraryVersionId: null,
     noteId: `note-${overrides.id}`,
+    outside: null,
     source: null,
     status: "held",
     teamId: null,

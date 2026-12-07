@@ -43,6 +43,7 @@ const change = (over: Partial<MemoryChange>): MemoryChange => ({
   kind: "people",
   libraryVersionId: null,
   noteId: "n9",
+  outside: null,
   source: null,
   status: "applied",
   teamId: null,

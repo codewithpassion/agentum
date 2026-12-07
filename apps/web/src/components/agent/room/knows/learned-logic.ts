@@ -2,6 +2,7 @@ import type {
   LearnLevel,
   MemoryChange,
   MemoryChangeAction,
+  MemoryOutsideSource,
 } from "@repo/db/shared";
 
 import { isMergeRow } from "./notes-logic.ts";
@@ -80,4 +81,37 @@ export function changeWhen(createdAt: string, nowMs: number): string {
     return "yesterday";
   }
   return `${days} days ago`;
+}
+
+const OUTSIDE_LABELS: Record<MemoryOutsideSource, string> = {
+  mail: "mail",
+  peer: "another agent",
+  web: "web",
+};
+
+/** "Learned after reading outside text: web" (or mail, another agent) for a change an agent wrote after its run read outside text, otherwise null. */
+export function outsideMarker(
+  outside: MemoryOutsideSource | null
+): string | null {
+  return outside === null
+    ? null
+    : `Learned after reading outside text: ${OUTSIDE_LABELS[outside]}`;
+}
+
+/** For each note, the outside source of the applied change that last wrote it, when that change has one. A later change without one (a person's edit) clears it. */
+export function outsideByNote(
+  changes: readonly MemoryChange[]
+): ReadonlyMap<string, MemoryOutsideSource> {
+  const byNote = new Map<string, MemoryOutsideSource>();
+  const applied = changes
+    .filter((change) => change.status === "applied")
+    .sort((a, b) => createdMs(a) - createdMs(b));
+  for (const change of applied) {
+    if (change.outside === null) {
+      byNote.delete(change.noteId);
+    } else {
+      byNote.set(change.noteId, change.outside);
+    }
+  }
+  return byNote;
 }
