@@ -63,6 +63,11 @@ Probes 3 and 4 gave the two user frames a `uuid` (`1111…` and `2222…`).
    `started` 16 ms after the first `result`, a second turn ran, and the second
    `result` (`BANANA`) came 1.5 s after the first. Then the process exited 0.
 
+5. **`--resume` with `--replay-user-messages`.** Resuming probe 3's session
+   with the flag replayed only the new message (`"Say exactly: OK"`, with its
+   uuid), not the session's history. So the flag adds no duplicate
+   `tool.result` events to a resumed run.
+
 `total_cost_usd` on the second `result` is cumulative (0.00150, then
 0.00189). `usage` on each `result` covers its own turn.
 
@@ -124,22 +129,86 @@ pieces:
 - A `steer` relay frame goes only to sockets whose daemon named the new
   `steer` feature (`FEATURE_STEER`). The daemon answers with `steer_result
   {id, taken}`. The relay resolves on the first yes, on all sockets saying
-  no, or after 5 s, which counts as no (`relay-core.ts`).
+  no, or after 2 s, which counts as no (`relay-core.ts`). The daemon gives up
+  after 1.5 s, so it answers first. Both stay under Slack's 3 s, because a
+  Slack steer runs before the events route answers.
 - `createMachineRuntime` gets `steer`, sent to the machine that claimed the
   run.
 - The Rust client advertises `steer` only when Claude Code is 2.1.333 or newer
   (the version the spike checked). It then starts Claude with
   `--replay-user-messages`, writes each steer as a user frame with a fresh
   uuid, and answers taken once the write succeeds. A retry with the same
-  operation id is answered taken and not written again.
+  operation id is answered taken and not written again. A request whose asker
+  already gave up (the server queued the message) is not written.
 - A `result` that arrives while a steered message has not been replayed does
   not end the run. Claude runs that message as one more turn, and the run ends
-  on that turn's `result`. If Claude never reads it within 30 s, the run ends
-  on the result it has.
+  on that turn's `result`. If no new turn starts (no `system/init` and no
+  `command_lifecycle` `started` for the steer) within 30 s, the run ends on
+  the result it has.
 - With several results, the run's answer is every turn's text joined by a
   blank line. The token counts are summed and the cost is the last result's,
   which is cumulative.
 - An older daemon or Claude Code keeps queueing.
+- The web's `sendWhileWorking` reaches machine runs through the same adapter,
+  so a message sent from the web to a working machine run is now steered too
+  on a client with the feature.
+
+**Thread status.** Slack clears the thread status ("is thinking…") when the
+app posts in the thread, and the Stop message is such a post. After posting
+it, the run-stop code shows the run's last status label again, unless the
+status has stopped.
+
+## Tests
+
+- `apps/web/src/server/routes/slack-run-controls.test.ts` drives the real
+  routes and composed services. For Stop it covers the linked person
+  stopping the run, an unlinked user refused, a member who can't see a
+  private DM session refused, a click after the run finished and a second
+  click after a stop both harmless, and a click through another agent's app
+  ignored. For steering it covers Dom's reply steered on a runtime that
+  steers, a retried event steering once, a refused steer queued, another
+  member's reply queued as their own run, and a machine run queued when its
+  daemon doesn't take steers.
+- `relay.test.ts` covers the steer frame and its answers, and
+  `machines/runtime.test.ts` covers the adapter. The protocol fixtures
+  `steer.json` and `steer-result.json` round-trip in TypeScript and Rust.
+- In Rust, `review_tests.rs` drives `claude::drive` with a scripted fake
+  Claude: a steer folded into the turn and written once on retry, a steer run
+  as a second turn with the answers joined, a steer refused without replay
+  support, and a stale request not written. `tests.rs` covers
+  `merge_results`, `supports_steer` and a steer for a run not working here.
+- `slack-events.test.ts` had five tests that read the first
+  `chat.postMessage` or counted status calls and warnings. Its fake Slack now
+  answers the Stop message's calls (and the status shown again right after
+  the post) without recording them, because the Stop message has its own
+  tests.
+
+## Checks
+
+`bun run check` and `bun run build` pass, and `grep -rl drizzle
+apps/web/dist/client` finds nothing. `cargo test` passes in `apps/agentum`, and
+so do `cargo fmt --check` and `clippy -D warnings`.
+
+`bun run test` fails one Rust test outside this task:
+`desktop::apps::tests::the_session_bus_listens_where_the_environment_says`
+panics with `the state directory path is too long for a D-Bus socket` under
+turbo's long temp directory. It passes when run alone, and
+`apps/agentum/src/desktop` is untouched. The other 13 packages passed with
+`turbo run test --continue`, and `bun test scripts` passed.
+
+## Steps for Dom
+
+1. Apply migration `0063_robust_lady_bullseye.sql` (`runs.slack_stop_message`)
+   with `wrangler d1 migrations apply DB --remote` (and `--env staging`)
+   before deploying.
+2. The Stop button needs nothing new in the Slack apps: it uses
+   `chat:write`, which posts, updates and deletes the app's own messages, and
+   interactivity is already on for the request cards.
+3. Machine steering needs a client release with this change. Until a machine
+   runs it with Claude Code 2.1.333 or newer, its runs keep queueing.
+4. After the release, steer one machine run end to end on staging: from Slack
+   and from the web, once during a tool call and once while the model is
+   answering.
 
 ## Follow-up ideas
 

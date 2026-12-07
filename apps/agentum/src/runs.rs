@@ -25,8 +25,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 /// How long the daemon waits for a run's session to take a steered message.
-/// The relay gives up after 5 s, so this answers first.
-const STEER_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
+/// The relay gives up after 2 s, so this answers first.
+const STEER_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 struct Slot {
     run: String,

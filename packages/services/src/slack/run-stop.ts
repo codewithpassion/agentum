@@ -187,6 +187,37 @@ export const createSlackRunStop = ({
     }
   };
 
+  /**
+   * Slack clears the thread status ("is thinking…") when the app posts in the
+   * thread, and the Stop message is such a post. This shows the run's last
+   * status again, unless the status has stopped (`status.ts`).
+   */
+  const restoreStatus = async (
+    client: SlackClient,
+    runId: string,
+    thread: { channel: string; threadTs: string }
+  ): Promise<void> => {
+    const [row] = await db
+      .select({
+        label: runs.slackStatusLabel,
+        stopped: runs.slackStatusStopped,
+      })
+      .from(runs)
+      .where(eq(runs.id, runId))
+      .limit(1);
+    if (!row?.label || row.stopped) {
+      return;
+    }
+    const shown = await client.setStatus({
+      channel: thread.channel,
+      status: row.label,
+      threadTs: thread.threadTs,
+    });
+    if (shown.kind !== "ok") {
+      console.warn("Slack status not shown again", describeFailure(shown));
+    }
+  };
+
   /** Posts the Stop message in the thread of a run that just started there. */
   const post = async (runId: string, workspaceId: string): Promise<void> => {
     const run = await loadRun(runId, workspaceId);
@@ -237,6 +268,7 @@ export const createSlackRunStop = ({
       await client.deleteMessage({ channel: thread.channel, ts: posted.ts });
       return;
     }
+    await restoreStatus(client, runId, thread);
     // The run may have ended while the message was on its way.
     await settle(runId, workspaceId);
   };

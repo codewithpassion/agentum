@@ -1031,3 +1031,68 @@ cat > rest
         ""
     );
 }
+
+#[tokio::test]
+async fn a_steer_whose_asker_gave_up_is_not_written() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = steer_script(
+        temp.path(),
+        r#"{\"type\":\"user\",\"uuid\":\"@UUID@\",\"message\":{\"role\":\"user\",\"content\":\"second\"}}
+{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s\",\"result\":\"done\"}"#,
+    );
+    let disk = Disk::new(temp.path().into(), None);
+    let c = claim("r");
+    let (events, mut receive) = mpsc::channel(16);
+    tokio::spawn(async move { while receive.recv().await.is_some() {} });
+    let (steers, steer_receiver) = mpsc::unbounded_channel();
+    let root = temp.path().to_owned();
+    let sender = tokio::spawn(async move {
+        wait_file(&root.join("ready")).await;
+        // The server stopped waiting for this one and queued the message.
+        let (answer, gave_up) = tokio::sync::oneshot::channel();
+        drop(gave_up);
+        steers
+            .send(claude::Steer {
+                operation_id: "op-1".into(),
+                text: "first".into(),
+                answer,
+            })
+            .unwrap();
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        steers
+            .send(claude::Steer {
+                operation_id: "op-2".into(),
+                text: "second".into(),
+                answer,
+            })
+            .unwrap();
+        let taken = answered.await.unwrap();
+        std::fs::write(root.join("answered"), "yes").unwrap();
+        taken
+    });
+    let body = claude::drive(Driver {
+        binary: &binary,
+        disk: &disk,
+        claim: &c,
+        machine: "machine",
+        prompt: "prompt".into(),
+        message: "go".into(),
+        gate: None,
+        autocompact: false,
+        steer: true,
+        steers: steer_receiver,
+        cancel: CancellationToken::new(),
+        events,
+    })
+    .await
+    .unwrap();
+    assert!(sender.await.unwrap());
+    assert_eq!(body["text"], "done");
+    let steer: Value =
+        serde_json::from_str(&std::fs::read_to_string(temp.path().join("steer")).unwrap()).unwrap();
+    assert_eq!(steer["message"]["content"], "second");
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("rest")).unwrap(),
+        ""
+    );
+}

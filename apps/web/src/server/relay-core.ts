@@ -40,7 +40,7 @@ export const LAST_SEEN_WRITE_MS = 120_000;
  * How long a steer waits for the daemon's `steer_result`. A daemon that does
  * not answer in time did not take it, and the message is queued instead.
  */
-export const STEER_TIMEOUT_MS = 5000;
+export const STEER_TIMEOUT_MS = 2000;
 
 /** The machine named by the Worker's headers. Both roles of one machine share it. */
 export const IDENTITY_KEY = "identity";

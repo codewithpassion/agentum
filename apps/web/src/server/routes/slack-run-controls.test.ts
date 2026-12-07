@@ -355,6 +355,19 @@ test("a run working in a Slack thread shows a Stop button there", async () => {
     channel: CHANNEL,
     ts: STOP_TS,
   });
+  // The post cleared the thread status in Slack, so it is shown again after it.
+  const methods = slackCalls.map((call) => call.method);
+  const posted = methods.findIndex(
+    (method, index) =>
+      method === "chat.postMessage" &&
+      JSON.stringify(slackCalls[index]?.body.blocks ?? []).includes("ag_stop:")
+  );
+  expect(methods.slice(posted + 1)).toContain("assistant.threads.setStatus");
+  expect(callsTo("assistant.threads.setStatus").at(-1)?.body).toMatchObject({
+    channel_id: CHANNEL,
+    status: "is thinking…",
+    thread_ts: THREAD_TS,
+  });
 });
 
 test("the linked person who clicks Stop cancels the run, and the message says who stopped it", async () => {

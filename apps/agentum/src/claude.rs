@@ -26,9 +26,10 @@ use tokio_util::sync::CancellationToken;
 /// available. Passed as `--tools=<list>` (single-arg form, since `--tools` is
 /// variadic).
 const TEAM_ROOM_TOOLS: &str = "Read,Glob,Grep";
-/// How long a `result` waits for Claude Code to read a steered message it has
-/// not read yet. Claude reads a queued message right after the `result` (HX.3
-/// spike: 16 ms), so this only bounds a message that never shows.
+/// How long a `result` waits for Claude Code to start the turn of a steered
+/// message it has not read yet. Claude starts a queued message right after the
+/// `result` (HX.3 spike: 16 ms), so this only bounds a message that never
+/// shows. The replay itself comes later, with the model's first output.
 const STEER_READ_GRACE: Duration = Duration::from_secs(30);
 
 /// A message a person sent while the run works, for the running session.
@@ -512,7 +513,8 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
                     // only between the first message and the final result.
                     let taken = if steered_operations.contains(&request.operation_id) {
                         true
-                    } else if !steer || !ready || exit_deadline.is_some() {
+                    } else if !steer || !ready || exit_deadline.is_some() || request.answer.is_closed() {
+                        // An asker that gave up has had the message queued instead.
                         false
                     } else {
                         let uuid = uuid::Uuid::new_v4().to_string();
@@ -595,6 +597,15 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
                     }
                     // Claude replays a user frame when it reads it into the conversation.
                     if frame["type"] == "user" && unread_steers.remove(text(&frame["uuid"])) {
+                        read_deadline = None;
+                    }
+                    // A new turn, or a steer's command starting, after a result means
+                    // Claude took the queued message: no grace while the model thinks.
+                    let turn_started = frame["type"] == "system" && frame["subtype"] == "init";
+                    let steer_started = frame["type"] == "command_lifecycle"
+                        && frame["state"] == "started"
+                        && unread_steers.contains(text(&frame["command_uuid"]));
+                    if turn_started || steer_started {
                         read_deadline = None;
                     }
                     for event in normalize(&frame) {
