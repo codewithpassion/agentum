@@ -18,16 +18,7 @@ import {
   type MemoryRules,
   type RememberRules,
 } from "@repo/db/shared";
-import {
-  and,
-  desc,
-  eq,
-  gte,
-  inArray,
-  isNotNull,
-  isNull,
-  or,
-} from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, or } from "drizzle-orm";
 import { ulid } from "ulidx";
 import { z } from "zod";
 import { authorize, ForbiddenError } from "../authz.ts";
@@ -55,7 +46,7 @@ import {
   type MemoryLibrary,
   pathOfNote,
 } from "./files.ts";
-import { findSecret, neverEntryIn } from "./guards.ts";
+import { findSecret, neverEntryIn, type OutsideSource } from "./guards.ts";
 import {
   createMemoryActors,
   isUserId,
@@ -219,6 +210,7 @@ export const toChange = (row: ChangeRow): MemoryChange => ({
   kind: row.kind,
   libraryVersionId: row.libraryVersionId,
   noteId: row.noteId,
+  outside: row.outsideSource,
   source:
     row.sourceKind && row.sourceId
       ? { id: row.sourceId, kind: row.sourceKind }
@@ -508,7 +500,8 @@ export const createMemoryService = ({
     agent: AgentInfo,
     plan: WritePlan,
     status: "applied" | "held" | "rejected",
-    libraryVersionId: string | null
+    libraryVersionId: string | null,
+    outside: OutsideSource | null = null
   ): ChangeRow => ({
     action: plan.action,
     agentId: agent.id,
@@ -521,6 +514,7 @@ export const createMemoryService = ({
     kind: plan.kind,
     libraryVersionId,
     noteId: plan.noteId,
+    outsideSource: outside,
     sourceId: plan.source?.id ?? null,
     sourceKind: plan.source?.kind ?? null,
     status,
@@ -532,9 +526,11 @@ export const createMemoryService = ({
   });
 
   /**
-   * Writes one change: a person's applies. An agent's is held when the level is
-   * ask_first or its source is outside text. A held change writes only its row.
-   * An applied one writes the files, a library version and its row in one call.
+   * Writes one change: a person's applies. An agent's is held only when the
+   * owner chose ask_first. Outside text never holds a note: the row records it
+   * in `outside_source`, and the note can be undone like any other. A held
+   * change writes only its row. An applied one writes the files, a library
+   * version and its row in one call.
    */
   const place = async (
     actor: MemoryActor,
@@ -542,12 +538,12 @@ export const createMemoryService = ({
     provenance: Provenance,
     planOf: (loaded: LoadedMemory) => WritePlan
   ): Promise<MemoryChange> => {
+    const outside = actor.writer === "person" ? null : provenance.outside;
     const held =
-      actor.writer !== "person" &&
-      (provenance.outside !== null || agent.rules.learnLevel === "ask_first");
+      actor.writer !== "person" && agent.rules.learnLevel === "ask_first";
     if (held) {
       const plan = planOf(await load(actor, agent));
-      const row = changeRow(actor, agent, plan, "held", null);
+      const row = changeRow(actor, agent, plan, "held", null, outside);
       await atomic([db.insert(memoryChanges).values(row)]);
       return toChange(row);
     }
@@ -558,7 +554,14 @@ export const createMemoryService = ({
         change: plan.change,
         notePath: plan.notePath,
         statements: (versionId) => {
-          applied = changeRow(actor, agent, plan, "applied", versionId);
+          applied = changeRow(
+            actor,
+            agent,
+            plan,
+            "applied",
+            versionId,
+            outside
+          );
           return [db.insert(memoryChanges).values(applied)];
         },
       };
@@ -962,103 +965,42 @@ export const createMemoryService = ({
   };
 
   /**
-   * Puts one applied agent note back to held: the file goes back to how it was
-   * before the change, as `undo` does, and the row says `held` with no library
-   * version and no decision, so the Needs you card lists it and a person can
-   * still approve it. The note is read and written as the run that wrote it.
-   */
-  const holdApplied = async (row: ChangeRow, runId: string): Promise<void> => {
-    const agent = await loadAgent(row.workspaceId, agentOf(row));
-    const actor: MemoryActor = {
-      principal: {
-        agentId: agent.id,
-        kind: "run",
-        runId,
-        workspaceId: row.workspaceId,
-      },
-      userId: row.userScope,
-      workspaceId: row.workspaceId,
-      writer: "agent",
-    };
-    const prior =
-      row.action === "add" ? null : await priorNote(actor, agent, row);
-    await writeWithRetry(actor, agent, (loaded) => ({
-      change: inverseOf(row, prior, loaded),
-      notePath: pathOfNote(row),
-      statements: () => [
-        db
-          .update(memoryChanges)
-          .set({ libraryVersionId: null, status: "held" })
-          .where(
-            and(
-              eq(memoryChanges.id, row.id),
-              eq(memoryChanges.workspaceId, row.workspaceId),
-              eq(memoryChanges.status, "applied")
-            )
-          ),
-      ],
-    }));
-  };
-
-  /**
-   * Outside text can reach a run after one of its notes was applied: a tool
+   * Outside text can reach a run after one of its notes was written: a tool
    * event of a machine or managed run is stored after the call, and a run can
    * remember something and then fetch a page. Called after such an event is
-   * stored. When the run's family has used outside text, each note an agent of
-   * the family applied moves back to held, newest first so an edit is put back
-   * before the note it edited. A note a person changed since cannot be put back
-   * safely and stays applied. Returns how many notes it held.
+   * stored. When the run's family has used outside text, each change an agent
+   * of the family wrote that does not say so yet is marked `web`. Nothing is
+   * held or put back: the mark only shows the owner where the note came from.
+   * Returns how many changes it marked.
    */
-  const holdAfterOutsideText = async (
+  const markOutsideText = async (
     principal: Principal,
     runId: string
   ): Promise<number> => {
     if (principal.kind !== "system") {
-      throw new ForbiddenError("memory.hold_outside");
+      throw new ForbiddenError("memory.mark_outside");
     }
     const run = await loadRun(db, runId);
     if (!(run && (await actors.usedWeb(run, run.workspaceId)))) {
       return 0;
     }
     const family = await actors.runFamily(run, run.workspaceId);
-    const rows = await inBatches(family, (batch) =>
+    const marked = await inBatches(family, (batch) =>
       db
-        .select()
-        .from(memoryChanges)
+        .update(memoryChanges)
+        .set({ outsideSource: "web" })
         .where(
           and(
             eq(memoryChanges.workspaceId, run.workspaceId),
-            eq(memoryChanges.status, "applied"),
             eq(memoryChanges.writtenBy, "agent"),
-            // A note a person approved was decided, so it is not held again.
-            isNull(memoryChanges.decidedAt),
-            isNull(memoryChanges.dreamRunId),
-            isNull(memoryChanges.groupId),
-            isNotNull(memoryChanges.agentId),
+            isNull(memoryChanges.outsideSource),
             eq(memoryChanges.sourceKind, "run"),
             inArray(memoryChanges.sourceId, batch)
           )
         )
+        .returning({ id: memoryChanges.id })
     );
-    rows.sort((a, b) =>
-      a.createdAt === b.createdAt
-        ? b.id.localeCompare(a.id)
-        : b.createdAt.localeCompare(a.createdAt)
-    );
-    let held = 0;
-    for (const row of rows) {
-      try {
-        // biome-ignore lint/performance/noAwaitInLoops: each note is put back against the files the last one wrote
-        await holdApplied(row, row.sourceId ?? run.id);
-        held += 1;
-      } catch (error) {
-        // A note that changed since, or whose earlier version is gone, stays applied.
-        if (!isServiceError(error)) {
-          throw error;
-        }
-      }
-    }
-    return held;
+    return marked.length;
   };
 
   const changes = async (
@@ -1153,9 +1095,9 @@ export const createMemoryService = ({
     decide,
     edit,
     forget,
-    holdAfterOutsideText,
     list,
     listTeam,
+    markOutsideText,
     rules,
     undo,
   };

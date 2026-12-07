@@ -1,7 +1,7 @@
 import type { MemoryChange } from "@repo/db/shared";
 import { useCallback } from "react";
 import { Button } from "#/components/ui/button";
-import { changeSentence, changeWhen } from "./learned-logic.ts";
+import { changeSentence, changeWhen, outsideMarker } from "./learned-logic.ts";
 import { NOTES_OWNER_ONLY } from "./notes-logic.ts";
 
 function LearnedRow({
@@ -24,6 +24,7 @@ function LearnedRow({
   const undo = useCallback(() => onUndo(change.id), [change.id, onUndo]);
   const showUndo = canChange || change.userScope !== null;
   const sentence = changeSentence(change);
+  const outside = outsideMarker(change.outside);
   return (
     <li
       className="flex flex-wrap items-center justify-between gap-2 py-2"
@@ -37,6 +38,14 @@ function LearnedRow({
         <span className="text-muted-foreground">
           {changeWhen(change.createdAt, nowMs)}
         </span>
+        {outside === null ? null : (
+          <span
+            className="block text-muted-foreground text-xs"
+            data-testid="outside-marker"
+          >
+            {outside}
+          </span>
+        )}
       </span>
       {showUndo ? (
         <Button

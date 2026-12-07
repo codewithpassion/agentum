@@ -1064,8 +1064,7 @@ export const composeWith = ({
   });
   const runs = createRunsService({
     adapters,
-    afterToolEvents: (runId) =>
-      memory.holdAfterOutsideText(SYSTEM_PRINCIPAL, runId),
+    afterToolEvents: (runId) => memory.markOutsideText(SYSTEM_PRINCIPAL, runId),
     // `requests` is built below, so the fake runtime reaches it lazily.
     askApproval: async (request) => {
       await requests.open(SYSTEM_PRINCIPAL, {

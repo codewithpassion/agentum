@@ -276,17 +276,40 @@ test("a held level does not turn a secret into a held note: it is refused first"
   expect(changeRows(world)).toEqual([]);
 });
 
-test("a note from mail, a web page or an A2A peer is held at every level", async () => {
+test("a note from mail or a web page applies at quiet and tell_after and records where it came from", async () => {
   const world = makeWorld();
-  const statuses: string[] = [];
+  const seen: [string, string | null][] = [];
   for (const level of ["quiet", "tell_after"] as const) {
     // biome-ignore lint/performance/noAwaitInLoops: each level is set before its notes are written
     await setLevel(world, level);
     const fromMail = await world.service.add(run(RUN.mail), note());
     const fromWeb = await world.service.add(run(RUN.web), note());
-    statuses.push(fromMail.status, fromWeb.status);
+    seen.push(
+      [fromMail.status, fromMail.outside],
+      [fromWeb.status, fromWeb.outside]
+    );
   }
-  expect(statuses).toEqual(["held", "held", "held", "held"]);
+  expect(seen).toEqual([
+    ["applied", "mail"],
+    ["applied", "web"],
+    ["applied", "mail"],
+    ["applied", "web"],
+  ]);
+  const rows = changeRows(world);
+  expect(rows.map((row) => row.outsideSource)).toEqual([
+    "mail",
+    "web",
+    "mail",
+    "web",
+  ]);
+  expect(await readFile(world)).toContain("Mia");
+});
+
+test("ask_first still holds a note from outside text, and the row says where it came from", async () => {
+  const world = makeWorld();
+  await setLevel(world, "ask_first");
+  const held = await world.service.add(run(RUN.web), note());
+  expect(held).toMatchObject({ outside: "web", status: "held" });
   expect(await readError(world, "people.md")).toMatchObject(NOT_FOUND);
 });
 
@@ -310,23 +333,26 @@ const WEB_RUNS = [
   RUN.familyParent,
 ];
 
-test("a note from a run that used the web through any tool is held at quiet and tell_after", async () => {
+test("a note from a run that used the web through any tool applies at quiet and tell_after, marked web", async () => {
   const world = makeWorld();
   const statuses: string[] = [];
   for (const level of ["quiet", "tell_after"] as const) {
     // biome-ignore lint/performance/noAwaitInLoops: each level is set before its notes are written
     await setLevel(world, level);
-    const changes = await Promise.all(
-      WEB_RUNS.map((runId) => world.service.add(run(runId), note()))
-    );
-    statuses.push(...changes.map((change) => change.status));
+    for (const runId of WEB_RUNS) {
+      // biome-ignore lint/performance/noAwaitInLoops: writes to one file at once can lose the file race
+      const change = await world.service.add(run(runId), note());
+      statuses.push(change.status);
+    }
   }
   expect(statuses).toHaveLength(WEB_RUNS.length * 2);
-  expect(new Set(statuses)).toEqual(new Set(["held"]));
-  expect(await readError(world, "people.md")).toMatchObject(NOT_FOUND);
+  expect(new Set(statuses)).toEqual(new Set(["applied"]));
+  expect(new Set(changeRows(world).map((row) => row.outsideSource))).toEqual(
+    new Set(["web"])
+  );
 });
 
-test("a family of more than 100 runs is still checked, and the web use of its last member holds the note", async () => {
+test("a family of more than 100 runs is still checked, and the web use of its last member marks the note", async () => {
   const world = makeWorld();
   await setLevel(world, "quiet");
   const base = {
@@ -347,7 +373,7 @@ test("a family of more than 100 runs is still checked, and the web use of its la
     .values(ids.map((id) => ({ ...base, id })))
     .run();
   const quiet = await world.service.add(run(RUN.tools), note());
-  expect(quiet.status).toBe("applied");
+  expect(quiet.outside).toBeNull();
 
   world.db
     .insert(events)
@@ -364,8 +390,8 @@ test("a family of more than 100 runs is still checked, and the web use of its la
       workspaceId: WORKSPACE,
     })
     .run();
-  const held = await world.service.add(run(RUN.tools), note());
-  expect(held.status).toBe("held");
+  const marked = await world.service.add(run(RUN.tools), note());
+  expect(marked).toMatchObject({ outside: "web", status: "applied" });
 });
 
 test("a note from a ui run, a run with only ordinary tools, or a run whose connector calls returned no text applies at tell_after and quiet", async () => {

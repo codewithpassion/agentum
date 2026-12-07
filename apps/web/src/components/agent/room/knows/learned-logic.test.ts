@@ -4,6 +4,8 @@ import {
   changeSentence,
   changeWhen,
   learnedThisWeek,
+  outsideByNote,
+  outsideMarker,
   weekStartIso,
 } from "./learned-logic.ts";
 
@@ -24,6 +26,7 @@ function change(overrides: Partial<MemoryChange>): MemoryChange {
     kind: "work",
     libraryVersionId: "v-1",
     noteId: "n-1",
+    outside: null,
     source: null,
     status: "applied",
     teamId: null,
@@ -167,4 +170,26 @@ test("learnedThisWeek leaves out merge rows and the rows a merge wrote", () => {
   expect(learnedThisWeek(rows, NOW_MS, "tell_after").map((c) => c.id)).toEqual([
     "a1",
   ]);
+});
+
+test("outsideMarker names the outside source, and is null without one", () => {
+  expect(outsideMarker("web")).toBe("Learned after reading outside text: web");
+  expect(outsideMarker("mail")).toBe(
+    "Learned after reading outside text: mail"
+  );
+  expect(outsideMarker("peer")).toBe(
+    "Learned after reading outside text: another agent"
+  );
+  expect(outsideMarker(null)).toBeNull();
+});
+
+test("outsideByNote follows the change that last wrote each note", () => {
+  const at = (days: number) => new Date(NOW_MS - days * DAY_MS).toISOString();
+  const byNote = outsideByNote([
+    change({ createdAt: at(1), id: "c2", noteId: "n-1", outside: null }),
+    change({ createdAt: at(2), id: "c1", noteId: "n-1", outside: "web" }),
+    change({ createdAt: at(1), id: "c3", noteId: "n-2", outside: "mail" }),
+    change({ id: "c4", noteId: "n-3", outside: "web", status: "held" }),
+  ]);
+  expect([...byNote.entries()]).toEqual([["n-2", "mail"]]);
 });

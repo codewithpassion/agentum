@@ -1495,6 +1495,10 @@ export const MEMORY_CHANGE_STATUSES = [
 ] as const;
 export type MemoryChangeStatus = (typeof MEMORY_CHANGE_STATUSES)[number];
 
+/** The outside text an agent's note may have come from: mail, a web page (or a shell or connector that could have fetched one), or an A2A peer. */
+export const MEMORY_OUTSIDE_SOURCES = ["mail", "web", "peer"] as const;
+export type MemoryOutsideSource = (typeof MEMORY_OUTSIDE_SOURCES)[number];
+
 /** How an agent learns: hold every note, apply and tell the owner, or apply quietly. */
 export const LEARN_LEVELS = ["ask_first", "tell_after", "quiet"] as const;
 export type LearnLevel = (typeof LEARN_LEVELS)[number];
@@ -1540,6 +1544,8 @@ export interface MemoryChange {
   /** The library version the change wrote. Null while held and when rejected. */
   libraryVersionId: string | null;
   noteId: string;
+  /** Set when an agent wrote the change after its run read outside text. Recorded only, the change is not held for it. */
+  outside: MemoryOutsideSource | null;
   source: MemorySource | null;
   status: MemoryChangeStatus;
   /** The team whose memory changed. Null on an agent's memory change. A row has an agent or a team, never both. */

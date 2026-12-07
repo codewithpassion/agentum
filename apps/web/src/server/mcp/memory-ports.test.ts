@@ -98,6 +98,7 @@ for (const status of ["applied", "held"] as const) {
       kind: "work",
       libraryVersionId: null,
       noteId: "note",
+      outside: null,
       source: { id: run.runId, kind: "run" },
       status,
       teamId: null,

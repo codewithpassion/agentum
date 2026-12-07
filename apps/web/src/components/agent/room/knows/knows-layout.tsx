@@ -5,7 +5,7 @@ import { Manage, RoomSection } from "../section.tsx";
 import { DoesText } from "./does-text.tsx";
 import { DreamSection } from "./dream/dream-section.tsx";
 import type { DreamApi } from "./dream/use-dream.ts";
-import { learnedThisWeek } from "./learned-logic.ts";
+import { learnedThisWeek, outsideByNote } from "./learned-logic.ts";
 import { LearnedList } from "./learned-this-week.tsx";
 import { groupNotes } from "./notes-logic.ts";
 import { NotesSection } from "./notes-section.tsx";
@@ -39,6 +39,7 @@ function Notes({
       onDecide={memory.decide}
       onEdit={memory.edit}
       onForget={memory.forget}
+      outside={outsideByNote(data.changes)}
     />
   );
 }

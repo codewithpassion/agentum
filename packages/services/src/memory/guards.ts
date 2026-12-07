@@ -1,3 +1,4 @@
+import type { MemoryOutsideSource } from "@repo/db/shared";
 import { NAMESPACE_PATTERN } from "@repo/protocol/token-prefixes";
 
 /** A named pattern for a secret that must not reach memory. */
@@ -146,7 +147,7 @@ export const neverEntryIn = (
   return null;
 };
 
-export type OutsideSource = "mail" | "web" | "peer";
+export type OutsideSource = MemoryOutsideSource;
 
 /** Why a note's only source is outside text, or null for internal origins. */
 export const outsideSourceOf = (info: {

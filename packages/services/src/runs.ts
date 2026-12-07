@@ -376,7 +376,7 @@ const assertArtifactReply = (input: z.output<typeof startRunInputSchema>) => {
 
 export interface RunsServiceOptions {
   adapters: readonly RuntimeAdapter[];
-  /** Called after a batch holding a `tool.call` or `tool.result` is stored (a tool result follows the `network.request` and `browser.action` events the tool wrote while it ran), with the run's id. The memory service uses it to hold notes the run applied before the outside text showed up. A throw is logged and never fails the ingest. */
+  /** Called after a batch holding a `tool.call` or `tool.result` is stored (a tool result follows the `network.request` and `browser.action` events the tool wrote while it ran), with the run's id. The memory service uses it to mark notes the run wrote before the outside text showed up. A throw is logged and never fails the ingest. */
   afterToolEvents?: (runId: string) => Promise<unknown>;
   /**
    * Opens an approval request for a run, for the fake runtime's `ask:<tool>`
@@ -1797,7 +1797,7 @@ export const createRunsService = ({
     await adapter?.resume?.(run, request, adapterDeps);
   };
 
-  const holdAfterToolCall = async (
+  const markAfterToolCall = async (
     runId: string,
     batch: readonly { type: string }[]
   ): Promise<void> => {
@@ -1815,7 +1815,7 @@ export const createRunsService = ({
       await afterToolEvents(runId);
     } catch (error) {
       console.error(
-        `Holding notes after tool events of run ${runId} failed: ${error instanceof Error ? error.message : String(error)}`
+        `Marking notes after tool events of run ${runId} failed: ${error instanceof Error ? error.message : String(error)}`
       );
     }
   };
@@ -1866,7 +1866,7 @@ export const createRunsService = ({
       );
       lastSeq = event.seq;
     }
-    await holdAfterToolCall(run.id, fresh);
+    await markAfterToolCall(run.id, fresh);
     if (
       fresh.some(
         (event) => event.type === "tool.result" && event.payload.ok === false

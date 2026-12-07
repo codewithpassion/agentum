@@ -1266,7 +1266,7 @@ test("ingestRunEvents stores the batch and logs when afterToolEvents rejects", a
   const logged = spyOn(console, "error").mockImplementation(() => undefined);
   const hooked = buildRuns({
     afterToolEvents: (_runId: string) =>
-      Promise.reject(new Error("hold failed")),
+      Promise.reject(new Error("mark failed")),
   });
   const { runId } = await start(user, spyAgentId);
   await runs.claimRun(SYSTEM_PRINCIPAL, runId);
@@ -1281,11 +1281,11 @@ test("ingestRunEvents stores the batch and logs when afterToolEvents rejects", a
   ).toEqual({ lastSeq: 1 });
   expect(runEvents(runId).map((event) => event.type)).toContain("tool.call");
   expect(logged.mock.calls[0]?.[0]).toContain(runId);
-  expect(logged.mock.calls[0]?.[0]).toContain("hold failed");
+  expect(logged.mock.calls[0]?.[0]).toContain("mark failed");
   logged.mockRestore();
 });
 
-/** A run, a memory service over the same database, and a runs service that holds notes after tool events as the app wires it. */
+/** A run, a memory service over the same database, and a runs service that marks notes after tool events as the app wires it. */
 const runWithMemory = async () => {
   const atomic = sqliteAtomic(db);
   const memory = createMemoryService({
@@ -1303,7 +1303,7 @@ const runWithMemory = async () => {
   });
   const hooked = buildRuns({
     afterToolEvents: (heldRunId) =>
-      memory.holdAfterOutsideText(SYSTEM_PRINCIPAL, heldRunId),
+      memory.markOutsideText(SYSTEM_PRINCIPAL, heldRunId),
   });
   // A team room run writes a shared note. A run in the person's own `ui` chat writes to their private file, which needs a Clerk user id.
   const { runId } = await start(user, spyAgentId, {
@@ -1322,7 +1322,7 @@ const runWithMemory = async () => {
   return { hooked, note, runId };
 };
 
-test("a note a run applied is held when its web tool event is ingested late", async () => {
+test("a note a run applied is marked as web, and stays applied, when its web tool event is ingested late", async () => {
   const { hooked, note, runId } = await runWithMemory();
   expect(note.status).toBe("applied");
 
@@ -1335,11 +1335,11 @@ test("a note a run applied is held when its web tool event is ingested late", as
   ]);
 
   expect(db.select().from(memoryChanges).all()).toMatchObject([
-    { decidedAt: null, id: note.id, libraryVersionId: null, status: "held" },
+    { id: note.id, outsideSource: "web", status: "applied" },
   ]);
 });
 
-test("a note a run applied is held when a network request the tool wrote is followed by its tool result", async () => {
+test("a note a run applied is marked as web when a network request the tool wrote is followed by its tool result", async () => {
   const { hooked, note, runId } = await runWithMemory();
   await hooked.ingestRunEvents(SYSTEM_PRINCIPAL, runId, [
     {
@@ -1348,7 +1348,7 @@ test("a note a run applied is held when a network request the tool wrote is foll
       type: "tool.call",
     },
   ]);
-  expect(db.select().from(memoryChanges).all()[0]?.status).toBe("applied");
+  expect(db.select().from(memoryChanges).all()[0]?.outsideSource).toBeNull();
   await events.append({
     actor: { id: spyAgentId, kind: "agent" },
     agentId: spyAgentId,
@@ -1368,7 +1368,7 @@ test("a note a run applied is held when a network request the tool wrote is foll
   ]);
 
   expect(db.select().from(memoryChanges).all()).toMatchObject([
-    { id: note.id, status: "held" },
+    { id: note.id, outsideSource: "web", status: "applied" },
   ]);
 });
 
@@ -1384,7 +1384,7 @@ test("a note a run applied stays applied when only ordinary tool events are inge
   ]);
 
   expect(db.select().from(memoryChanges).all()).toMatchObject([
-    { id: note.id, status: "applied" },
+    { id: note.id, outsideSource: null, status: "applied" },
   ]);
 });
 

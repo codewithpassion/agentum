@@ -22,6 +22,7 @@ function makeChange(overrides: Partial<MemoryChange>): MemoryChange {
     kind: "people",
     libraryVersionId: null,
     noteId: "n1",
+    outside: null,
     source: null,
     status: "applied",
     teamId: null,
@@ -210,4 +211,24 @@ test("an owner sees Undo on every row and no owner-only line", () => {
   expect(rows[0]).toContain(">Undo<");
   expect(rows[1]).toContain(">Undo<");
   expect(html).not.toContain(OWNER_ONLY_MARKUP);
+});
+
+test("a change an agent wrote after reading outside text says so, others do not", () => {
+  const html = renderToStaticMarkup(
+    <LearnedList
+      busyId={null}
+      canChange={true}
+      changes={[
+        makeChange({ id: "c1", outside: "web", writtenBy: "agent" }),
+        makeChange({ id: "c2", writtenBy: "agent" }),
+      ]}
+      disabled={false}
+      nowMs={NOW_MS}
+      onUndo={noop}
+    />
+  );
+  const [fromWeb, plain] = rowsOf(html);
+  expect(fromWeb).toContain("Learned after reading outside text: web");
+  expect(fromWeb).toContain("Undo");
+  expect(plain).not.toContain("outside-marker");
 });

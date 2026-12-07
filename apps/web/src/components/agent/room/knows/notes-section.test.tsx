@@ -33,6 +33,7 @@ const held = (overrides: Partial<MemoryChange> = {}): MemoryChange => ({
   kind: "corrections",
   libraryVersionId: null,
   noteId: "note_2",
+  outside: null,
   source: null,
   status: "held",
   teamId: null,
