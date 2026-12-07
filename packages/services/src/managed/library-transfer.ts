@@ -80,7 +80,7 @@ export const libraryTransferGuidance = ({
 
 The workspace library is on your disk at ${SANDBOX_LIBRARY_PATH} once you pull it, and ${SANDBOX_LIBRARY_PATH}/<path> is how to write a library path there. The ${LIBRARY_SKILL_NAME} skill moves files each way:
 - Before you work on library files with python, bun or grep, run \`${HELPER_COMMAND} pull agents/${slug} --url ${url}\` (or the folder you need). The files appear under ${SANDBOX_LIBRARY_PATH}/, such as ${SANDBOX_LIBRARY_PATH}/agents/${slug}/.
-- Before you finish a run that made files for the user, save them in ${SANDBOX_LIBRARY_PATH}/<task folder named in the message>/ and run \`${HELPER_COMMAND} push <that folder> --url ${url}\`. Files left only on your disk are not attached and are lost when the session ends.
+- Before you finish a run that made files for the user, save them in ${SANDBOX_LIBRARY_PATH}/<task folder>/ and run \`${HELPER_COMMAND} push <task folder> --url ${url}\`, with the task folder the message names, such as agents/${slug}/tasks/<run>. Files left only on your disk are not attached and are lost when the session ends.
 Small text files are simpler to read and write with the library tools. The helper authenticates with $${LIBRARY_TOKEN_ENV}, which is already set.`;
 };
 

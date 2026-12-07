@@ -2902,15 +2902,19 @@ describe("library transfer", () => {
     const runId = await finishRun();
 
     const [message] = gateway.sessions.get("sesn_1")?.messages ?? [];
+    // The push takes the bare library path: the helper reads /library/... as a folder named library.
     expect(message).toContain(
-      `Save files for the user in /library/agents/pelican/tasks/${runId}/, then push that folder with the library-transfer skill.`
+      `Your task folder is agents/pelican/tasks/${runId}. Save files for the user in /library/agents/pelican/tasks/${runId}/, then run the library-transfer push with agents/pelican/tasks/${runId}.`
     );
     expect(message).toContain(
       "Files left only on your disk are not attached and are lost when the session ends."
     );
     expect(message).not.toContain("not on your disk");
     const system = gateway.registered[0]?.system;
-    expect(system).toContain("/library/<task folder named in the message>/");
+    expect(system).toContain(
+      "save them in /library/<task folder>/ and run `bun /workspace/skills/library-transfer/scripts/library.js push <task folder> --url"
+    );
+    expect(system).toContain("such as agents/pelican/tasks/<run>.");
     expect(system).not.toContain("/workspace/library");
   });
 });

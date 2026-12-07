@@ -238,7 +238,7 @@ export const taskFolderNote = (
 ): string => {
   const folder = taskFolderPath(slug, runId);
   return transfer
-    ? `[Save files for the user in ${SANDBOX_LIBRARY_PATH}/${folder}/, then push that folder with the ${LIBRARY_SKILL_NAME} skill. Files left only on your disk are not attached and are lost when the session ends. Everything pushed there shows in the task's Files panel.]`
+    ? `[Your task folder is ${folder}. Save files for the user in ${SANDBOX_LIBRARY_PATH}/${folder}/, then run the ${LIBRARY_SKILL_NAME} push with ${folder}. Files left only on your disk are not attached and are lost when the session ends. Everything pushed there shows in the task's Files panel.]`
     : `[Save files for the user in ${folder}. It is a folder in the workspace library, reached with the library tools, not on your disk. Everything there shows in the task's Files panel.]`;
 };
 
