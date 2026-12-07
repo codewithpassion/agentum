@@ -2605,12 +2605,12 @@ export const createRunsService = ({
     message: { operationId: string; text: string }
   ): Promise<boolean> => {
     // Another person's message never runs under this run's delegation: in a
-    // thread several people can see, it queues as their own run.
+    // thread several people can see, it queues as their own run. The run may
+    // be the person's own or a hand-off's (actor `agent`) working for them.
     const samePerson =
+      prepared.subject.actor.kind === "user" &&
       working.onBehalfOfUserId !== null &&
-      working.onBehalfOfUserId === prepared.subject.onBehalfOfUserId &&
-      working.actor.kind === prepared.subject.actor.kind &&
-      working.actor.id === prepared.subject.actor.id;
+      working.onBehalfOfUserId === prepared.subject.onBehalfOfUserId;
     const canSteer =
       samePerson &&
       working.status === "running" &&

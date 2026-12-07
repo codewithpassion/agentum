@@ -12,6 +12,22 @@ check into `steerWorking`, with a test in `runs.test.ts`. Nit 1 was fixed
 too: a late click on a stopped run no longer rewrites "Stopped by Dom." as
 "Stopped.", and the test checks it.
 
+**Round 2 (277356e8): must-fix, one item.** The round 1 fix compared actors
+as well as the person, so the person a hand-off run works for (actor `agent`)
+could no longer steer it from the web, which worked on main. Fixed in the
+next commit: `steerWorking` compares only `onBehalfOfUserId` and requires a
+user sender, with a test that a hand-off's run is steered by its person. This
+fix has not been reviewed: the brief allows two must-fix rounds.
+
+Nits left from round 2:
+
+- `keepStopped` can't tell a message that already says "Stopped by X" from
+  one whose first update failed after its retries. A later click then leaves
+  the button on a cancelled run.
+- `steerSessionRun` relies on `prepared.subject` being the sender. A caller
+  that passed `continuationOf` together with `steer` would break that. No
+  caller does.
+
 Nits left from round 1:
 
 - The steered `message.user` event is appended after the atomic write of the
@@ -147,8 +163,10 @@ Otherwise the message queues as before. `operationId` is `slack-<event hash>`,
 so a Slack retry is one steer. The dedupe row, the stored message and
 `slack.received` are written after the steer, and point at the steered run.
 
-**Who may steer.** Only the person the running run is for, on the web and
-in Slack: the check is in `steerWorking`, which both paths call. Another
+**Who may steer.** Only the person the running run works for
+(`onBehalfOfUserId`), on the web and in Slack: the check is in
+`steerWorking`, which both paths call. The run may be the person's own or a
+hand-off's, whose actor is the agent. Another
 member's message in the same thread starts their own queued run under their
 own delegation. Steering it in would run their text with the first person's
 connectors and files. The web needed this too: a hand-off sub-thread of a
