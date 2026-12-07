@@ -275,6 +275,36 @@ describe("skillsExtension", () => {
     expect(textOf(result)).toBe(NOTE_TEXT);
   });
 
+  test("read_skill_resource accepts a path relative to the skill folder", async () => {
+    const port = portOver({
+      "shout/notes/a.md": NOTE_TEXT,
+      "shout/SKILL.md": SHOUT_MD,
+    });
+    const extension = skillsExtension(await loadSkills(port), port);
+    const result = await execute(extension, "read_skill_resource", {
+      path: "notes/a.md",
+    });
+    expect(result.isError).toBeFalsy();
+    expect(textOf(result)).toBe(NOTE_TEXT);
+  });
+
+  test("read_skill_resource refuses a relative path two skills share", async () => {
+    const port = portOver({
+      "shout/notes/a.md": NOTE_TEXT,
+      "shout/SKILL.md": SHOUT_MD,
+      "whisper/notes/a.md": "Another note.",
+      "whisper/SKILL.md": SHOUT_MD.replace("name: shout", "name: whisper"),
+    });
+    const extension = skillsExtension(await loadSkills(port), port);
+    const result = await execute(extension, "read_skill_resource", {
+      path: "notes/a.md",
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "notes/a.md is in more than one skill. Use one of: shout/notes/a.md, whisper/notes/a.md"
+    );
+  });
+
   test("read_skill_resource returns an error result when the port throws", async () => {
     const port = portOver({ "shout/SKILL.md": SHOUT_MD });
     const extension = skillsExtension(await loadSkills(port), port);

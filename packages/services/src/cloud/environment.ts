@@ -14,7 +14,7 @@ export const CLOUD_ENVIRONMENTS = [
   },
   {
     description:
-      "A real Linux machine with a shell, bun and node. It takes a few seconds to start and is billed while it runs.",
+      "A real Linux machine with a shell, bun, node, python3, ffmpeg and a headless browser. It takes a few seconds to start and is billed while it runs.",
     id: "linux-vm",
     label: "Linux VM",
   },
