@@ -2,7 +2,10 @@
  * Slack events. `receive` is everything the events route does before it
  * answers: check who is calling, turn a mention, a DM or a reply in a thread
  * the agent knows into a run, and write the dedupe row, the run and its
- * events in one atomic write. Nothing slow happens before the answer. File
+ * events in one atomic write. A message in a thread where the sender's own run
+ * is working goes into that run instead, when its runtime steers (only Pi
+ * today); anyone else's message queues as the next run. Nothing slow happens
+ * before the answer, except the steer itself. File
  * downloads and the reply to an unknown sender come back as an `after` job for
  * the route to hand to `waitUntil`. The minute tick finishes any download that
  * job did not.
@@ -580,8 +583,15 @@ export const createSlackService = ({
         ],
         offerLater: true,
         pendingFiles: pendingFiles.length > 0 ? pendingFiles : undefined,
+        // A message in the thread of the sender's own running run goes into
+        // it on a runtime that steers. The event hash makes a retry one steer.
+        steer: { operationId: `slack-${eventHash}` },
       }
     );
+    // The working run already shows its status and has its session named.
+    if (started.steered) {
+      return { kind: "accepted", runId: started.runId };
+    }
     // Offering the run and fetching its files come after the answer. If the
     // job is lost, the minute tick does the same for a run nobody offered.
     const afterAnswer = async () => {

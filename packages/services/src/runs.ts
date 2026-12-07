@@ -484,6 +484,8 @@ interface StartResult {
   runId: string;
   sessionId: string;
   status: RunRecord["status"];
+  /** Set when the message went into the session's running run (`StartRunOptions.steer`) and no run was started. */
+  steered?: true;
 }
 
 /**
@@ -1379,7 +1381,10 @@ export const createRunsService = ({
     const input = startRunInputSchema.parse(rawInput);
     refuseReservedRequestId(input, options);
     const prepared = await prepareStart(principal, input, options);
-    return finishStart(prepared, input, options);
+    const steered = options.steer
+      ? await steerSessionRun(prepared, input, options, options.steer)
+      : null;
+    return steered ?? finishStart(prepared, input, options);
   };
 
   /** Read-only admission probe. The start path repeats this check before charging. */
@@ -2589,6 +2594,104 @@ export const createRunsService = ({
   };
 
   /**
+   * Hands a message to `working` when it is a `running` top-level run, not a
+   * dry run, the message has no files, and its runtime steers. True when the
+   * runtime took it. False leaves the message to be queued as the next run.
+   */
+  const steerWorking = async (
+    prepared: Prepared,
+    working: RunRecord,
+    message: { operationId: string; text: string }
+  ): Promise<boolean> => {
+    const canSteer =
+      working.status === "running" &&
+      working.subagentLevel === 0 &&
+      !working.dryRun &&
+      prepared.fileIds.length === 0;
+    return (
+      canSteer && ((await prepared.adapter.steer?.(working, message)) ?? false)
+    );
+  };
+
+  /** The running top-level run of a session, if one works now. */
+  const runningRunOf = async (session: {
+    id: string;
+    workspaceId: string;
+  }): Promise<RunRecord | null> => {
+    const [row] = await db
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.workspaceId, session.workspaceId),
+          eq(runs.sessionId, session.id),
+          eq(runs.status, "running"),
+          eq(runs.subagentLevel, 0)
+        )
+      )
+      .limit(1);
+    return row ? await loadRun(db, row.id, session.workspaceId) : null;
+  };
+
+  /**
+   * `StartRunOptions.steer`: the message goes into the session's running run
+   * instead of starting a new one, when that run is for the same person,
+   * answers in the same place and its runtime takes the steer. The `alongside`
+   * writes land after the steer, so a retry with the same `operationId` (the
+   * runtime's steer is idempotent on it) is refused by them, not steered
+   * twice. Null in every other case, and the caller starts the run.
+   */
+  const steerSessionRun = async (
+    prepared: Prepared,
+    input: ParsedInput,
+    options: StartRunOptions,
+    steer: { operationId: string }
+  ): Promise<StartResult | null> => {
+    if (options.pendingFiles?.length) {
+      return null;
+    }
+    const session = await knownSession(prepared, input, options);
+    const working = session ? await runningRunOf(session) : null;
+    // Another person's message never runs under this run's delegation.
+    const samePerson =
+      working !== null &&
+      working.onBehalfOfUserId !== null &&
+      working.onBehalfOfUserId === prepared.subject.onBehalfOfUserId &&
+      working.actor.kind === prepared.subject.actor.kind &&
+      working.actor.id === prepared.subject.actor.id;
+    if (
+      !(working && samePerson) ||
+      // Both went through replyTargetSchema, so their keys are in one order.
+      JSON.stringify(working.reply) !== JSON.stringify(input.reply) ||
+      !(await steerWorking(prepared, working, {
+        operationId: steer.operationId,
+        text: input.input.text,
+      }))
+    ) {
+      return null;
+    }
+    const writes =
+      options.alongside?.({
+        runId: working.id,
+        sessionId: working.sessionId,
+      }) ?? [];
+    if (writes.length > 0) {
+      await atomic(writes);
+    }
+    await appendRunEvent(working, "message.user", prepared.subject.actor, {
+      fileIds: [],
+      steered: true,
+      text: input.input.text,
+    });
+    return {
+      runId: working.id,
+      sessionId: working.sessionId,
+      status: working.status,
+      steered: true,
+    };
+  };
+
+  /**
    * A message a person sends while a run of the session works. A `running`
    * run on a runtime that can steer takes it into the work in progress, and it
    * is shown as a `message.user` event of that run. Steering is skipped for a
@@ -2633,29 +2736,23 @@ export const createRunsService = ({
     const options = { sessionId: session.id };
     refuseReservedRequestId(input, {});
     const prepared = await prepareStart(principal, input, options);
-    const canSteer =
-      working.status === "running" &&
-      working.subagentLevel === 0 &&
-      !working.dryRun &&
-      prepared.fileIds.length === 0;
-    if (canSteer) {
-      const steered = await prepared.adapter.steer?.(working, {
+    if (
+      await steerWorking(prepared, working, {
         operationId: `steer-${raw.requestId ?? ulid()}`,
         text: input.input.text,
+      })
+    ) {
+      // After the steer, so a refused one leaves no message beside the queued run.
+      await appendRunEvent(working, "message.user", prepared.subject.actor, {
+        fileIds: [],
+        steered: true,
+        text: input.input.text,
       });
-      if (steered) {
-        // After the steer, so a refused one leaves no message beside the queued run.
-        await appendRunEvent(working, "message.user", prepared.subject.actor, {
-          fileIds: [],
-          steered: true,
-          text: input.input.text,
-        });
-        return {
-          kind: "steered",
-          runId: working.id,
-          sessionId: working.sessionId,
-        };
-      }
+      return {
+        kind: "steered",
+        runId: working.id,
+        sessionId: working.sessionId,
+      };
     }
     return {
       kind: "queued",

@@ -58,6 +58,7 @@ import {
 } from "./request-cards.ts";
 import { reportRoomFailure } from "./room-failure.ts";
 import { findOutboundRoom, topicRootTs } from "./room-out-store.ts";
+import type { SlackRunStop } from "./run-stop.ts";
 import { verifySlackRequest } from "./signature.ts";
 
 const CANT_ANSWER = "You can't answer this one.";
@@ -148,6 +149,8 @@ export interface SlackRequestsOptions {
     RequestsService,
     "answer" | "answerDecisions" | "cancel" | "outcome"
   >;
+  /** Answers a click on a live run's Stop button, after the same app, signature and team checks. */
+  runStop?: Pick<SlackRunStop, "handle" | "owns">;
   /** `SECRETS_KEY`, base64. */
   secretsKey?: string;
 }
@@ -161,6 +164,7 @@ export const createSlackRequests = ({
   memoryNotes,
   publicBaseUrl = "",
   requests,
+  runStop,
   secretsKey,
 }: SlackRequestsOptions) => {
   const secrets = createSecretReader(secretsKey);
@@ -826,6 +830,9 @@ export const createSlackRequests = ({
     }
     if (memoryNotes?.owns(payload)) {
       return await memoryNotes.handle(app, head.data.user.id, payload);
+    }
+    if (runStop?.owns(payload)) {
+      return await runStop.handle(app, head.data.user.id, payload);
     }
     return await handle(app, head.data, payload);
   };

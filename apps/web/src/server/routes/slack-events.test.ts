@@ -138,6 +138,11 @@ const fakeSlack = async (
   const method = address.pathname.replace("/api/", "");
   const body: Record<string, unknown> =
     typeof init?.body === "string" ? JSON.parse(init.body) : {};
+  // The Stop message of a live run has its own tests in
+  // slack-run-controls.test.ts, so it is answered here and not recorded.
+  if (isStopMessageCall(method, body)) {
+    return Response.json({ ok: true, ts: STOP_MESSAGE_TS });
+  }
   const call: SlackCall = {
     auth: headers.get("Authorization"),
     body,
@@ -189,6 +194,17 @@ const fakeSlack = async (
   };
   return Response.json(answers[method] ?? { ok: false });
 };
+
+const STOP_MESSAGE_TS = "1789171399.000001";
+
+const isStopMessageCall = (
+  method: string,
+  body: Record<string, unknown>
+): boolean =>
+  (method === "chat.postMessage" &&
+    JSON.stringify(body.blocks ?? []).includes("ag_stop:")) ||
+  (["chat.delete", "chat.update"].includes(method) &&
+    body.ts === STOP_MESSAGE_TS);
 
 const clerk: SlackDirectory = {
   findUserIdByEmail: () => Promise.resolve(directory.emailOwner),

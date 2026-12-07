@@ -1,0 +1,1 @@
+ALTER TABLE `runs` ADD `slack_stop_message` text;

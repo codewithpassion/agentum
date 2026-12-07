@@ -131,6 +131,14 @@ export interface StartRunOptions {
    * Not in `startRunInputSchema` on purpose. An unknown id is "not found".
    */
   sessionId?: string;
+  /**
+   * Hand the message to the session's running run instead of starting one,
+   * when that run is for the same person, answers to the same `reply` and its
+   * runtime steers (`RuntimeAdapter.steer`). Otherwise the run starts as
+   * usual. `operationId` makes a retry of the same message one steer. Trusted;
+   * the Slack events route passes it. Never accepted by startRunInputSchema.
+   */
+  steer?: { operationId: string };
   /** Trusted subagent metadata; never accepted by startRunInputSchema. */
   subagent?: { model: string; level: number; accessScope: RunAccessScope };
   /**

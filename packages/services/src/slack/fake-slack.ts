@@ -323,6 +323,20 @@ export const createFakeSlack = ({
     return { ok: true, ts: target.ts };
   };
 
+  const deleteMessage = ({ app, body }: Call): Reply => {
+    const at = messages.findIndex(
+      (message) =>
+        message.channel === textOf(body.channel) &&
+        message.ts === textOf(body.ts) &&
+        message.appId === app.appId
+    );
+    if (at === -1) {
+      return failure("message_not_found");
+    }
+    messages.splice(at, 1);
+    return { channel: textOf(body.channel), ok: true, ts: textOf(body.ts) };
+  };
+
   const history = ({ app, query }: Call): Reply => {
     const channelId = query.get("channel") ?? "";
     if (!inChannel(app, channelId)) {
@@ -411,6 +425,7 @@ export const createFakeSlack = ({
       query.get("bot") === app.botId
         ? { bot: { app_id: app.appId, id: app.botId }, ok: true }
         : failure("bot_not_found"),
+    "chat.delete": deleteMessage,
     "chat.getPermalink": ({ query }) => ({
       ok: true,
       permalink: `https://fake.slack.test/archives/${query.get("channel")}/p${query.get("message_ts")}`,
