@@ -1025,11 +1025,12 @@ export interface McpPorts {
     path: string;
   }) => Promise<{ bytes: Uint8Array; entry: LibraryEntryInfo }>;
   libraryVersions: (input: { path: string }) => Promise<LibraryVersionInfo[]>;
+  /** `taskFolder` is the calling run's task folder, for the write's receipt. */
   libraryWrite: (input: {
     path: string;
     bytes: Uint8Array;
     ifEtag?: string;
-  }) => Promise<LibraryEntryInfo>;
+  }) => Promise<LibraryEntryInfo & { taskFolder?: string }>;
   listAgents: () => Promise<AgentInfo[]>;
   listRoutines: (input: { agentId?: string }) => Promise<RoutineInfo[]>;
   listSessions: (input: { agent: string }) => Promise<SessionInfo[]>;

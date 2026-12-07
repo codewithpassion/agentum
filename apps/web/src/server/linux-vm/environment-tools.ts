@@ -38,6 +38,9 @@ import {
  * its task folder through `libraryOf`. Both environments' prompt sections add
  * `computerInstructions` when `computerOf` answers a computer.
  *
+ * `sizeOf` gives a library file's size, for the receipts of the isolate's
+ * `write` and `edit` (see `libraryToolsExtension`).
+ *
  * `teamRoom` gives a lead's run in its team room the isolate's read-only set
  * even when `environment` is `linux-vm`: Pi's `read` from the library, and no
  * `write`, `edit`, `bash`, `web_fetch` or `run_script`. The VM tools go out. Without
@@ -52,7 +55,8 @@ export const installEnvironmentTools = (
   scripts?: RunScriptDeps,
   taskFolderOf?: () => Promise<string | undefined>,
   computerOf?: () => Promise<{ desktop: boolean } | undefined>,
-  teamRoom?: boolean
+  teamRoom?: boolean,
+  sizeOf?: (path: string) => Promise<number | undefined>
 ): void => {
   // A team room run never has the VM, and it gets no web_fetch or run_script.
   const inRoom = teamRoom === true;
@@ -70,7 +74,7 @@ export const installEnvironmentTools = (
   if (isolate) {
     registry.uninstall({ name: LINUX_VM_TOOLS_EXTENSION });
     registry.install(
-      libraryToolsExtension(slugOf, taskFolderOf, computerOf, inRoom)
+      libraryToolsExtension(slugOf, taskFolderOf, computerOf, inRoom, sizeOf)
     );
     if (webFetch) {
       registry.install(networkToolsExtension(webFetch));

@@ -22,6 +22,8 @@ export interface TransferOptions {
 }
 
 const DEFAULT_DIR = "/workspace/library";
+/** Where the library is mounted on some runtime. A path word under one of them, or under the working copy, names the part after it. */
+const LIBRARY_MOUNTS = ["/library", "/workspace/library"];
 const LIBRARY_ROUTE = "/api/session/library";
 const TRAILING_SLASHES = /\/+$/;
 const EDGE_SLASHES = /^\/+|\/+$/g;
@@ -55,6 +57,29 @@ const nonEmpty = (value: string | undefined): string | undefined =>
 const isUrl = (text: string): boolean => URL.canParse(text);
 
 const writeRoot = (path: string): SyncRoot => ({ mode: "write", path });
+
+/**
+ * The library path a path word names: a relative word as it is, and an
+ * absolute one under `/library`, `/workspace/library` or the working copy as
+ * the part after it. Undefined for any other absolute path.
+ */
+const libraryPathOf = (word: string, dir: string): string | undefined => {
+  if (!word.startsWith("/")) {
+    return word.replace(EDGE_SLASHES, "");
+  }
+  const mount = [dir, ...LIBRARY_MOUNTS].find(
+    (prefix) => word === prefix || word.startsWith(`${prefix}/`)
+  );
+  return mount === undefined
+    ? undefined
+    : word.slice(mount.length).replace(EDGE_SLASHES, "");
+};
+
+/** True when `path` is in the task folder of run `runId`, `agents/<slug>/tasks/<runId>`. */
+const inRunFolder = (path: string, runId: string): boolean => {
+  const [top, , tasks, run] = path.split("/");
+  return top === "agents" && tasks === "tasks" && run === runId;
+};
 
 /** Separates the two flags from the plain words. A usage problem comes back as its message. */
 const splitArgs = (argv: readonly string[]): Words | string => {
@@ -127,7 +152,10 @@ const configure = (options: TransferOptions): Config | string => {
 
   const paths: string[] = [];
   for (const word of rest) {
-    const path = word.replace(EDGE_SLASHES, "");
+    const path = libraryPathOf(word, dir);
+    if (path === undefined) {
+      return `bad path ${word}: it is not in the library. Use a library path such as agents/<slug>/tasks/<runId> or /library/agents/<slug>/...`;
+    }
     if (
       path === "" ||
       path.split("/").some((segment) => segment === "" || segment === "..")
@@ -214,7 +242,13 @@ const push = async (
     `written ${result.written.length}, deleted ${result.deleted.length}, conflicts ${result.conflicts.length}, skipped ${result.skipped.length} over 10 MB, refused ${result.refused.length}, failed ${result.failed.length}`
   );
   for (const path of result.written) {
-    say(`wrote ${path}`);
+    // biome-ignore lint/performance/noAwaitInLoops: one stat at a time keeps the log lines in order
+    const stat = await local.stat(path);
+    const bytes = stat === null ? "" : ` (${stat.size} bytes)`;
+    const where = inRunFolder(path, runId)
+      ? "in this run's task folder, so it shows in the task's Files panel"
+      : "not in this run's task folder, so it does not show in the task's Files panel";
+    say(`wrote /library/${path}${bytes}, ${where}`);
   }
   for (const conflict of result.conflicts) {
     say(

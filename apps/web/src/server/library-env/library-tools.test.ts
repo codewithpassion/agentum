@@ -13,6 +13,7 @@ import {
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
   createRegistry,
+  type Extension,
   Harness,
   MemoryStorage,
   type PromptInput,
@@ -98,8 +99,18 @@ interface Call {
   tool: string;
 }
 
-/** Runs the calls one after the other through a real harness, and returns what each tool answered. */
-const runCalls = async (calls: Call[]): Promise<string[]> => {
+/**
+ * Runs the calls one after the other through a real harness, and returns what
+ * each tool answered. `extension` replaces the plain library tools and `cwd`
+ * is the environment's working folder.
+ */
+const runCalls = async (
+  calls: Call[],
+  {
+    cwd,
+    extension = libraryToolsExtension(async () => "ada"),
+  }: { cwd?: string; extension?: Extension } = {}
+): Promise<string[]> => {
   const answers: string[] = [];
   const script = (context: TranscriptContext): AssistantMessage => {
     const last = context.messages.at(-1);
@@ -119,12 +130,17 @@ const runCalls = async (calls: Call[]): Promise<string[]> => {
   const models = createModels();
   models.setProvider(faux.provider);
   const registry = createRegistry();
-  registry.install(libraryToolsExtension(async () => "ada"));
+  registry.install(extension);
 
   const harness = await Harness.open(
     new MemoryStorage(),
     {
-      env: () => createLibraryEnv({ ops: boundOps(), workspaceId: WORKSPACE }),
+      env: () =>
+        createLibraryEnv({
+          ops: boundOps(),
+          workspaceId: WORKSPACE,
+          ...(cwd === undefined ? {} : { cwd }),
+        }),
       models,
       registry,
     },
@@ -242,6 +258,69 @@ describe("libraryToolsExtension section", () => {
   test("readOnly leaves the run_script paragraph out", async () => {
     const text = await renderSection(async () => "ada", undefined, true);
     expect(text).not.toContain("run_script");
+  });
+});
+
+describe("receipts on Pi's write and edit", () => {
+  const withReceipts = () =>
+    libraryToolsExtension(
+      async () => "ada",
+      async () => "agents/ada/tasks/r1",
+      undefined,
+      false,
+      async (path) => (await service.stat(user, path)).size
+    );
+
+  // 7 Dec 2026: Pi's write from the home put agents/ada/... under the home
+  // again and answered "Successfully wrote to agents/ada/...".
+  test("a write says where the file landed and that it is in the task folder", async () => {
+    const [wrote, elsewhere] = await runCalls(
+      [
+        {
+          args: { content: "{}", path: "agents/ada/tasks/r1/config.json" },
+          tool: "write",
+        },
+        { args: { content: "hello", path: "notes/a.md" }, tool: "write" },
+      ],
+      { cwd: "/library/agents/ada", extension: withReceipts() }
+    );
+    expect(wrote).toBe(
+      "Successfully wrote to agents/ada/tasks/r1/config.jsonSaved /library/agents/ada/tasks/r1/config.json (2 bytes). It is in this run's task folder, so it shows in the task's Files panel."
+    );
+    expect(elsewhere).toContain(
+      "Saved /library/agents/ada/notes/a.md (5 bytes). It is not in this run's task folder, /library/agents/ada/tasks/r1/,"
+    );
+    expect(await libraryText("agents/ada/tasks/r1/config.json")).toBe("{}");
+  });
+
+  test("an edit gets the receipt, and a failed one names the library path", async () => {
+    await service.write(user, "agents/ada/tasks/r1/a.md", encode("alpha\n"));
+    const [edited, missing] = await runCalls(
+      [
+        {
+          args: {
+            edits: [{ newText: "gamma beta", oldText: "alpha" }],
+            path: "agents/ada/tasks/r1/a.md",
+          },
+          tool: "edit",
+        },
+        {
+          args: {
+            edits: [{ newText: "b", oldText: "a" }],
+            path: "agents/ada/transcripts/v1.md",
+          },
+          tool: "edit",
+        },
+      ],
+      { cwd: "/library/agents/ada", extension: withReceipts() }
+    );
+    expect(edited).toContain(
+      "Saved /library/agents/ada/tasks/r1/a.md (11 bytes). It is in this run's task folder"
+    );
+    expect(missing).toContain("not_found");
+    expect(missing).toContain(
+      "The path agents/ada/transcripts/v1.md names /library/agents/ada/transcripts/v1.md."
+    );
   });
 });
 

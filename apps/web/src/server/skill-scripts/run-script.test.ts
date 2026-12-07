@@ -340,7 +340,7 @@ describe("runScriptExtension", () => {
     );
     expect(textOf(missing)).toBe("Not a file in the library: missing.ts");
     expect(outside.isError).toBe(true);
-    expect(textOf(outside)).toContain("Path is outside /library");
+    expect(textOf(outside)).toContain("is not in the library");
     expect(helper.configs).toHaveLength(0);
   });
 

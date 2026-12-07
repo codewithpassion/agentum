@@ -155,6 +155,43 @@ test("a base64 write near the 10 MB limit round trips", async () => {
   expect(written[0]).toEqual(bytes);
 });
 
+test("a write's text says where the file landed and whether it is in the task folder", async () => {
+  const inFolder = await callTool(
+    fakePorts({
+      libraryWrite: () =>
+        Promise.resolve({ ...entry, taskFolder: "agents/ops/tasks/t1" }),
+    }),
+    "library_write",
+    { content: "abcd", path: entry.path }
+  );
+  expect(textOf(inFolder)).toStartWith(
+    "Saved /library/agents/ops/tasks/t1/file (4 bytes). It is in this run's task folder, so it shows in the task's Files panel.\n"
+  );
+  // The task folder is for the receipt only, not part of the entry.
+  expect(inFolder.structuredContent).toEqual({ entry });
+
+  const elsewhere = await callTool(
+    fakePorts({
+      libraryWrite: () =>
+        Promise.resolve({ ...entry, taskFolder: "agents/ops/tasks/t2" }),
+    }),
+    "library_write",
+    { content: "abcd", path: entry.path }
+  );
+  expect(textOf(elsewhere)).toContain(
+    "It is not in this run's task folder, /library/agents/ops/tasks/t2/, so it does not show in the task's Files panel."
+  );
+
+  const noRun = await callTool(
+    fakePorts({ libraryWrite: () => Promise.resolve(entry) }),
+    "library_write",
+    { content: "abcd", path: entry.path }
+  );
+  expect(textOf(noRun)).toStartWith(
+    "Saved /library/agents/ops/tasks/t1/file (4 bytes).\n{"
+  );
+});
+
 test("malformed encodings and extra arguments fail before calling ports", async () => {
   const calls: unknown[] = [];
   const ports = fakePorts({

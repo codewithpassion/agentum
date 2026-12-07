@@ -7,6 +7,7 @@
     "./attachments": "./src/attachments.ts",
     "./computer": "./src/computer.ts",
     "./library": "./src/library.ts",
+    "./library-receipt": "./src/library-receipt.ts",
     "./machine": "./src/machine.ts",
     "./masker": "./src/masker.ts",
     "./releases": "./src/releases.ts",

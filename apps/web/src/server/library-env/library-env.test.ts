@@ -29,6 +29,7 @@ import { systemClock } from "@repo/services/runs/types";
 import type { Principal } from "@repo/services/workspaces";
 import { asc, eq } from "drizzle-orm";
 import type { LibraryOps } from "../library-bash/library-fs.ts";
+import { createScriptHost } from "../skill-scripts/script-host-core.ts";
 import { createLibraryEnv } from "./library-env.ts";
 
 const WORKSPACE = "w1";
@@ -156,6 +157,109 @@ test("the write tool creates the library file, and a relative path lands under /
   expect(await readText("notes/b.md")).toBe("relative");
 });
 
+// 7 Dec 2026: with the cwd at the agent's home, `agents/<slug>/tasks/...` was
+// read from the home and landed in `agents/<slug>/agents/<slug>/tasks/...`.
+test("from the home, a path from the root, a home-relative path and /library all name one file", async () => {
+  const env = createLibraryEnv({
+    cwd: "/library/agents/ada",
+    ops: boundOps(),
+    workspaceId: WORKSPACE,
+  });
+  for (const path of [
+    "agents/ada/tasks/r1/x.md",
+    "tasks/r1/x.md",
+    "/library/agents/ada/tasks/r1/x.md",
+    "/workspace/library/agents/ada/tasks/r1/x.md",
+  ]) {
+    // biome-ignore lint/performance/noAwaitInLoops: one write after the other keeps the versions in order
+    await createWriteTool().execute(
+      { content: path, path },
+      apiFor(env),
+      BACKGROUND_CONTEXT
+    );
+  }
+  expect(libraryPaths()).toEqual([
+    "agents",
+    "agents/ada",
+    "agents/ada/tasks",
+    "agents/ada/tasks/r1",
+    "agents/ada/tasks/r1/x.md",
+  ]);
+  const read = await createReadTool().execute(
+    { path: "agents/ada/tasks/r1/x.md" },
+    apiFor(env),
+    BACKGROUND_CONTEXT
+  );
+  expect(read.output).toEqual([
+    { text: "/workspace/library/agents/ada/tasks/r1/x.md", type: "text" },
+  ]);
+});
+
+// The 7 Dec 2026 run end to end: run_script saves the PNG by its path from
+// the root, and Pi's read of /library/... shows it.
+test("a PNG run_script saves from the root, Pi's read finds at /library", async () => {
+  const png = Uint8Array.from(
+    atob(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    ),
+    (char) => char.charCodeAt(0)
+  );
+  const host = createScriptHost({
+    fetcher: undefined,
+    home: "agents/ada",
+    ops: boundOps(),
+    taskFolder: "agents/ada/tasks/r1",
+  });
+  const written = await host.write("agents/ada/tasks/r1/x.png", png);
+  expect(written.path).toBe("/library/agents/ada/tasks/r1/x.png");
+  expect(written.inTaskFolder).toBe(true);
+
+  const env = createLibraryEnv({
+    cwd: "/library/agents/ada",
+    ops: boundOps(),
+    workspaceId: WORKSPACE,
+  });
+  const read = await createReadTool().execute(
+    { path: "/library/agents/ada/tasks/r1/x.png" },
+    // No model is resolvable, so Pi reads it as one that takes images.
+    {
+      agent: () => Promise.resolve({}),
+      env,
+    } as unknown as ToolExecutionApi,
+    BACKGROUND_CONTEXT
+  );
+  expect(read.output?.some((part) => part.type === "image")).toBe(true);
+  expect(libraryPaths()).not.toContain("agents/ada/agents");
+});
+
+test("from the home, other top-level folders are read from the root and anything else from the home", async () => {
+  const env = createLibraryEnv({
+    cwd: "/library/agents/ada",
+    ops: boundOps(),
+    workspaceId: WORKSPACE,
+  });
+  for (const path of ["shared/a.md", "wiki/b.md", "ledger/c.json"]) {
+    // biome-ignore lint/performance/noAwaitInLoops: one write after the other keeps the versions in order
+    await env.writeFile(path, "x", BACKGROUND_CONTEXT);
+  }
+  expect(libraryPaths().filter((path) => path.includes("."))).toEqual([
+    "agents/ada/ledger/c.json",
+    "shared/a.md",
+    "wiki/b.md",
+  ]);
+});
+
+test("a .. that leaves the library is refused", async () => {
+  const env = createLibraryEnv({
+    cwd: "/library/agents/ada",
+    ops: boundOps(),
+    workspaceId: WORKSPACE,
+  });
+  const write = await env.writeFile("../../../x", "x", BACKGROUND_CONTEXT);
+  expect(failure(write).code).toBe("invalid");
+  expect(failure(write).message).toBe("Path leaves the library");
+});
+
 test("the read tool returns the text of a library file", async () => {
   const env = createLibraryEnv({ ops: boundOps(), workspaceId: WORKSPACE });
   await service.write(user, "notes/a.md", bytes("alpha\nbeta\n"));
@@ -200,7 +304,7 @@ test("a path outside /library is refused, and exists answers false for it", asyn
 
   const write = await env.writeFile("/etc/passwd", "x", BACKGROUND_CONTEXT);
   expect(failure(write).code).toBe("permission_denied");
-  expect(failure(write).message).toBe(
+  expect(failure(write).message).toContain(
     "Only paths under /library are available"
   );
   expect(await env.exists("/etc/passwd", BACKGROUND_CONTEXT)).toEqual({

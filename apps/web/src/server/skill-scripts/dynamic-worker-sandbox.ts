@@ -88,8 +88,11 @@ export class Runner extends WorkerEntrypoint {
       globalThis.library = {
         list: (dir) => host.list(dir),
         read: async (path) => decoder.decode(await host.read(path)),
-        write: (path, content) =>
-          host.write(path, typeof content === "string" ? encoder.encode(content) : content),
+        write: async (path, content) => {
+          const { receipt, ...written } = await host.write(path, typeof content === "string" ? encoder.encode(content) : content);
+          err.write(receipt + "\\n");
+          return written;
+        },
       };
       globalThis.fetch = async (input, init) => {
         const request = new Request(input, init);

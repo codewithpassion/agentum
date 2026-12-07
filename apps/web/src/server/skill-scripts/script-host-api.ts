@@ -26,6 +26,18 @@ export type HostFetchResult =
 export interface HostEntry {
   kind: "dir" | "file";
   name: string;
+  /** The entry's full path, `/library/...`. */
+  path: string;
+}
+
+/** Where a write landed. The harness prints `receipt` on stderr and gives the script the rest. */
+export interface HostWriteResult {
+  bytes: number;
+  /** True when the file is in the run's task folder, so it shows in the task's Files panel. */
+  inTaskFolder: boolean;
+  /** The file's full path, `/library/...`. */
+  path: string;
+  receipt: string;
 }
 
 export interface ScriptHostApi {
@@ -36,5 +48,5 @@ export interface ScriptHostApi {
   /** Sends the request through the agent's fetcher (named `send` because a service stub already has a `fetch`). A refusal or failure is `ok: false` with a message, not a rejection. */
   send: (request: HostFetchRequest) => Promise<HostFetchResult>;
   /** Writes a library file, making missing folders. Rejects when the agent may not write there. */
-  write: (path: string, bytes: Uint8Array) => Promise<void>;
+  write: (path: string, bytes: Uint8Array) => Promise<HostWriteResult>;
 }

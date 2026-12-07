@@ -258,6 +258,22 @@ test("paths with .. past the root or control characters are refused and no key o
   expect(blobs.objects.get("w2/library/secret.md")?.bytes).toEqual(bytes("b"));
 });
 
+test("a write to a doubled home path is refused before any blob is written", async () => {
+  blobs.touched.length = 0;
+  const failure = await errorOf(
+    service.write(user(), "agents/ada/agents/ada/tasks/r1/x.png", bytes("png"))
+  );
+  expect(failure).toMatchObject({
+    code: "invalid",
+    message: expect.stringContaining("Did you mean agents/ada/tasks/r1/x.png?"),
+  });
+  expect(blobs.touched).toEqual([]);
+  expect(paths()).toEqual([]);
+  // Another agent's folder inside a home is not a doubled home.
+  await service.write(user(), "agents/ada/agents/bob/x.md", bytes("x"));
+  expect(paths()).toContain("agents/ada/agents/bob/x.md");
+});
+
 test("a user of one workspace gets not_found for another workspace's paths", async () => {
   await service.write(user(B), "docs/secret.md", bytes("b"));
   const notFound = { code: "not_found" };

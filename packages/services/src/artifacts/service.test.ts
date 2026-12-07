@@ -695,6 +695,30 @@ describe("R1.8 fromLibraryPath", () => {
     );
   };
 
+  test("a /library/ or /workspace/library/ folder names the same library folder", async () => {
+    const h = harness();
+    await seedLibrary(h);
+    for (const fromLibraryPath of [
+      "/library/shared/deck",
+      "/workspace/library/shared/deck/",
+    ]) {
+      // biome-ignore lint/performance/noAwaitInLoops: one artifact after the other
+      const result = await h.service.create(principals.agentOne, {
+        fromLibraryPath,
+        kind: "page",
+        title: "Deck",
+      });
+      expect(result.files).toBe(2);
+    }
+    await expect(
+      h.service.create(principals.agentOne, {
+        fromLibraryPath: "/tmp/deck",
+        kind: "page",
+        title: "Deck",
+      })
+    ).rejects.toThrow("/tmp/deck is not in the library");
+  });
+
   test("an agent publishes a granted folder with relative paths", async () => {
     const h = harness();
     await seedLibrary(h);
