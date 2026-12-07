@@ -24,7 +24,9 @@ import {
   FILES_EXTENSION,
   filesExtension,
   inputContent,
+  placeInputFilesInLibrary,
   type RunFilesPort,
+  withLibraryPaths,
 } from "./pi-run-files.ts";
 
 interface Entry {
@@ -206,6 +208,72 @@ describe("inputContent", () => {
         text: "task\n\nFiles attached to this message:\n- shot.png (image/png, id img)\n\nThe attached files are also in the Linux VM at: /workspace/input/shot.png",
         type: "text",
       },
+    ]);
+  });
+});
+
+describe("placeInputFilesInLibrary", () => {
+  const FOLDER = "agents/a/tasks/r1";
+  const bytesOf = (text: string) => new TextEncoder().encode(text);
+
+  test("writes each file under the task folder's inputs folder, with unique names", async () => {
+    const written: { path: string; text: string }[] = [];
+    const paths = await placeInputFilesInLibrary(
+      (path, bytes) => {
+        written.push({ path, text: new TextDecoder().decode(bytes) });
+        return Promise.resolve();
+      },
+      FOLDER,
+      [
+        { bytes: bytesOf("one"), name: "photo.png" },
+        { bytes: bytesOf("two"), name: "photo.png" },
+        { bytes: bytesOf("three"), name: "../notes.txt" },
+      ]
+    );
+
+    expect(paths).toEqual([
+      `${FOLDER}/inputs/photo.png`,
+      `${FOLDER}/inputs/photo-2.png`,
+      `${FOLDER}/inputs/notes.txt`,
+    ]);
+    expect(written).toEqual([
+      { path: `${FOLDER}/inputs/photo.png`, text: "one" },
+      { path: `${FOLDER}/inputs/photo-2.png`, text: "two" },
+      { path: `${FOLDER}/inputs/notes.txt`, text: "three" },
+    ]);
+  });
+
+  test("leaves out a file the library refuses and keeps the others", async () => {
+    const paths = await placeInputFilesInLibrary(
+      (path) =>
+        path.endsWith("bad.png")
+          ? Promise.reject(new Error("The library is limited to 1 GB"))
+          : Promise.resolve(),
+      FOLDER,
+      [
+        { bytes: bytesOf("x"), name: "bad.png" },
+        { bytes: bytesOf("y"), name: "good.png" },
+      ]
+    );
+
+    expect(paths).toEqual([`${FOLDER}/inputs/good.png`]);
+  });
+
+  test("the message names the library paths after its text", () => {
+    expect(
+      withLibraryPaths(
+        [
+          { text: "task", type: "text" },
+          { data: "AA==", mimeType: "image/png", type: "image" },
+        ],
+        [`${FOLDER}/inputs/photo.png`]
+      )
+    ).toEqual([
+      {
+        text: `task\n\nThe attached files are also in the library at: ${FOLDER}/inputs/photo.png. Use these paths with your library tools and scripts.`,
+        type: "text",
+      },
+      { data: "AA==", mimeType: "image/png", type: "image" },
     ]);
   });
 });

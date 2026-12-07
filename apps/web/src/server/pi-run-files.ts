@@ -1,10 +1,12 @@
 // A cloud run's input files. They reach the model before the first turn, as
-// image blocks or as a list it reads with `read_input_file`. An agent saves its
-// own output files in its task folder in the library, not through this module.
+// image blocks or as a list it reads with `read_input_file`, and a copy of each
+// goes in the `inputs` folder of the run's task folder in the library. An agent
+// saves its own output files in its task folder, not through this module.
 
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import { Type } from "@earendil-works/pi-ai";
 import { defineTool, type Extension } from "@earendil-works/pi-durable";
+import { TASK_INPUT_FOLDER } from "@repo/db/shared";
 
 export const FILES_EXTENSION = "hm-files";
 
@@ -16,6 +18,7 @@ const MAX_TEXT_CHARS = 100_000;
 const BASE64_CHUNK_BYTES = 0x80_00;
 const READ_TOOL = "read_input_file";
 const TRUNCATED_LINE = "\n[truncated]";
+const FALLBACK_NAME = "file";
 
 const IMAGE_MIMES = new Set([
   "image/png",
@@ -140,6 +143,93 @@ export const inputContent = async (
       : `${text}\n\nFiles attached to this message:\n${lines.join("\n")}`;
   return [{ text: body, type: "text" }, ...images];
 };
+
+/** The last path segment with NULs removed. A name that is empty or a dot entry becomes "file". */
+const safeName = (name: string): string => {
+  const segment = (name.split("/").pop() ?? "").replaceAll("\0", "");
+  return segment === "" || segment === "." || segment === ".."
+    ? FALLBACK_NAME
+    : segment;
+};
+
+/** Splits "a.txt" into "a" and ".txt". A leading dot, as in ".env", is not an extension. */
+const splitExtension = (name: string): [string, string] => {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+};
+
+/**
+ * File names safe to put in one folder, in the order given: the last path
+ * segment of each, and a later file with a name already taken gets "-2", "-3"
+ * before the extension.
+ */
+export const uniqueFileNames = (names: readonly string[]): string[] => {
+  const used = new Set<string>();
+  return names.map((raw) => {
+    const name = safeName(raw);
+    const [stem, extension] = splitExtension(name);
+    let candidate = name;
+    for (let copy = 2; used.has(candidate); copy += 1) {
+      candidate = `${stem}-${copy}${extension}`;
+    }
+    used.add(candidate);
+    return candidate;
+  });
+};
+
+/** The message with `note` added to its first text. */
+export const withNote = (content: PiInput, note: string): PiInput => {
+  if (typeof content === "string") {
+    return `${content}${note}`;
+  }
+  let noted = false;
+  return content.map((block) => {
+    if (noted || block.type !== "text") {
+      return block;
+    }
+    noted = true;
+    return { ...block, text: `${block.text}${note}` };
+  });
+};
+
+/**
+ * Copies the run's input files to `${taskFolder}/inputs`, so the agent's
+ * library tools and scripts can read a file the model cannot (an image over the
+ * size cap, a PDF, an archive). Returns the paths written, in the order given.
+ * A file the library refuses (too big, library full) is left out, and the
+ * others are still written.
+ */
+export const placeInputFilesInLibrary = async (
+  write: (path: string, bytes: Uint8Array) => Promise<unknown>,
+  taskFolder: string,
+  files: readonly { bytes: Uint8Array; name: string }[]
+): Promise<string[]> => {
+  const names = uniqueFileNames(files.map((file) => file.name));
+  const written: string[] = [];
+  for (const [index, file] of files.entries()) {
+    const path = `${taskFolder}/${TASK_INPUT_FOLDER}/${names[index]}`;
+    try {
+      // biome-ignore lint/performance/noAwaitInLoops: the first write makes the folder, so the writes go one at a time
+      await write(path, file.bytes);
+      written.push(path);
+    } catch {
+      // Left out of the list, so the model is not sent to a file that is not there.
+    }
+  }
+  return written;
+};
+
+/** The message with a line saying where the attached files are in the library. */
+export const withLibraryPaths = (
+  content: PiInput,
+  paths: readonly string[]
+): PiInput =>
+  paths.length === 0
+    ? content
+    : withNote(
+        content,
+        `\n\nThe attached files are also in the library at: ${paths.join(", ")}. Use these paths with your library tools and scripts.`
+      );
 
 const reply = (text: string, isError: boolean) => ({
   isError,

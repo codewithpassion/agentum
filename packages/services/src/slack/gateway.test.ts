@@ -694,6 +694,18 @@ test("deliver does not post a file the run wrote outside its task folder", async
   ]);
 });
 
+test("deliver does not post back the copies of the run's input files", async () => {
+  await writeTaskFile(`${TASK_FOLDER}/report.pdf`, "report body");
+  await writeTaskFile(`${TASK_FOLDER}/inputs/photo.png`, "the person's image");
+
+  await deliverTask();
+
+  expect(callsTo("files.completeUploadExternal")).toHaveLength(1);
+  expect(callsTo("files.completeUploadExternal")[0]?.body).toMatchObject({
+    files: [{ title: "report.pdf" }],
+  });
+});
+
 test("deliver does not post a file in the folder that this run did not write", async () => {
   await writeTaskFile(`${TASK_FOLDER}/report.pdf`, "report body");
   await library.write(

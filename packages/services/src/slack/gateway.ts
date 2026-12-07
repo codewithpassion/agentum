@@ -10,7 +10,7 @@ import { events as eventRows } from "@repo/db/schema/events";
 import { libraryVersions } from "@repo/db/schema/library";
 import { runs } from "@repo/db/schema/runs";
 import { identityLinks } from "@repo/db/schema/workspaces";
-import { MAX_FILE_BYTES } from "@repo/db/shared";
+import { MAX_FILE_BYTES, TASK_INPUT_FOLDER } from "@repo/db/shared";
 import { stripAttachmentMarkers } from "@repo/protocol/attachments";
 import { and, eq, gte, lt } from "drizzle-orm";
 import { z } from "zod";
@@ -205,8 +205,9 @@ export const createSlackGateway = ({
 
   /**
    * The files the run wrote to its task folder: the folder's files that have a
-   * version made by this run. A file outside the folder, or one a person added
-   * to it, is not one of them. A failure to list comes back as a note.
+   * version made by this run. A file outside the folder, one a person added
+   * to it, or a copy of the run's own input files is not one of them. A
+   * failure to list comes back as a note.
    */
   const taskOutputs = async (
     workspaceId: string,
@@ -232,9 +233,12 @@ export const createSlackGateway = ({
           )
         );
       const paths = new Set(written.map((row) => row.path));
+      const inputs = `${listing.folder}/${TASK_INPUT_FOLDER}/`;
       return {
         files: listing.entries.flatMap((entry) =>
-          entry.kind === "file" && paths.has(entry.path)
+          entry.kind === "file" &&
+          paths.has(entry.path) &&
+          !entry.path.startsWith(inputs)
             ? [
                 {
                   label: entry.path.slice(listing.folder.length + 1),

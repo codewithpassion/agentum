@@ -281,6 +281,13 @@ export const LIBRARY_VERSION_KEEP_MIN = 20;
 export const taskFolderPath = (slug: string, runId: string): string =>
   `agents/${slug}/tasks/${runId}`;
 
+/**
+ * The sub-folder of a task folder that holds copies of the run's input files,
+ * so the agent's library tools, scripts and other agents can reach them. A
+ * reply never sends these back as the run's output.
+ */
+export const TASK_INPUT_FOLDER = "inputs";
+
 /** A change to library paths, for the notifier that tells open surfaces and daemons to refetch. */
 export interface LibraryChange {
   /** The run that made the change, or null for a person's. */

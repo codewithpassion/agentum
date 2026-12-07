@@ -1,11 +1,10 @@
-import type { PiInput } from "../pi-run-files.ts";
+import { type PiInput, uniqueFileNames, withNote } from "../pi-run-files.ts";
 import type { SkillSummary, SkillsPort } from "../pi-run-skills.ts";
 import { type LinuxVm, VM_WORKDIR, VmFileError } from "./vm-port.ts";
 
 const SKILLS_DIR = `${VM_WORKDIR}/skills`;
 const INPUT_DIR = `${VM_WORKDIR}/input`;
 const SKILL_FILE = "SKILL.md";
-const FALLBACK_NAME = "file";
 const CHMOD_TIMEOUT_MS = 30_000;
 const CHMOD_OUTPUT_BYTES = 4096;
 /** Tries to put a staged skills folder in place when another run's folder lands in the same moment. */
@@ -179,31 +178,6 @@ export const placeSkills = async (
   }
 };
 
-/** The last path segment with NULs removed. A name that is empty or a dot entry becomes "file". */
-const safeName = (name: string): string => {
-  const segment = (name.split("/").pop() ?? "").replaceAll("\0", "");
-  return segment === "" || segment === "." || segment === ".."
-    ? FALLBACK_NAME
-    : segment;
-};
-
-/** Splits "a.txt" into "a" and ".txt". A leading dot, as in ".env", is not an extension. */
-const splitExtension = (name: string): [string, string] => {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
-};
-
-/** The first free name for `name`. Later ones get "-2", "-3" before the extension. */
-const claimName = (used: Set<string>, name: string): string => {
-  const [stem, extension] = splitExtension(name);
-  let candidate = name;
-  for (let copy = 2; used.has(candidate); copy += 1) {
-    candidate = `${stem}-${copy}${extension}`;
-  }
-  used.add(candidate);
-  return candidate;
-};
-
 /**
  * Writes the run's input files to `${VM_WORKDIR}/input` and returns their
  * absolute paths, in the order given. The folder is kept, so files of earlier
@@ -215,10 +189,10 @@ export const placeInputFiles = async (
   files: readonly InputFile[]
 ): Promise<string[]> => {
   await vm.mkdir(INPUT_DIR, { recursive: true });
-  const used = new Set<string>();
-  const placed = files.map((file) => ({
+  const names = uniqueFileNames(files.map((file) => file.name));
+  const placed = files.map((file, index) => ({
     bytes: file.bytes,
-    path: `${INPUT_DIR}/${claimName(used, safeName(file.name))}`,
+    path: `${INPUT_DIR}/${names[index]}`,
   }));
   await Promise.all(placed.map(({ bytes, path }) => vm.writeFile(path, bytes)));
   return placed.map(({ path }) => path);
@@ -232,16 +206,8 @@ export const withPlacedPaths = (
   if (paths.length === 0) {
     return content;
   }
-  const note = `\n\nThe attached files are also in the Linux VM at: ${paths.join(", ")}`;
-  if (typeof content === "string") {
-    return `${content}${note}`;
-  }
-  let noted = false;
-  return content.map((block) => {
-    if (noted || block.type !== "text") {
-      return block;
-    }
-    noted = true;
-    return { ...block, text: `${block.text}${note}` };
-  });
+  return withNote(
+    content,
+    `\n\nThe attached files are also in the Linux VM at: ${paths.join(", ")}`
+  );
 };

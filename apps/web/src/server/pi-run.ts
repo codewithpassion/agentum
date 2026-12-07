@@ -69,7 +69,10 @@ import { deltaPublisher, type LivePartial } from "./pi-run-deltas.ts";
 import {
   filesExtension,
   inputContent,
+  type PiInput,
+  placeInputFilesInLibrary,
   type RunFilesPort,
+  withLibraryPaths,
 } from "./pi-run-files.ts";
 import { createGate, gateExtension } from "./pi-run-gate.ts";
 import { repeatGuardExtension } from "./pi-run-guard.ts";
@@ -914,7 +917,10 @@ export class PiRun extends DurableObject<Env> {
     };
   }
 
-  /** The message as the model receives it. With a VM, the input files are also put in its workdir. */
+  /**
+   * The message as the model receives it. The input files are also copied to
+   * the run's task folder in the library, and with a VM put in its workdir.
+   */
   async #inputContent(
     run: RunRef,
     text: string,
@@ -922,14 +928,10 @@ export class PiRun extends DurableObject<Env> {
     model: string
   ) {
     const port = this.#filesPort(() => Promise.resolve(run));
-    const vm = this.#vm;
     // A model not in the catalogue, such as the dev-only faux model, keeps images.
     const acceptsImages =
       findCloudModel(model)?.input.includes("image") ?? true;
-    if (!vm) {
-      return inputContent(text, fileIds, port, acceptsImages);
-    }
-    const placed: { bytes: Uint8Array; name: string }[] = [];
+    const downloaded = new Map<string, { bytes: Uint8Array; name: string }>();
     const content = await inputContent(
       text,
       fileIds,
@@ -937,20 +939,54 @@ export class PiRun extends DurableObject<Env> {
         ...port,
         download: async (fileId) => {
           const file = await port.download(fileId);
-          placed.push(file);
+          downloaded.set(fileId, file);
           return file;
         },
       },
       acceptsImages
     );
+    // In the order of the message, not the order the downloads finished.
+    const files = fileIds.flatMap((id) => downloaded.get(id) ?? []);
+    if (files.length === 0) {
+      return content;
+    }
+    const inLibrary = await this.#placeInLibrary(run, content, files);
+    const vm = this.#vm;
+    if (!vm) {
+      return inLibrary;
+    }
     try {
-      return withPlacedPaths(content, await placeInputFiles(vm, placed));
+      return withPlacedPaths(inLibrary, await placeInputFiles(vm, files));
     } catch (error) {
       console.warn(
         `PiRun: input files of run ${run.runId} not placed in the VM: ${error instanceof Error ? error.message : String(error)}`
       );
+      return inLibrary;
+    }
+  }
+
+  /** Copies the input files to the run's task folder and names them in the message. A dry run has no task folder. */
+  async #placeInLibrary(
+    run: RunRef,
+    content: PiInput,
+    files: readonly { bytes: Uint8Array; name: string }[]
+  ): Promise<PiInput> {
+    const taskFolder = await this.ctx.storage.get<string>(TASK_FOLDER_KEY);
+    if (taskFolder === undefined) {
       return content;
     }
+    const { library } = this.#services();
+    const paths = await placeInputFilesInLibrary(
+      (path, bytes) => library.write(principalOf(run), path, bytes),
+      taskFolder,
+      files
+    );
+    if (paths.length < files.length) {
+      console.warn(
+        `PiRun: ${files.length - paths.length} input file(s) of run ${run.runId} not copied to the library`
+      );
+    }
+    return withLibraryPaths(content, paths);
   }
 
   async #loadAndInstallSkills(input: CloudStart) {
