@@ -2705,6 +2705,179 @@ describe("the agent's computer", () => {
     ]);
   });
 
+  describe("library_view_image", () => {
+    /** A PNG header of that size, padded to `length` bytes. */
+    const pngOf = (width: number, height: number, length = 0) => {
+      const header = [
+        137,
+        80,
+        78,
+        71,
+        13,
+        10,
+        26,
+        10,
+        0,
+        0,
+        0,
+        13,
+        73,
+        72,
+        68,
+        82,
+        0,
+        0,
+        Math.floor(width / 256),
+        width % 256,
+        0,
+        0,
+        Math.floor(height / 256),
+        height % 256,
+        8,
+        6,
+        0,
+      ];
+      const bytes = new Uint8Array(Math.max(header.length, length));
+      bytes.set(header);
+      return bytes;
+    };
+    const CHART = "agents/pelican/tasks/r1/chart.png";
+
+    /** The service with a library that can read, as `compose.ts` builds it. */
+    const withRead = () =>
+      buildManaged(BASE, {
+        library: {
+          mkdir: (principal, path) => library.mkdir(principal, path),
+          read: (principal, path) => library.read(principal, path),
+          stat: (principal, path) => library.stat(principal, path),
+        },
+      });
+
+    test("answers with the image, read as the run, for /library and root-relative paths", async () => {
+      managed = withRead();
+      const png = pngOf(640, 480);
+      await library.write(dom, CHART, png);
+      const { runId } = await callTool("library_view_image", {
+        path: `/library/${CHART}`,
+      });
+
+      const step = await managed.step(runId);
+
+      expect(gateway.imageResults).toEqual([
+        {
+          image: {
+            data: Buffer.from(png).toString("base64"),
+            mediaType: "image/png",
+          },
+          sessionId: "sesn_1",
+          toolUseId: "evt_use",
+        },
+      ]);
+      expect(gateway.customResults).toEqual([]);
+      expect(runRow(runId)?.status).toBe("running");
+      expect(step).toEqual({ next: POLL_MS });
+    });
+
+    test("a file outside the run's library grants is refused as text", async () => {
+      managed = withRead();
+      await library.write(dom, "finance/salaries.png", pngOf(10, 10));
+      const { runId } = await callTool("library_view_image", {
+        path: "finance/salaries.png",
+      });
+
+      await managed.step(runId);
+
+      expect(gateway.imageResults).toEqual([]);
+      expect(gateway.customResults).toMatchObject([
+        {
+          text: "finance/salaries.png is not in the library, or you may not read it. Check the path.",
+          toolUseId: "evt_use",
+        },
+      ]);
+      expect(runRow(runId)?.status).toBe("running");
+    });
+
+    test("a missing file is a text result", async () => {
+      managed = withRead();
+      const { runId } = await callTool("library_view_image", {
+        path: CHART,
+      });
+
+      await managed.step(runId);
+
+      expect(gateway.customResults).toMatchObject([
+        { text: expect.stringContaining("is not in the library") },
+      ]);
+      expect(runRow(runId)?.status).toBe("running");
+    });
+
+    test("an image over 4.5 MB of base64 is refused before it is read", async () => {
+      let reads = 0;
+      managed = buildManaged(BASE, {
+        library: {
+          mkdir: (principal, path) => library.mkdir(principal, path),
+          read: (principal, path) => {
+            // The launch reads the agent's memory files too.
+            reads += path === CHART ? 1 : 0;
+            return library.read(principal, path);
+          },
+          stat: (principal, path) => library.stat(principal, path),
+        },
+      });
+      await library.write(dom, CHART, pngOf(100, 100, 3_600_000));
+      const { runId } = await callTool("library_view_image", {
+        path: CHART,
+      });
+
+      await managed.step(runId);
+
+      expect(reads).toBe(0);
+      expect(gateway.imageResults).toEqual([]);
+      expect(gateway.customResults).toMatchObject([
+        {
+          text: `${CHART} is not shown: 4.6 MB as base64, larger than the 4.5 MB limit.`,
+        },
+      ]);
+    });
+
+    test("a file that is not an image is a text result", async () => {
+      managed = withRead();
+      await library.write(dom, CHART, new TextEncoder().encode("not a png"));
+      const first = await callTool("library_view_image", { path: CHART });
+      await managed.step(first.runId);
+
+      expect(gateway.customResults).toMatchObject([
+        {
+          text: `${CHART} is not shown: not a PNG, JPEG, GIF or WebP image.`,
+        },
+      ]);
+    });
+
+    test("a call without a path asks for one", async () => {
+      managed = withRead();
+      const { runId } = await callTool("library_view_image", {});
+
+      await managed.step(runId);
+
+      expect(gateway.customResults).toMatchObject([
+        { text: expect.stringContaining("Give the image's library path") },
+      ]);
+    });
+
+    test("without a library that can read, the call gets a text result", async () => {
+      const { runId } = await callTool("library_view_image", {
+        path: CHART,
+      });
+
+      await managed.step(runId);
+
+      expect(gateway.customResults).toMatchObject([
+        { text: "Library images are not available here." },
+      ]);
+      expect(runRow(runId)?.status).toBe("running");
+    });
+  });
+
   test("attaching a computer retires the session on the next run", async () => {
     const first = await start(dom, "one");
     await drive(first.runId);

@@ -41,6 +41,12 @@ import {
   workspaceInstructions,
 } from "@repo/protocol/attachments";
 import {
+  base64Length,
+  checkImage,
+  oversizeReason,
+  toBase64,
+} from "@repo/protocol/images";
+import {
   ASK_USER_TOOL,
   toolKey as canonicalToolKey,
   outcomeText,
@@ -87,7 +93,7 @@ import type { RunsService } from "../runs.ts";
 import { secretsGuidance } from "../secrets/guidance.ts";
 import { RELAY_TOKEN_ENV } from "../secrets/relay.ts";
 import type { SecretsService } from "../secrets.ts";
-import { SYSTEM_PRINCIPAL } from "../workspaces.ts";
+import { type Principal, SYSTEM_PRINCIPAL } from "../workspaces.ts";
 import { modelFor } from "./config.ts";
 import {
   type EventCursor,
@@ -98,6 +104,7 @@ import {
 import {
   DESKTOP_SCREENSHOT_TOOL,
   type IdCache,
+  LIBRARY_VIEW_IMAGE_TOOL,
   type ManagedGateway,
   type McpServerRef,
   type PolledEvents,
@@ -201,6 +208,17 @@ export interface ManagedServiceOptions {
   /** The skills a run's agent has, as the central store resolves them for that run. */
   skills: (run: RunRecord) => SkillsSource;
 }
+
+const LIBRARY_MOUNT = /^\/library(?=\/|$)/;
+const LEADING_SLASHES = /^\/+/;
+
+/**
+ * A library path as the model may write it: `/library/agents/...` or
+ * `agents/...`, both the same file.
+ * TODO(lib-paths-receipts): use `resolveLibraryPath` once it is on main.
+ */
+export const libraryPathOf = (raw: string): string =>
+  raw.trim().replace(LIBRARY_MOUNT, "").replace(LEADING_SLASHES, "");
 
 /** What went wrong, without anything the API might have echoed back. */
 const describeError = (error: unknown): string => {
@@ -1022,9 +1040,10 @@ export const createManagedService = ({
     const askKeys = await runAskKeys(agent, run);
     const fingerprint = await hashToken(
       JSON.stringify({
-        // The rules and the ask_user tool are part of the registered agent.
+        // The rules and the custom tools every agent has are part of the registered agent.
         askKeys,
         askUser: ASK_USER_TOOL,
+        viewImage: LIBRARY_VIEW_IMAGE_TOOL,
         ...effortFingerprint(effort),
         model,
         name: agent.name,
@@ -1228,6 +1247,82 @@ export const createManagedService = ({
     }
   };
 
+  /**
+   * The library image a `library_view_image` call names, read as the run, or
+   * the reason for the model that there is none. Never throws: a refusal is a
+   * result the model reads, not a failed run.
+   */
+  const libraryImageOf = async (
+    run: RunRecord,
+    input: Record<string, unknown>
+  ): Promise<DesktopScreenshot> => {
+    const readLibrary = library.read;
+    if (!readLibrary) {
+      return { message: "Library images are not available here.", ok: false };
+    }
+    const raw = input.path;
+    if (typeof raw !== "string" || libraryPathOf(raw) === "") {
+      return {
+        message:
+          "Give the image's library path, such as agents/<slug>/tasks/<runId>/chart.png.",
+        ok: false,
+      };
+    }
+    const path = libraryPathOf(raw);
+    const principal: Principal = {
+      agentId: run.agentId,
+      kind: "run",
+      runId: run.id,
+      workspaceId: run.workspaceId,
+    };
+    try {
+      const entry = await library.stat(principal, path);
+      if (entry.kind === "dir") {
+        return { message: `${path} is a folder, not an image.`, ok: false };
+      }
+      // Refused before the read, so a large file is never loaded.
+      const oversize = oversizeReason(base64Length(entry.size));
+      if (oversize !== null) {
+        return { message: `${path} is not shown: ${oversize}.`, ok: false };
+      }
+      const { bytes } = await readLibrary(principal, path);
+      const check = checkImage(bytes, base64Length(bytes.byteLength));
+      return check.ok
+        ? { image: { data: toBase64(bytes), mediaType: check.type }, ok: true }
+        : { message: `${path} is not shown: ${check.reason}.`, ok: false };
+    } catch (error) {
+      if (isServiceError(error) && error.code === "not_found") {
+        return {
+          message: `${path} is not in the library, or you may not read it. Check the path.`,
+          ok: false,
+        };
+      }
+      return {
+        message: `Reading ${path} failed: ${describeError(error)}`,
+        ok: false,
+      };
+    }
+  };
+
+  /** Answers a custom tool call with the picture, or with the reason there is none. */
+  const answerWithImage = (
+    gateway: ManagedGateway,
+    anthropicSessionId: string,
+    toolUseId: string,
+    outcome: DesktopScreenshot
+  ): Promise<void> =>
+    outcome.ok
+      ? gateway.sendCustomToolImageResult(
+          anthropicSessionId,
+          toolUseId,
+          outcome.image
+        )
+      : gateway.sendCustomToolResult(
+          anthropicSessionId,
+          toolUseId,
+          outcome.message
+        );
+
   /** Opens the takeover a `request_human_takeover` call asks for, or answers the call when none can open. */
   const openTakeover = async (
     run: RunRecord,
@@ -1262,7 +1357,7 @@ export const createManagedService = ({
   };
 
   /**
-   * Handles the one blocked call: a screenshot is answered at once, anything
+   * Handles the one blocked call: a picture is answered at once, anything
    * else opens a request. "refused" is a call nobody can answer.
    */
   const openRequest = async (
@@ -1277,18 +1372,21 @@ export const createManagedService = ({
     }
     if (call.type === "agent.custom_tool_use") {
       if (tool.name === DESKTOP_SCREENSHOT_TOOL.name) {
-        const shot = await screenshotOf(run);
-        await (shot.ok
-          ? gateway.sendCustomToolImageResult(
-              anthropicSessionId,
-              tool.id,
-              shot.image
-            )
-          : gateway.sendCustomToolResult(
-              anthropicSessionId,
-              tool.id,
-              shot.message
-            ));
+        await answerWithImage(
+          gateway,
+          anthropicSessionId,
+          tool.id,
+          await screenshotOf(run)
+        );
+        return "answered";
+      }
+      if (tool.name === LIBRARY_VIEW_IMAGE_TOOL.name) {
+        await answerWithImage(
+          gateway,
+          anthropicSessionId,
+          tool.id,
+          await libraryImageOf(run, tool.input)
+        );
         return "answered";
       }
       if (tool.name === REQUEST_TAKEOVER_TOOL.name) {

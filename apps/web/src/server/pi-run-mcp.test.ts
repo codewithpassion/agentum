@@ -18,8 +18,10 @@ import {
   type ToolExecutionApi,
   type ToolRegistration,
 } from "@earendil-works/pi-durable";
+import { toBase64 } from "@repo/protocol/images";
 import type { CloudStart } from "@repo/services/cloud/types";
 import {
+  conversationAcceptsImages,
   listMcpTools,
   type McpFetch,
   type McpSessions,
@@ -30,6 +32,7 @@ import {
   syncMcpTools,
   throttled,
   toolChanges,
+  toolOutput,
 } from "./pi-run-mcp.ts";
 
 type McpServerEntry = CloudStart["mcpServers"][string];
@@ -601,7 +604,12 @@ describe("mcpToolRegistrations", () => {
 
     expect(result).toEqual({
       isError: false,
-      output: [{ text: "first\n[image]", type: "text" }],
+      output: [
+        {
+          text: "first\n[image omitted: not a PNG, JPEG, GIF or WebP image]",
+          type: "text",
+        },
+      ],
     });
     const toolCall = at(callsTo(calls, "tools/call"), 0);
     expect(toolCall.body).toEqual({
@@ -1151,5 +1159,187 @@ describe("onCallError", () => {
       })
     ).rejects.toThrow("network down");
     expect(calls).toBe(0);
+  });
+});
+
+describe("images in MCP results", () => {
+  /** The base64 of a PNG header of that size, padded to `length` characters. */
+  const pngBase64 = (width: number, height: number, length = 0): string => {
+    const header = toBase64(
+      Uint8Array.from([
+        137,
+        80,
+        78,
+        71,
+        13,
+        10,
+        26,
+        10,
+        0,
+        0,
+        0,
+        13,
+        73,
+        72,
+        68,
+        82,
+        0,
+        0,
+        Math.floor(width / 256),
+        width % 256,
+        0,
+        0,
+        Math.floor(height / 256),
+        height % 256,
+        8,
+        6,
+        0,
+      ])
+    );
+    return header + "A".repeat(Math.max(0, length - header.length));
+  };
+  const MIB = 1024 * 1024;
+  const image = (data: string, mimeType = "image/png") => ({
+    data,
+    mimeType,
+    type: "image",
+  });
+
+  test("an image becomes a Pi image part, in order with the text", () => {
+    const data = pngBase64(800, 600);
+    expect(
+      toolOutput(
+        [
+          { text: "before", type: "text" },
+          image(data),
+          { text: "after", type: "text" },
+        ],
+        true
+      )
+    ).toEqual([
+      { text: "before", type: "text" },
+      { data, mimeType: "image/png", type: "image" },
+      { text: "after", type: "text" },
+    ]);
+  });
+
+  test("a model without vision gets the reason instead", () => {
+    expect(
+      toolOutput(
+        [{ text: "shot", type: "text" }, image(pngBase64(8, 8))],
+        false
+      )
+    ).toEqual([
+      {
+        text: "shot\n[image omitted: this model cannot view images]",
+        type: "text",
+      },
+    ]);
+  });
+
+  test("an image over 4.5 MB or 2000x2000 is left out with the reason", () => {
+    expect(toolOutput([image(pngBase64(8, 8, 5 * MIB))], true)).toEqual([
+      {
+        text: "[image omitted: 5.0 MB as base64, larger than the 4.5 MB limit]",
+        type: "text",
+      },
+    ]);
+    expect(toolOutput([image(pngBase64(2400, 1200))], true)).toEqual([
+      {
+        text: "[image omitted: 2400x1200, larger than 2000x2000]",
+        type: "text",
+      },
+    ]);
+  });
+
+  test("the type comes from the bytes, not the connector's mimeType", () => {
+    const data = pngBase64(10, 10);
+    expect(toolOutput([image(data, "image/jpeg")], true)).toEqual([
+      { data, mimeType: "image/png", type: "image" },
+    ]);
+    expect(toolOutput([image(btoa("<svg></svg>"), "image/png")], true)).toEqual(
+      [
+        {
+          text: "[image omitted: not a PNG, JPEG, GIF or WebP image]",
+          type: "text",
+        },
+      ]
+    );
+  });
+
+  test("the image that takes a result over 6.5 MB is left out", () => {
+    const big = pngBase64(10, 10, 3 * MIB);
+    const output = toolOutput([image(big), image(big), image(big)], true);
+    expect(output.map((part) => part.type)).toEqual(["image", "image", "text"]);
+    expect(output[2]).toEqual({
+      text: "[image omitted: the images of this result together are over the 6.5 MB limit]",
+      type: "text",
+    });
+  });
+
+  test("execute asks acceptsImages only for a result with an image", async () => {
+    let asked = 0;
+    const accepts = () => {
+      asked += 1;
+      return Promise.resolve(false);
+    };
+    const registrationWith = (content: unknown[]) =>
+      at(
+        mcpToolRegistrations(
+          "s",
+          [SEARCH],
+          () => Promise.resolve(SERVER),
+          fakeFetch(() => jsonReply({ content })).fetcher,
+          undefined,
+          new Map(),
+          undefined,
+          accepts
+        ),
+        0
+      );
+
+    await registrationWith([{ text: "x", type: "text" }]).execute(
+      {},
+      NO_API,
+      CONTEXT
+    );
+    expect(asked).toBe(0);
+    const result = await registrationWith([image(pngBase64(4, 4))]).execute(
+      {},
+      NO_API,
+      CONTEXT
+    );
+    expect(asked).toBe(1);
+    expect(result.output).toEqual([
+      { text: "[image omitted: this model cannot view images]", type: "text" },
+    ]);
+  });
+
+  test("conversationAcceptsImages reads the conversation's model from the catalogue", async () => {
+    const apiWith = (model?: { modelId: string; provider: string }) =>
+      ({
+        agent: () => Promise.resolve({ model }),
+      }) as unknown as ToolExecutionApi;
+
+    expect(
+      await conversationAcceptsImages(
+        apiWith({ modelId: "z-ai/glm-5.3", provider: "openrouter" }),
+        CONTEXT
+      )
+    ).toBe(false);
+    expect(
+      await conversationAcceptsImages(
+        apiWith({ modelId: "claude-sonnet-5-5", provider: "anthropic" }),
+        CONTEXT
+      )
+    ).toBe(true);
+    // The dev-only faux model, and no model, keep images.
+    expect(
+      await conversationAcceptsImages(
+        apiWith({ modelId: "faux", provider: "faux" }),
+        CONTEXT
+      )
+    ).toBe(true);
+    expect(await conversationAcceptsImages(apiWith(), CONTEXT)).toBe(true);
   });
 });

@@ -553,7 +553,7 @@ describe("artifact_test", () => {
     version: 2,
   };
 
-  test("returns text only: title, console, failed requests, snapshot, screenshot path", async () => {
+  test("without screenshot bytes returns text only: title, console, failed requests, snapshot, screenshot path", async () => {
     let received: unknown;
     const result = await call(
       port({
@@ -612,6 +612,42 @@ describe("artifact_test", () => {
     expect(JSON.stringify(result)).not.toContain("ag_share_xyz");
     expect(textOf(result)).toContain("ag_view_[redacted]/missing.js");
     expect(textOf(result)).toContain("ag_share_[redacted]");
+  });
+
+  test("attaches the screenshot as an image block, outside the structured content", async () => {
+    const png = Uint8Array.from([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 5, 0,
+      0, 0, 3, 32, 8, 6, 0,
+    ]);
+    const result = await call(
+      port({ test: () => Promise.resolve({ ...report, screenshot: png }) }),
+      "artifact_test",
+      { artifactId: ID }
+    );
+    expect(result.content?.[1]).toEqual({
+      data: Buffer.from(png).toString("base64"),
+      mimeType: "image/png",
+      type: "image",
+    });
+    expect(textOf(result)).toContain("The picture is attached.");
+    expect(result.structuredContent).not.toHaveProperty("screenshot");
+  });
+
+  test("a screenshot over the caps is named, not attached", async () => {
+    // 2600x800, wider than 2000.
+    const png = Uint8Array.from([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 10,
+      40, 0, 0, 3, 32, 8, 6, 0,
+    ]);
+    const result = await call(
+      port({ test: () => Promise.resolve({ ...report, screenshot: png }) }),
+      "artifact_test",
+      { artifactId: ID }
+    );
+    expect(result.content?.every((part) => part.type === "text")).toBe(true);
+    expect(textOf(result)).toContain(
+      "The picture is not attached: 2600x800, larger than 2000x2000."
+    );
   });
 
   test("a clean run says so", async () => {

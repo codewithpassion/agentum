@@ -279,6 +279,8 @@ export interface ArtifactTestInfo {
   consoleMessages: { level: "error" | "warning"; text: string }[];
   /** Requests that failed or answered 4xx/5xx. `status` is null when none came back. */
   failedRequests: { status: number | null; url: string }[];
+  /** The screenshot's PNG bytes, for the picture in the result. Never part of the structured content. */
+  screenshot?: Uint8Array;
   /** Library path of the screenshot saved in the run's task folder. */
   screenshotPath: string;
   /** Text snapshot of the page. */

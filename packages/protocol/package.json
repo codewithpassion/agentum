@@ -17,6 +17,7 @@
     "./stream": "./src/stream.ts",
     "./thread": "./src/thread.ts",
     "./guest": "./src/guest.ts",
+    "./images": "./src/images.ts",
     "./live": "./src/live.ts",
     "./member-mentions": "./src/member-mentions.ts",
     "./element-ask": "./src/element-ask.ts",
