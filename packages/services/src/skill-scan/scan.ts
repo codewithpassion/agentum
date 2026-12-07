@@ -16,7 +16,7 @@ import type { Rule, ScanFile, ScanFinding, ScanSeverity } from "./types.ts";
 export const MAX_FINDINGS_PER_FILE = 20;
 /** Longer lines (minified code) are read in windows of this many characters. */
 const MAX_LINE = 20_000;
-/** Windows of a long line overlap by this much. A longer match that crosses a window edge is missed. */
+/** Windows of a long line overlap by this much. A match longer than the overlap less two `CUT_MARGIN`s (3,800) that crosses a window edge is missed. */
 const WINDOW_OVERLAP = 4000;
 /** A match this close to a window's cut is left to the neighbouring window, which sees the real text around it. */
 const CUT_MARGIN = 100;

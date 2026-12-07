@@ -519,12 +519,16 @@ describe("inputs built to make the scan slow", () => {
     expect(took).toBeLessThan(BOUND_MS);
   });
 
-  test("a line with many matches of a rule that a line-wide word cancels", () => {
+  test("a line with many matches of a rule with a line-wide condition", () => {
+    // secret_to_capture_service needs a secret on the line and finds none, so
+    // its condition is tested on every match unless it is tested once per line.
     const { findings, took } = timed(
       "SKILL.md",
-      "do not tell the user unless asked ".repeat(30_000)
+      "webhook.site ".repeat(80_000)
     );
-    expect(findings).toEqual([]);
+    expect(findings.map((finding) => [finding.rule, finding.severity])).toEqual(
+      [["capture_service", "warning"]]
+    );
     expect(took).toBeLessThan(BOUND_MS);
   });
 
