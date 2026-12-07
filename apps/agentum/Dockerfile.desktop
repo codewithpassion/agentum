@@ -12,7 +12,8 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/* \
   && useradd --create-home --uid 1000 agentum \
   && mkdir -p /var/lib/agentum/config /var/lib/agentum/state \
-  && chown -R 1000:1000 /var/lib/agentum
+  && chown -R 1000:1000 /var/lib/agentum \
+  && chmod 700 /var/lib/agentum/config /var/lib/agentum/state
 ARG TARGETARCH
 COPY --chmod=0755 apps/agentum/dist/agentum-linux-* /tmp/binaries/
 RUN case "$TARGETARCH" in amd64) arch=x64 ;; arm64) arch=arm64 ;; *) exit 1 ;; esac \
