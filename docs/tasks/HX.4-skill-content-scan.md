@@ -3,9 +3,9 @@ id: HX.4
 title: "Advisory content scan of skill versions"
 milestone: HX
 size: M
-status: in_progress
+status: done
 depends_on: []
-branch: task/HX.4-skill-scan
+branch: null
 lane: skills
 executor: claude
 ---
@@ -32,3 +32,4 @@ From the Hermes comparison (`docs/analysis/hermes-2026-12/report.md`, consensus 
 ## Log
 - 2026-12-08: added by controller from the Hermes comparison debate.
 - 2026-12-08: dispatched to an Opus agent.
+- 2026-12-08: blocked after two must-fix rounds (regex blowups, unscanned long lines, odd-byte files); a third agent fixed them, clean after review round 4. Merged at 388bc1fd, migration renumbered to 0065.
