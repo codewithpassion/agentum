@@ -15,7 +15,7 @@ import { teams as teamRows } from "@repo/db/schema/teams";
 import { workspaces } from "@repo/db/schema/workspaces";
 import { migrated } from "@repo/db/test-db";
 import { eq } from "drizzle-orm";
-import { ARTIFACT_INSTRUCTIONS } from "../agent-prompt.ts";
+import { ARTIFACT_INSTRUCTIONS, HANDOFF_NO_WAIT } from "../agent-prompt.ts";
 import { createAgentsService } from "../agents.ts";
 import { ForbiddenError } from "../authz.ts";
 import { ServiceError } from "../errors.ts";
@@ -782,7 +782,7 @@ test("machine claim composes voice and hands to before Slack guidance", async ()
   installSlackApp(agentId);
   const claimed = await claim("m1", (await start(agentId)).runId);
   expect(claimed.instructions).toBe(
-    `Be brief.\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Other (use send_message)\n\n${ARTIFACT_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
+    `Be brief.\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Other (use send_message). ${HANDOFF_NO_WAIT}\n\n${ARTIFACT_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
   );
 });
 

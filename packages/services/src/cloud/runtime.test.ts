@@ -13,6 +13,7 @@ import { migrated } from "@repo/db/test-db";
 import { asc, eq } from "drizzle-orm";
 import {
   ARTIFACT_INSTRUCTIONS,
+  HANDOFF_NO_WAIT,
   SPEAKER_INSTRUCTIONS,
 } from "../agent-prompt.ts";
 import { type AgentsService, createAgentsService } from "../agents.ts";
@@ -871,7 +872,7 @@ test("dispatch composes voice and hands to before Slack guidance", async () => {
     throw new Error("The runner was not started");
   }
   expect(input.agent.instructions).toBe(
-    `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Helper (use send_message)\n\n${ARTIFACT_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
+    `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Helper (use send_message). ${HANDOFF_NO_WAIT}\n\n${ARTIFACT_INSTRUCTIONS}\n\n${SLACK_GUIDANCE}`
   );
 });
 

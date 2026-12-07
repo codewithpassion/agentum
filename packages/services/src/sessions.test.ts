@@ -1570,6 +1570,60 @@ test("a hand-off child that finishes while its parent is live queues a wake behi
   ).toBe("running");
 });
 
+test("a parent that polled its finished hand-off with getRun gets no wake for it", async () => {
+  const { child, parent } = await handoffFixture();
+  await runs.completeRun(SYSTEM_PRINCIPAL, child.runId, {
+    status: "done",
+    text: "found it",
+  });
+
+  const read = await runs.getRun(runAs(parent.runId, agentId), child.runId);
+
+  expect(read.resultText).toBe("found it");
+  expect(wakesOf(parent).filter((row) => row.status !== "cancelled")).toEqual(
+    []
+  );
+});
+
+test("a parent that read its hand-off before the child ended gets no wake for it", async () => {
+  const { child, parent } = await handoffFixture();
+  await runs.getRun(runAs(parent.runId, agentId), child.runId);
+  await runs.completeRun(SYSTEM_PRINCIPAL, child.runId, {
+    status: "done",
+    text: "found it",
+  });
+  await runs.getRun(runAs(parent.runId, agentId), child.runId);
+
+  expect(wakesOf(parent).filter((row) => row.status !== "cancelled")).toEqual(
+    []
+  );
+});
+
+test("a hand-off read while still running leaves the wake in place", async () => {
+  const { child, parent } = await handoffFixture();
+  await runs.getRun(runAs(parent.runId, agentId), child.runId);
+  await runs.completeRun(SYSTEM_PRINCIPAL, child.runId, {
+    status: "done",
+    text: "found it",
+  });
+
+  expect(wakesOf(parent)).toHaveLength(1);
+});
+
+test("someone else reading a finished hand-off leaves the parent's wake", async () => {
+  const { child, parent } = await handoffFixture();
+  await runs.completeRun(SYSTEM_PRINCIPAL, child.runId, {
+    status: "done",
+    text: "found it",
+  });
+
+  await runs.getRun(user("u1"), child.runId);
+
+  expect(
+    wakesOf(parent).filter((row) => row.status !== "cancelled")
+  ).toHaveLength(1);
+});
+
 test("a hand-off child cancelled while its parent is live wakes it once", async () => {
   const { child, parent } = await handoffFixture();
 

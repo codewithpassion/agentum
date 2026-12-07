@@ -21,13 +21,17 @@ export const agentPrompt = (
     agent.soul === "" ? "" : `## Voice\n${agent.soul}`,
     // A configured list with no active targets should not advertise a handoff.
     agent.handsTo.length > 0 && handsToNames.length > 0
-      ? `You can hand work to: ${handsToNames.join(", ")} (use send_message)`
+      ? `You can hand work to: ${handsToNames.join(", ")} (use send_message). ${HANDOFF_NO_WAIT}`
       : "",
     options.artifacts ? ARTIFACT_INSTRUCTIONS : "",
     options.memory ? memorySection(options.memory) : "",
   ]
     .filter((part) => part !== "")
     .join("\n\n");
+
+/** A hand-off's end starts the sender again with its result, so waiting for it only holds up the sender's queue. */
+export const HANDOFF_NO_WAIT =
+  "When the work you hand off is done, you are started again in this conversation with its result. So after send_message, tell the person what you handed off and end your turn. Do not wait, sleep or poll get_run for it.";
 
 /** Runs have the artifact tools but rarely reach for them unless the prompt says when to. */
 export const ARTIFACT_INSTRUCTIONS =

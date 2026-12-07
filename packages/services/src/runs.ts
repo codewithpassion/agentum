@@ -2593,7 +2593,7 @@ export const createRunsService = ({
       (child.status === "cancelled" &&
         child.subagentLevel > 0 &&
         !ACTIVE.includes(parent.status)) ||
-      (child.subagentLevel > 0 && (await resultRead(child)))
+      (await resultRead(child))
     ) {
       return null;
     }
@@ -2970,7 +2970,10 @@ export const createRunsService = ({
     ) {
       throw new ServiceError("not_found", "Run not found");
     }
-    return toSummary(run);
+    const summary = toSummary(run);
+    // A parent that polled its hand-off to the end has the answer already.
+    await noteResultRead(principal, run, summary);
+    return summary;
   };
 
   /**
@@ -3816,7 +3819,7 @@ export const createRunsService = ({
   };
 
   /**
-   * A subagent's parent saw how the child ended, so the child's wake would
+   * A parent saw how its subagent or hand-off ended, so the child's wake would
    * only repeat it. Records the read, which stops a wake not yet started, and
    * cancels a wake that is still waiting behind the parent. Only the direct
    * parent counts: it is the run a wake goes to.
@@ -3829,7 +3832,6 @@ export const createRunsService = ({
     if (
       principal.kind !== "run" ||
       child.parentRunId !== principal.runId ||
-      child.subagentLevel === 0 ||
       !TERMINAL_STATUSES.includes(summary.status)
     ) {
       return;
@@ -3879,9 +3881,9 @@ export const createRunsService = ({
     id: string,
     waitMs = 0
   ) => {
-    const child = await ownSubagent(principal, id);
+    await ownSubagent(principal, id);
+    // getRun notes the read, which skips the child's wake.
     const summary = await waitForRun(principal, id, waitMs);
-    await noteResultRead(principal, child, summary);
     return forParent(summary);
   };
 
@@ -3934,7 +3936,6 @@ export const createRunsService = ({
     for (const child of children) {
       // biome-ignore lint/performance/noAwaitInLoops: each read is authorized and noted in turn
       const summary = await getRun(principal, child.id);
-      await noteResultRead(principal, child, summary);
       summaries.push(forParent(summary));
     }
     return summaries;

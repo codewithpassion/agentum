@@ -25,6 +25,7 @@ import { migrated } from "@repo/db/test-db";
 import { asc, eq } from "drizzle-orm";
 import {
   ARTIFACT_INSTRUCTIONS,
+  HANDOFF_NO_WAIT,
   SPEAKER_INSTRUCTIONS,
 } from "../agent-prompt.ts";
 import { type AgentsService, createAgentsService } from "../agents.ts";
@@ -2523,7 +2524,7 @@ test("managed voice and hands to enter system text and each change re-syncs", as
   });
   await drive((await start(dom, "one")).runId);
   expect(gateway.registered[0]?.system).toStartWith(
-    `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Helper (use send_message)\n\n${ARTIFACT_INSTRUCTIONS}\n\n`
+    `Be brief.\n\n${SPEAKER_INSTRUCTIONS}\n\n## Voice\nSpeak warmly.\n\nYou can hand work to: Helper (use send_message). ${HANDOFF_NO_WAIT}\n\n${ARTIFACT_INSTRUCTIONS}\n\n`
   );
   await agents.update(dom, agentId, { soul: "Speak plainly." });
   await drive((await start(dom, "two")).runId);

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { MemoryNoteKind } from "@repo/db/shared";
-import { agentPrompt } from "./agent-prompt.ts";
+import { agentPrompt, HANDOFF_NO_WAIT } from "./agent-prompt.ts";
 
 const agent = {
   handsTo: [] as string[],
@@ -22,7 +22,7 @@ test("hands to follows instructions", () => {
   expect(
     agentPrompt({ ...agent, handsTo: ["a", "b"] }, ["Alpha", "Beta"])
   ).toBe(
-    "Do the work.\n\nYou can hand work to: Alpha, Beta (use send_message)"
+    `Do the work.\n\nYou can hand work to: Alpha, Beta (use send_message). ${HANDOFF_NO_WAIT}`
   );
 });
 
@@ -30,7 +30,7 @@ test("voice precedes hands to", () => {
   expect(
     agentPrompt({ ...agent, handsTo: ["a"], soul: "Be warm." }, ["Alpha"])
   ).toBe(
-    "Do the work.\n\n## Voice\nBe warm.\n\nYou can hand work to: Alpha (use send_message)"
+    `Do the work.\n\n## Voice\nBe warm.\n\nYou can hand work to: Alpha (use send_message). ${HANDOFF_NO_WAIT}`
   );
 });
 
