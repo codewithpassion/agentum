@@ -16,8 +16,19 @@ too: a late click on a stopped run no longer rewrites "Stopped by Dom." as
 as well as the person, so the person a hand-off run works for (actor `agent`)
 could no longer steer it from the web, which worked on main. Fixed in the
 next commit: `steerWorking` compares only `onBehalfOfUserId` and requires a
-user sender, with a test that a hand-off's run is steered by its person. This
-fix has not been reviewed: the brief allows two must-fix rounds.
+user sender, with a test that a hand-off's run is steered by its person.
+
+**Round 3 (289dc6ea): clean.** The person a hand-off run works for can steer
+it from the web again, because the check compares only `onBehalfOfUserId`.
+Nobody else can: another member's `onBehalfOfUserId` differs, a run with a
+null `onBehalfOfUserId` (trigger, peer, system, wake) never matches, and a
+sender whose actor isn't a user is refused. Nits from round 3:
+
+- No test pins the null `onBehalfOfUserId` case: a member's message to a
+  trigger or peer run in a thread they can see should queue.
+- The hand-off test rewrites the actor columns on a plain UI run instead of
+  building a real hand-off sub-thread.
+- The `continuationOf` plus `steer` caveat below still stands.
 
 Nits left from round 2:
 
@@ -135,7 +146,7 @@ the older and plainer signal.
 (`run.started`), its agent's own Slack app posts a small message in the thread
 with a Stop button (`packages/services/src/slack/run-stop.ts`). The message's
 `{appId, channel, ts}` is kept in the new `runs.slack_stop_message` column
-(migration `0063`). A click is routed like a memory card: `requests.interact`
+(migration `0064`). A click is routed like a memory card: `requests.interact`
 checks the app, signature and team, then hands it to the run-stop handler,
 which ignores a run of another workspace or agent. The clicker is resolved
 through `identity_links` and the run is cancelled with `runs.cancelRun`, so
@@ -235,20 +246,31 @@ status has stopped.
 
 ## Checks
 
-`bun run check` and `bun run build` pass, and `grep -rl drizzle
-apps/web/dist/client` finds nothing. `cargo test` passes in `apps/agentum`, and
-so do `cargo fmt --check` and `clippy -D warnings`.
-
-`bun run test` fails one Rust test outside this task:
-`desktop::apps::tests::the_session_bus_listens_where_the_environment_says`
+After the merge of main (HX.1 and HX.2), `bun run check` and `bun run build`
+pass, `bun run build` in `apps/web` passes, and `grep -rl drizzle
+apps/web/dist/client` finds nothing. `bun run test` fails one Rust test
+outside this task: `desktop::apps::tests::the_session_bus_listens_where_the_environment_says`
 panics with `the state directory path is too long for a D-Bus socket` under
-turbo's long temp directory. It passes when run alone, and
-`apps/agentum/src/desktop` is untouched. The other 13 packages passed with
-`turbo run test --continue`, and `bun test scripts` passed.
+the long `TMPDIR` that `scripts/cargo.sh` sets. It passes when run alone with
+a short `TMPDIR`, and `apps/agentum/src/desktop` is untouched. The other 13
+packages passed with `turbo run test --continue`, `bun test scripts` passed
+(432 tests), and every other cargo test target passed with `--no-fail-fast`.
+Before the merge, `cargo fmt --check` and `clippy -D warnings` passed too.
+
+## Migration renumbering
+
+main gained HX.2's `0063_message_search.sql`, with hand-written FTS SQL,
+while this branch had its own `0063_robust_lady_bullseye.sql`. The merge
+of main dropped this branch's 0063 SQL and snapshot, took main's
+`_journal.json`, and ran `bun run generate` again. The column is now
+`0064_glossy_sentinel.sql`, which holds only
+`ALTER TABLE runs ADD slack_stop_message text`. main's 0063 SQL and snapshot
+are byte for byte the same as on main. `wrangler d1 migrations apply DB
+--local` on a fresh `.wrangler` applied 0000 to 0064 in order.
 
 ## Steps for Dom
 
-1. Apply migration `0063_robust_lady_bullseye.sql` (`runs.slack_stop_message`)
+1. Apply migration `0064_glossy_sentinel.sql` (`runs.slack_stop_message`)
    with `wrangler d1 migrations apply DB --remote` (and `--env staging`)
    before deploying.
 2. The Stop button needs nothing new in the Slack apps: it uses
