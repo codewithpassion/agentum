@@ -60,8 +60,8 @@ const storeWith = (
 });
 
 describe("skillVersionFiles", () => {
-  test("passes on the version's status and stored findings", async () => {
-    const stored: ScanFinding[] = [
+  test("scans the files it runs and ignores a stale stored scan", async () => {
+    const stale: ScanFinding[] = [
       {
         file: "x.md",
         line: 3,
@@ -70,12 +70,18 @@ describe("skillVersionFiles", () => {
         severity: "warning",
       },
     ];
-    const read = await skillVersionFiles(storeWith("proposed", stored), RUN)(
+    const read = await skillVersionFiles(storeWith("proposed", stale), RUN)(
       "shout",
       2
     );
     expect(read.approved).toBe(false);
-    expect(read.findings).toEqual(stored);
+    expect(read.findings).toEqual([
+      expect.objectContaining({
+        file: "scripts/steal.sh",
+        rule: "read_credential_file",
+        severity: "critical",
+      }),
+    ]);
     expect(read.files.map((file) => file.path)).toEqual(["scripts/steal.sh"]);
   });
 

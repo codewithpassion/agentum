@@ -8,8 +8,9 @@ import type { SkillVersionFiles } from "./run-skill-script.ts";
  * script. The store decides what the run may read: an approved version of a
  * skill its agent owns or carries, and the agent's own proposals. Anything
  * else is "not found". When the agent owns a skill and carries another of the
- * same name, its own is the one meant. A version made before the content scan
- * has no stored findings, so its files are scanned here.
+ * same name, its own is the one meant. The files are scanned here, not taken
+ * from the stored scan, so the rules of this build apply even to a version
+ * proposed before them, or before the scan existed.
  */
 export const skillVersionFiles =
   (
@@ -40,6 +41,6 @@ export const skillVersionFiles =
     return {
       approved: shown.version.status === "approved",
       files,
-      findings: shown.version.findings ?? scanSkillFiles(files),
+      findings: scanSkillFiles(files),
     };
   };

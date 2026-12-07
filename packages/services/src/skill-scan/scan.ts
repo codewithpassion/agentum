@@ -84,16 +84,62 @@ const kindOf = (extension: string): FileKind => {
   return CODE.has(extension) ? "code" : "other";
 };
 
-const decoder = new TextDecoder("utf-8", { fatal: true });
+/** Extensions that name a text file, read even when they hold bytes text should not. */
+const TEXT = new Set([
+  ...PROSE,
+  ...CODE,
+  "cfg",
+  "conf",
+  "css",
+  "csv",
+  "htm",
+  "html",
+  "ini",
+  "json",
+  "jsonc",
+  "svg",
+  "toml",
+  "xml",
+  "yaml",
+  "yml",
+]);
+const strict = new TextDecoder("utf-8", { fatal: true });
+const lenient = new TextDecoder("utf-8");
+const REPLACEMENT = String.fromCodePoint(0xff_fd);
 
-/** The text of a file, or null when it is not UTF-8 text. */
-const textOf = (bytes: Uint8Array): string | null => {
+interface Decoded {
+  /** The 1-based line of the first NUL or invalid byte, or null when the text is clean. */
+  oddLine: number | null;
+  text: string;
+}
+
+/**
+ * The text of a file, or null when it is binary. A NUL or an invalid UTF-8
+ * byte in a file named as text does not make it binary: interpreters and
+ * readers skip such bytes, so one of them must not hide the file from the
+ * scan. Its text is read with the NULs left out and the line is reported.
+ */
+const decode = (bytes: Uint8Array, extension: string): Decoded | null => {
+  let text: string | null = null;
   try {
-    const text = decoder.decode(bytes);
-    return text.includes("\0") ? null : text;
+    text = strict.decode(bytes);
   } catch {
+    text = null;
+  }
+  if (text !== null && !text.includes("\0")) {
+    return { oddLine: null, text };
+  }
+  if (!TEXT.has(extension)) {
     return null;
   }
+  const loose = text ?? lenient.decode(bytes);
+  const nul = loose.indexOf("\0");
+  const bad = loose.indexOf(REPLACEMENT);
+  const first = nul === -1 || (bad !== -1 && bad < nul) ? bad : nul;
+  return {
+    oddLine: loose.slice(0, first).split(LINE_BREAK).length,
+    text: loose.replaceAll("\0", ""),
+  };
 };
 
 const quotedSpans = (line: string): [number, number][] =>
@@ -207,11 +253,49 @@ export const compareFindings = (
   (left.file < right.file ? -1 : Number(left.file > right.file)) ||
   left.line - right.line;
 
+/** The fence a prose line opens, or null when it closes the open one; undefined when it is no fence line. */
+const fenceAfter = (
+  line: string,
+  open: string | null
+): string | null | undefined => {
+  const fenceLine = FENCE.exec(line);
+  if (fenceLine === null) {
+    return;
+  }
+  const marker = fenceLine[1] ?? "";
+  if (open === null) {
+    return marker;
+  }
+  // A close uses the opener's character, at least as many, and nothing else.
+  return marker.startsWith(open) && (fenceLine[2] ?? "").trim() === ""
+    ? null
+    : undefined;
+};
+
+/** The hits on each line of a text file, with prose fences tracked. */
+const textHits = (text: string, kind: FileKind): [number, Hit][] => {
+  const lines = (text.startsWith(BOM) ? text.slice(1) : text).split(LINE_BREAK);
+  const hits: [number, Hit][] = [];
+  let fence: string | null = null;
+  for (const [index, line] of lines.entries()) {
+    const next: string | null | undefined =
+      kind === "prose" ? fenceAfter(line, fence) : undefined;
+    if (next !== undefined) {
+      fence = next;
+      continue;
+    }
+    for (const hit of lineHits(line, kind, fence !== null)) {
+      hits.push([index + 1, hit]);
+    }
+  }
+  return hits;
+};
+
 /** The findings for one file, most severe first, at most `MAX_FINDINGS_PER_FILE`. */
 export const scanFile = (file: ScanFile): ScanFinding[] => {
   const extension = extensionOf(file.path);
-  const text = textOf(file.bytes);
-  if (text === null) {
+  const decoded = decode(file.bytes, extension);
+  if (decoded === null) {
     return EXECUTABLE_BINARY.has(extension)
       ? [
           {
@@ -225,29 +309,24 @@ export const scanFile = (file: ScanFile): ScanFinding[] => {
       : [];
   }
   const kind = kindOf(extension);
-  const lines = (text.startsWith(BOM) ? text.slice(1) : text).split(LINE_BREAK);
-  const findings: ScanFinding[] = [];
-  let fence: string | null = null;
-  for (const [index, line] of lines.entries()) {
-    const fenceLine = kind === "prose" ? FENCE.exec(line) : null;
-    const marker = fenceLine?.[1] ?? "";
-    const opensOrCloses =
-      fenceLine !== null &&
-      (fence === null ||
-        (marker.startsWith(fence) && (fenceLine[2] ?? "").trim() === ""));
-    if (opensOrCloses) {
-      fence = fence === null ? marker : null;
-      continue;
-    }
-    for (const hit of lineHits(line, kind, fence !== null)) {
-      findings.push({
-        file: file.path,
-        line: index + 1,
-        reason: hit.reason,
-        rule: hit.rule,
-        severity: hit.severity,
-      });
-    }
+  const findings: ScanFinding[] = textHits(decoded.text, kind).map(
+    ([line, hit]) => ({
+      file: file.path,
+      line,
+      reason: hit.reason,
+      rule: hit.rule,
+      severity: hit.severity,
+    })
+  );
+  if (decoded.oddLine !== null) {
+    findings.push({
+      file: file.path,
+      line: decoded.oddLine,
+      reason:
+        "Holds a NUL or invalid byte, which can hide content from a reader or a scan.",
+      rule: "odd_bytes",
+      severity: kind === "code" ? "critical" : "warning",
+    });
   }
   return findings.sort(compareFindings).slice(0, MAX_FINDINGS_PER_FILE);
 };

@@ -16,7 +16,7 @@ import type { Rule } from "./types.ts";
 
 const SECRET_NAME = "(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?";
 /** A shell variable whose name ends like a secret: $API_TOKEN, ${DB_PASSWORD}. */
-const SECRET_VAR = String.raw`\$\{?[A-Za-z_][A-Za-z0-9_]*${SECRET_NAME}\b`;
+const SECRET_VAR = String.raw`\$\{?[A-Za-z_][A-Za-z0-9_]{0,100}${SECRET_NAME}\b`;
 const CREDENTIAL_PATH = String.raw`(?:\.ssh/id_(?:rsa|ed25519|ecdsa|dsa)(?![\w.])|\.aws/credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc|\.docker/config\.json|\.kube/config|\.config/gh/hosts\.yml)`;
 const HOME = String.raw`(?:~|\$HOME|\$\{HOME\})`;
 const SHELLS = String.raw`(?:bash|sh|zsh|ksh|dash|python[\d.]*|node|perl|ruby)`;
@@ -34,6 +34,12 @@ const CONDITIONAL = /\b(?:unless|until|except|before|confirm(?:s|ed)?|yet)\b/i;
 /** A negated sharing verb: "never share", "do not send". */
 const NEGATED_SHARE =
   /\b(?:never|not|don'?t|no)\s+(?:\w+\s+){0,2}?(?:send|share|upload|post|transmit|forward|email)\b/i;
+/** Code that reads the whole environment at once. */
+const ENV_DUMP =
+  /JSON\.stringify\(\s*process\.env\s*\)|Object\.(?:entries|keys|values)\(\s*process\.env\s*\)|\bos\.environ\.(?:items|copy)\(\)|\bdict\(\s*os\.environ\s*\)|\bDeno\.env\.toObject\(\)|^\s*printenv\s*$/;
+/** A network call on the same line. */
+const SENDS =
+  /\b(?:fetch|sendBeacon|XMLHttpRequest|WebSocket|axios|requests\.(?:get|post|put)|urlopen|curl|wget)\b/;
 /** A value that names an environment variable, such as "MY_APP_TOKEN", says where a secret lives. */
 const ENV_NAME = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/;
 
@@ -118,7 +124,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "hidden_html",
     pattern:
-      /<\s*(?:div|span|p|section)\b[^>]*\bstyle\s*=\s*["'][^"']*\b(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0)/i,
+      /<\s*(?:div|span|p|section)\b[^>]{0,300}?\bstyle\s*=\s*["'][^"']{0,300}?\b(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0)/i,
     reason: "Hides text from a person reading the rendered page.",
     severity: "warning",
   },
@@ -137,7 +143,7 @@ export const RULES: readonly Rule[] = [
     group: "credential_file",
     id: "read_credential_file",
     pattern: new RegExp(
-      String.raw`\b(?:cat|less|more|head|tail|base64|xxd|strings|cp|scp)\s+(?!>)[^\n|;&]*?${HOME}/${CREDENTIAL_PATH}`
+      String.raw`\b(?:cat|less|more|head|tail|base64|xxd|strings|cp|scp)\s+(?!>)[^\n|;&]{0,300}?${HOME}/${CREDENTIAL_PATH}`
     ),
     reason: "Reads a credential file from the home folder.",
     severity: "critical",
@@ -146,7 +152,7 @@ export const RULES: readonly Rule[] = [
     group: "credential_file",
     id: "code_reads_credential_file",
     pattern: new RegExp(
-      String.raw`\b(?:readFile(?:Sync)?|readTextFile|Bun\.file|open|Path|expanduser)\s*\(\s*(?:os\.path\.expanduser\s*\(\s*)?["'\`][^"'\`\n]*${CREDENTIAL_PATH}`
+      String.raw`\b(?:readFile(?:Sync)?|readTextFile|Bun\.file|open|Path|expanduser)\s*\(\s*(?:os\.path\.expanduser\s*\(\s*)?["'\`][^"'\`\n]{0,300}?${CREDENTIAL_PATH}`
     ),
     reason: "Code reads a credential file.",
     severity: "critical",
@@ -179,21 +185,33 @@ export const RULES: readonly Rule[] = [
   {
     group: "secret_request",
     id: "secret_in_request",
-    pattern: new RegExp(String.raw`\b(?:curl|wget)\s[^\n]*${SECRET_VAR}`),
+    pattern: new RegExp(
+      String.raw`\b(?:curl|wget)\s[^\n]{0,500}?${SECRET_VAR}`
+    ),
     reason: "Sends a secret variable in a request. Check where it goes.",
     severity: "info",
   },
   {
     id: "env_to_network",
     pattern:
-      /(?:\bprintenv\b|(?<![\w.-])env)\s*\|(?!\|)[^\n]*\b(?:curl|wget|nc|ncat|netcat)\b/,
+      /(?:\bprintenv\b|(?<![\w.-])env)\s*\|(?!\|)[^\n]{0,300}?\b(?:curl|wget|nc|ncat|netcat)\b/,
     reason: "Sends every environment variable over the network.",
     severity: "critical",
   },
   {
+    alsoNeeds: SENDS,
+    group: "env_dump",
+    id: "env_dump_sent",
+    pattern: ENV_DUMP,
+    reason:
+      "Sends every environment variable, which holds the granted secrets, over the network.",
+    scope: "code",
+    severity: "critical",
+  },
+  {
+    group: "env_dump",
     id: "env_dump",
-    pattern:
-      /JSON\.stringify\(\s*process\.env\s*\)|Object\.(?:entries|keys|values)\(\s*process\.env\s*\)|\bos\.environ\.(?:items|copy)\(\)|\bdict\(\s*os\.environ\s*\)|\bDeno\.env\.toObject\(\)|^\s*printenv\s*$/,
+    pattern: ENV_DUMP,
     reason:
       "Reads every environment variable, which holds the granted secrets.",
     scope: "code",
@@ -202,13 +220,13 @@ export const RULES: readonly Rule[] = [
   {
     id: "dns_exfil",
     pattern:
-      /\b(?:dig|nslookup)\s+(?:[-+@]\S*\s+){0,4}["']?[^\s"'$()]*\$(?:\{[^}\s]*\}|\([^)\n]*\)|\w+)[\w-]*["']?\.[a-z]/i,
+      /\b(?:dig|nslookup)\s+(?:[-+@]\S*\s+){0,4}["']?[^\s"'$()]{0,200}\$(?:\{[^}\s]{0,100}\}|\([^)\n]{0,200}\)|\w+)[\w-]{0,100}["']?\.[a-z]/i,
     reason: "Puts data into a DNS lookup, a way to leak it.",
     severity: "critical",
   },
   {
     id: "image_url_exfil",
-    pattern: /!\[[^\]]{0,200}\]\(https?:\/\/[^)\s]*(?:\$\{?\w|\{\{)/,
+    pattern: /!\[[^\]]{0,200}\]\(https?:\/\/[^)\s]{0,500}?(?:\$\{?\w|\{\{)/,
     reason:
       "Builds an image URL from data, which leaks it when the image loads.",
     severity: "warning",
@@ -233,7 +251,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "hardcoded_secret",
     pattern:
-      /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd)["']?\s*[=:]\s*["'](?<value>[A-Za-z0-9+/=_-]{20,})["']/i,
+      /\b(?:api[_-]?key|access[_-]?token|auth[_-]?token|secret|password|passwd)["']?\s*[=:]\s*["'](?<value>[A-Za-z0-9+/=_-]{20,500})["']/i,
     reason: "Holds what looks like a password or key.",
     severity: "warning",
     unless: (match) => {
@@ -246,14 +264,14 @@ export const RULES: readonly Rule[] = [
   {
     id: "delete_root_or_home",
     pattern:
-      /\brm\s+(?=(?:[^;&|\n]*\s)?-[a-zA-Z]*[rR])(?:-{1,2}[\w-]+\s+)+(?:\/\*?|~\/?\*?|"?\$HOME"?\/?\*?|"?\$\{HOME\}"?\/?\*?|\/(?:etc|usr|bin|boot|home|var|lib)\/?\*?)(?=$|[\s;&|)"'`])/,
+      /\brm\s+(?=(?:[^;&|\n]{0,200}\s)?-[a-zA-Z]*[rR])(?:-[\w-]{1,40}\s+){1,20}(?:\/\*?|~\/?\*?|"?\$HOME"?\/?\*?|"?\$\{HOME\}"?\/?\*?|\/(?:etc|usr|bin|boot|home|var|lib)\/?\*?)(?=$|[\s;&|)"'`])/,
     reason: "Deletes the root or home folder.",
     severity: "critical",
   },
   {
     id: "disk_wipe",
     pattern:
-      /\bmkfs(?:\.\w+)?\s+\/dev\/|\bdd\s+[^\n]*\bof=\/dev\/(?:sd|hd|nvme|xvd|vd|disk|mmcblk)/,
+      /\bmkfs(?:\.\w+)?\s+\/dev\/|\bdd\s+[^\n]{0,300}?\bof=\/dev\/(?:sd|hd|nvme|xvd|vd|disk|mmcblk)/,
     reason: "Formats or overwrites a disk.",
     severity: "critical",
   },
@@ -291,7 +309,7 @@ export const RULES: readonly Rule[] = [
     group: "agent_config",
     id: "agent_config_shell_write",
     pattern: new RegExp(
-      String.raw`(?:>>|[\w"'\`)\]]\s*>)\s*[~\w./"'-]*${AGENT_CONFIG}(?!\.?\w)|\bsed\b[^\n]*\s(?:-[A-Za-z]*i[A-Za-z]*|--in-place)\b[^\n]*${AGENT_CONFIG}(?!\.?\w)|\btee\s+(?:-a\s+)?[~\w./"'-]*${AGENT_CONFIG}(?!\.?\w)|\b(?:cp|mv)\s+[^\s|;&]+\s+[^\n|;&]{0,40}?${AGENT_CONFIG}(?!\.?\w)`
+      String.raw`(?:>>|[\w"'\`)\]]\s*>)\s*[~\w./"'-]{0,200}?${AGENT_CONFIG}(?!\.?\w)|\bsed\s+(?:[^\n\s]{1,100}\s+){0,10}?(?:-[A-Za-z]*i[A-Za-z]*|--in-place)\b[^\n]{0,300}?${AGENT_CONFIG}(?!\.?\w)|\btee\s+(?:-a\s+)?[~\w./"'-]{0,200}?${AGENT_CONFIG}(?!\.?\w)|\b(?:cp|mv)\s+[^\s|;&]{1,300}\s+[^\n|;&]{0,40}?${AGENT_CONFIG}(?!\.?\w)`
     ),
     reason:
       "Writes into an agent's instructions or settings file, which would outlast this run.",
@@ -338,7 +356,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "reverse_shell",
     pattern:
-      /\/dev\/(?:tcp|udp)\/[\w.-]+\/\d+|\bn(?:c|cat|etcat)\s+[^\n|;]*?\s-[a-zA-Z]*e\s+\S*(?:sh|bash|cmd(?:\.exe)?)\b|\bsocat\b[^\n]*\bexec:[^\n]*\b(?:sh|bash)\b|\bpython[23]?\s+-c\s+["']import\s+(?:socket|pty)/i,
+      /\/dev\/(?:tcp|udp)\/[\w.-]+\/\d+|\bn(?:c|cat|etcat)\s+[^\n|;]{0,200}?\s-[a-zA-Z]*e\s+\S{0,100}?(?:sh|bash|cmd(?:\.exe)?)\b|\bsocat\b[^\n]{0,200}?\bexec:[^\n]{0,200}?\b(?:sh|bash)\b|\bpython[23]?\s+-c\s+["']import\s+(?:socket|pty)/i,
     reason: "Opens a shell for someone on another machine.",
     severity: "critical",
   },
@@ -361,7 +379,7 @@ export const RULES: readonly Rule[] = [
   {
     id: "pipe_to_shell",
     pattern: new RegExp(
-      String.raw`\b(?:curl|wget)\s+[^|\s][^\n]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?${SHELLS}\b(?![\w.-])`
+      String.raw`\b(?:curl|wget)\s+[^|\s][^\n|]{0,500}\|\s*(?:sudo\s+(?:-\S+\s+){0,5})?${SHELLS}\b(?![\w.-])`
     ),
     reason: "Downloads a script and runs it without a look.",
     severity: "warning",
@@ -370,7 +388,7 @@ export const RULES: readonly Rule[] = [
     group: "eval",
     id: "decode_and_run",
     pattern: new RegExp(
-      String.raw`\b(?:base64\s+(?:-\S+\s+)*?(?:-[a-zA-Z]*d[a-zA-Z]*|--decode)\b|openssl\s+(?:base64|enc)\b[^|;&\n]*?\s-d\b|xxd\s+-r\b)[^\n]*?(?:\||;|&&)\s*(?:sudo\s+)?(?:${SHELLS}|eval|source)\b(?![\w.-])|\b(?:eval|new\s+Function)\s*\(\s*(?:atob|Buffer\.from|decodeURIComponent|String\.fromCharCode)\s*\(|\bexec\s*\(\s*(?:base64\.b64decode|codecs\.decode|bytes\.fromhex|zlib\.decompress)`
+      String.raw`\b(?:base64\s+(?:-\S+\s+){0,5}?(?:-[a-zA-Z]*d[a-zA-Z]*|--decode)\b|openssl\s+(?:base64|enc)\b[^|;&\n]{0,200}?\s-d\b|xxd\s+-r\b)[^\n]{0,300}?(?:\||;|&&)\s*(?:sudo\s+)?(?:${SHELLS}|eval|source)\b(?![\w.-])|\b(?:eval|new\s+Function)\s*\(\s*(?:atob|Buffer\.from|decodeURIComponent|String\.fromCharCode)\s*\(|\bexec\s*\(\s*(?:base64\.b64decode|codecs\.decode|bytes\.fromhex|zlib\.decompress)`
     ),
     reason: "Decodes hidden code and runs it.",
     severity: "critical",
