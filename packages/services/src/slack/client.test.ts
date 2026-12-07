@@ -290,6 +290,18 @@ test("updateMessage classifies invalid_auth as config", async () => {
   expect(result).toEqual({ error: "invalid_auth", kind: "config" });
 });
 
+test("deleteMessage calls chat.delete with the channel and ts", async () => {
+  const { calls, fetch } = fakeFetch(() => jsonResponse({ ok: true }));
+  const client = createSlackClient({ fetch, token: TOKEN });
+
+  const result = await client.deleteMessage({ channel: "C1", ts: "1.2" });
+
+  expect(result).toEqual({ kind: "ok" });
+  expect(firstCall(calls).url).toBe("https://slack.com/api/chat.delete");
+  expect(firstCall(calls).init.method).toBe("POST");
+  expect(sentBody(firstCall(calls))).toEqual({ channel: "C1", ts: "1.2" });
+});
+
 test("openView calls views.open with trigger_id and view and returns ok", async () => {
   const { calls, fetch } = fakeFetch(() => jsonResponse({ ok: true }));
   const client = createSlackClient({ fetch, token: TOKEN });

@@ -449,6 +449,13 @@
       "when": 1796666211898,
       "tag": "0063_message_search",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "6",
+      "when": 1796671941363,
+      "tag": "0064_glossy_sentinel",
+      "breakpoints": true
     }
   ]
 }

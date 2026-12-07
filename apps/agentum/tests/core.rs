@@ -33,7 +33,9 @@ fn every_wire_fixture_round_trips() {
                         "hello-ack.json"
                         | "offer.json"
                         | "cancel.json"
-                        | "library-changed.json" => round_trip::<wire::RelayFrame>(&value),
+                        | "library-changed.json"
+                        | "steer.json" => round_trip::<wire::RelayFrame>(&value),
+                        "steer-result.json" => round_trip::<wire::SteerResult>(&value),
                         "events-request.json" => round_trip::<wire::EventsRequest>(&value),
                         "events-response.json" => round_trip::<wire::EventsResponse>(&value),
                         "claim-response.json" => round_trip::<wire::ClaimResponse>(&value),
@@ -264,6 +266,19 @@ fn reads_ignore_unknown_fields_and_sends_have_exact_hello_keys() {
     );
     let hello = serde_json::to_value(wire::daemon_hello("0.1.0", "2.1.300")).unwrap();
     assert_eq!(hello.as_object().unwrap().len(), 5);
+    assert!(
+        !hello["features"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("steer"))
+    );
+    let steering = serde_json::to_value(wire::daemon_hello("0.1.0", "2.1.333")).unwrap();
+    assert!(
+        steering["features"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("steer"))
+    );
     assert_eq!(hello["capabilities"]["agentSdk"], "claude-cli@2.1.300");
     assert!(
         hello["features"]

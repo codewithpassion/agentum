@@ -4740,6 +4740,41 @@ describe("a message sent while a run works", () => {
     );
   });
 
+  test("a message from someone other than the run's person is queued, not steered", async () => {
+    const steered = steeringRuns(true);
+    const agentId = await cloudAgent();
+    const working = await start(user, agentId);
+    await runs.claimRun(SYSTEM_PRINCIPAL, working.runId);
+    // The run works for another person in a thread this user can see.
+    db.update(runRows)
+      .set({ actorId: "u2", onBehalfOfUserId: "u2" })
+      .where(eq(runRows.id, working.runId))
+      .run();
+
+    const sent = await send(working.runId, "use my notes instead");
+
+    expect(steered).toEqual([]);
+    expect(sent.kind).toBe("queued");
+    expect(sent.runId).not.toBe(working.runId);
+  });
+
+  test("a hand-off's run working for the sender is steered", async () => {
+    const steered = steeringRuns(true);
+    const agentId = await cloudAgent();
+    const working = await start(user, agentId);
+    await runs.claimRun(SYSTEM_PRINCIPAL, working.runId);
+    // A hand-off's run has the agent as its actor and works for the person.
+    db.update(runRows)
+      .set({ actorId: agentId, actorKind: "agent" })
+      .where(eq(runRows.id, working.runId))
+      .run();
+
+    const sent = await send(working.runId, "use my notes instead");
+
+    expect(steered).toHaveLength(1);
+    expect(sent).toMatchObject({ kind: "steered", runId: working.runId });
+  });
+
   test("a message with files is queued, not steered", async () => {
     const steered = steeringRuns(true);
     const agentId = await cloudAgent();

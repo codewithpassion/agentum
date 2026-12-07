@@ -142,6 +142,17 @@ export interface MachineRelayPort {
   ) => Promise<{ clipboardCleared: boolean; released: boolean }>;
   /** Closes every open socket of the machine with 4401. */
   revoke: (machineId: string) => Promise<void>;
+  /**
+   * Hands a message to a run working on the machine. True when the daemon
+   * wrote it into the run's session. False when no socket is open, the
+   * daemon did not name `steer`, the run is not working there, or it did not
+   * answer in time.
+   */
+  steer: (
+    machineId: string,
+    runId: string,
+    message: { operationId: string; text: string }
+  ) => Promise<boolean>;
   /** A person takes the desktop, preempting any agent at once. */
   takeHumanLease: (
     machineId: string,
@@ -184,6 +195,7 @@ export const noopRelay: MachineRelayPort = {
   releaseHumanLease: () =>
     Promise.resolve({ clipboardCleared: false, released: false }),
   revoke: () => Promise.resolve(),
+  steer: () => Promise.resolve(false),
   takeHumanLease: () =>
     Promise.resolve({
       message: "No computer is connected.",
