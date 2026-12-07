@@ -1,5 +1,13 @@
 import { Type } from "@earendil-works/pi-ai";
 import type { ToolRegistration } from "@earendil-works/pi-durable";
+import {
+  checkImage,
+  decodeBase64Head,
+  imageOmitted,
+  NO_VISION_REASON,
+  TOOL_RESULT_IMAGE_BASE64,
+} from "@repo/protocol/images";
+import { findCloudModel } from "@repo/services/cloud/models";
 import type { CloudStart } from "@repo/services/cloud/types";
 
 // The entry type is read off CloudStart because "@repo/services/connectors/mcp-servers" has no package export.
@@ -17,6 +25,8 @@ export interface McpTool {
 export type McpFetch = (url: string, init: RequestInit) => Promise<Response>;
 
 interface ContentPart {
+  data?: string;
+  mimeType?: string;
   text?: string;
   type: string;
 }
@@ -416,27 +426,127 @@ export const mcpToolOrigins = (tools: ServerTools): Map<string, ToolOrigin> => {
   return origins;
 };
 
+type OutputPart =
+  | { data: string; mimeType: string; type: "image" }
+  | { text: string; type: "text" };
+
 interface ToolCallOutput {
   isError: boolean;
-  output: { text: string; type: "text" }[];
+  output: OutputPart[];
 }
+
+type Execute = ToolRegistration["execute"];
+
+/**
+ * Whether the model of the calling conversation takes images. It is asked on
+ * every call, because a run can change its model while the tools stay.
+ */
+export type AcceptsImages = (
+  api: Parameters<Execute>[1],
+  context: Parameters<Execute>[2]
+) => Promise<boolean>;
+
+const imagesAllowed: AcceptsImages = () => Promise.resolve(true);
+
+/**
+ * Asks the catalogue about the conversation's current model, as
+ * `pi-run.ts` does for input files. A model not in it, such as the dev-only
+ * faux model, keeps images.
+ */
+export const conversationAcceptsImages: AcceptsImages = async (
+  api,
+  context
+) => {
+  const ref = (await api.agent(context)).model;
+  if (ref === undefined) {
+    return true;
+  }
+  const catalogRef =
+    ref.provider === "anthropic"
+      ? ref.modelId
+      : `${ref.provider}:${ref.modelId}`;
+  return findCloudModel(catalogRef)?.input.includes("image") ?? true;
+};
 
 const errorResult = (text: string): ToolCallOutput => ({
   isError: true,
   output: [{ text, type: "text" }],
 });
 
-const contentText = (content: readonly ContentPart[]): string =>
-  content
-    .map((part) =>
-      part.type === "text" ? (part.text ?? "") : `[${part.type}]`
-    )
-    .join("\n");
+/**
+ * The parts the model gets for an MCP result. Text runs are joined into one
+ * text part, as before. An image becomes a Pi image part when the model takes
+ * images and it fits the caps of `@repo/protocol/images`, all images of the
+ * result together included; otherwise a line says why it was left out. The
+ * type is read from the bytes, because any connector can send a part. Other
+ * parts become `[<type>]`.
+ */
+export const toolOutput = (
+  content: readonly ContentPart[],
+  acceptsImages: boolean
+): OutputPart[] => {
+  const parts: OutputPart[] = [];
+  let lines: string[] = [];
+  let budget = TOOL_RESULT_IMAGE_BASE64;
+  const flush = () => {
+    if (lines.length > 0) {
+      parts.push({ text: lines.join("\n"), type: "text" });
+      lines = [];
+    }
+  };
+  for (const part of content) {
+    if (part.type === "text") {
+      lines.push(part.text ?? "");
+      continue;
+    }
+    if (part.type !== "image") {
+      lines.push(`[${part.type}]`);
+      continue;
+    }
+    const data = part.data ?? "";
+    if (!acceptsImages) {
+      lines.push(imageOmitted(NO_VISION_REASON));
+      continue;
+    }
+    const check = checkImage(decodeBase64Head(data), data.length);
+    if (!check.ok) {
+      lines.push(imageOmitted(check.reason));
+      continue;
+    }
+    if (data.length > budget) {
+      lines.push(
+        imageOmitted(
+          "the images of this result together are over the 6.5 MB limit"
+        )
+      );
+      continue;
+    }
+    budget -= data.length;
+    flush();
+    parts.push({ data, mimeType: check.type, type: "image" });
+  }
+  flush();
+  return parts.length > 0 ? parts : [{ text: "", type: "text" }];
+};
+
+/** The result as the model gets it. The model is looked up only for a result that has an image. */
+const outputOf = async (
+  result: ToolCallResult,
+  acceptsImages: () => Promise<boolean>
+): Promise<ToolCallOutput> => ({
+  isError: result.isError === true,
+  output: toolOutput(
+    result.content,
+    result.content.some((part) => part.type === "image") &&
+      (await acceptsImages())
+  ),
+});
 
 /**
  * One Pi tool per MCP tool. `getServer` runs on every call, so a run token that
  * changes is picked up and never baked into the tool list. The sessions are keyed
- * by url, so a changed token still uses the same session.
+ * by url, so a changed token still uses the same session. `acceptsImages` is asked
+ * on a call whose result has an image.
  */
 export const mcpToolRegistrations = (
   serverKey: string,
@@ -445,14 +555,15 @@ export const mcpToolRegistrations = (
   fetcher: McpFetch = defaultFetch,
   onCallError?: () => void,
   sessions: McpSessions = new Map(),
-  callLimitMs = CALL_LIMIT_MS
+  callLimitMs = CALL_LIMIT_MS,
+  acceptsImages: AcceptsImages = imagesAllowed
 ): ToolRegistration[] => {
   // Cutting a long name can make two tools of a server collide, and the registry refuses a repeat.
   const taken = new Set<string>();
   return tools.map(
     (tool): ToolRegistration => ({
       description: tool.description ?? tool.name,
-      execute: async (args, _api, context) => {
+      execute: async (args, api, context) => {
         const server = await getServer();
         // The call ends at the caller's abort or at the time limit, whichever comes first.
         const timeLimit = AbortSignal.timeout(callLimitMs);
@@ -491,10 +602,7 @@ export const mcpToolRegistrations = (
           }
           throw error;
         }
-        return {
-          isError: result.isError === true,
-          output: [{ text: contentText(result.content), type: "text" }],
-        };
+        return await outputOf(result, () => acceptsImages(api, context));
       },
       name: uniqueName(piToolName(serverKey, tool.name), taken),
       // Type.Unsafe passes the MCP JSON schema through unchanged.

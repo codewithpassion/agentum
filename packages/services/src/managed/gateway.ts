@@ -74,6 +74,28 @@ export const DESKTOP_SCREENSHOT_TOOL = {
   name: "desktop_screenshot",
 } as const;
 
+/**
+ * Declared for every managed agent. Managed Agents ignore image blocks in MCP
+ * results, so `library_read` cannot show a picture; this custom tool can.
+ */
+export const LIBRARY_VIEW_IMAGE_TOOL = {
+  description:
+    "Look at an image in the workspace library: a PNG, JPEG, GIF or WebP up to 4.5 MB as base64 and 2000x2000. The picture comes back in the tool result. Use it for pictures you or a tool saved there, such as an artifact_test screenshot, because MCP tool results do not show you pictures.",
+  inputSchema: {
+    additionalProperties: false,
+    properties: {
+      path: {
+        description:
+          "The image's library path, such as agents/<slug>/tasks/<runId>/chart.png or /library/agents/<slug>/tasks/<runId>/chart.png.",
+        type: "string",
+      },
+    },
+    required: ["path"],
+    type: "object",
+  },
+  name: "library_view_image",
+} as const;
+
 /** What a session has used in all, across every turn. `costUsd` is null when the API reports no cost. */
 export interface SessionUsage {
   cacheReadTokens: number;
@@ -339,8 +361,8 @@ const customTool = ({
 /**
  * Every declared server must be referenced by an `mcp_toolset`, so the toolsets
  * are built from the same list. The custom tools come last. `ask_user` is how
- * the agent asks a person a question, and nothing else carries that. An agent
- * whose computer has a desktop also gets `desktop_screenshot` and
+ * the agent asks a person a question, and nothing else carries that.
+ * `library_view_image` shows a library picture. An agent whose computer has a desktop also gets `desktop_screenshot` and
  * `request_human_takeover`, because a picture and a wait both need a custom tool.
  */
 const toolsFor = (
@@ -364,6 +386,7 @@ const toolsFor = (
       )
     ),
     customTool(ASK_USER_TOOL),
+    customTool(LIBRARY_VIEW_IMAGE_TOOL),
     ...(desktop
       ? [customTool(DESKTOP_SCREENSHOT_TOOL), customTool(REQUEST_TAKEOVER_TOOL)]
       : []),

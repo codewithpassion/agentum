@@ -72,6 +72,7 @@ import { repeatGuardExtension } from "./pi-run-guard.ts";
 import { prepareHome } from "./pi-run-home.ts";
 import { RunLeaseAlarm } from "./pi-run-lease.ts";
 import {
+  conversationAcceptsImages,
   type McpSessions,
   mcpToolOrigins,
   mcpToolRegistrations,
@@ -422,7 +423,9 @@ export class PiRun extends DurableObject<Env> {
           undefined,
           // A failed call may mean the server's tools changed: look again.
           this.#refreshTools,
-          this.#mcpSessions
+          this.#mcpSessions,
+          undefined,
+          conversationAcceptsImages
         ),
       });
     }

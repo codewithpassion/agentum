@@ -6,6 +6,7 @@ import {
   createManagedGateway,
   DESKTOP_SCREENSHOT_TOOL,
   type IdCache,
+  LIBRARY_VIEW_IMAGE_TOOL,
 } from "./gateway.ts";
 
 /**
@@ -57,6 +58,17 @@ const ASK_USER_CUSTOM_TOOL = {
   name: ASK_USER_TOOL.name,
   type: "custom",
 };
+
+/** The custom tools every agent gets: ask_user, then library_view_image, because managed agents ignore MCP images. */
+const CUSTOM_TOOLS = [
+  ASK_USER_CUSTOM_TOOL,
+  {
+    description: LIBRARY_VIEW_IMAGE_TOOL.description,
+    input_schema: LIBRARY_VIEW_IMAGE_TOOL.inputSchema,
+    name: "library_view_image",
+    type: "custom",
+  },
+];
 
 const DESKTOP_CUSTOM_TOOLS = [
   {
@@ -213,9 +225,9 @@ describe("syncAgent", () => {
     await gateway.syncAgent({ ...input, desktop: false });
     const without = lastUpdate().tools as unknown[];
 
-    expect(withDesktop.slice(2)).toEqual(DESKTOP_CUSTOM_TOOLS);
+    expect(withDesktop.slice(3)).toEqual(DESKTOP_CUSTOM_TOOLS);
     // `tools` replaces the whole array, so leaving the desktop removes the tools.
-    expect(without).toHaveLength(2);
+    expect(without).toHaveLength(3);
   });
 
   test("gives every declared server a matching always-allow toolset", async () => {
@@ -255,7 +267,7 @@ describe("syncAgent", () => {
         mcp_server_name: "connector_aaaa",
         type: "mcp_toolset",
       },
-      ASK_USER_CUSTOM_TOOL,
+      ...CUSTOM_TOOLS,
     ]);
   });
 
@@ -330,7 +342,7 @@ describe("syncAgent", () => {
         },
         type: "agent_toolset_20260401",
       },
-      ASK_USER_CUSTOM_TOOL,
+      ...CUSTOM_TOOLS,
     ]);
   });
 });
@@ -421,7 +433,7 @@ describe("registerAgent", () => {
     });
   });
 
-  test("declares the screenshot and takeover tools after ask_user when the computer has a desktop", async () => {
+  test("declares the screenshot and takeover tools after ask_user and library_view_image when the computer has a desktop", async () => {
     await gateway.registerAgent({
       askKeys: [],
       desktop: true,
@@ -437,10 +449,12 @@ describe("registerAgent", () => {
     expect(tools.map((tool) => tool.name ?? tool.type)).toEqual([
       "agent_toolset_20260401",
       "ask_user",
+      "library_view_image",
       "desktop_screenshot",
       "request_human_takeover",
     ]);
-    expect(tools.slice(2)).toEqual(DESKTOP_CUSTOM_TOOLS);
+    expect(tools.slice(1, 3)).toEqual(CUSTOM_TOOLS);
+    expect(tools.slice(3)).toEqual(DESKTOP_CUSTOM_TOOLS);
   });
 
   test("declares neither desktop tool without a desktop", async () => {
@@ -481,7 +495,7 @@ describe("registerAgent", () => {
         },
         type: "agent_toolset_20260401",
       },
-      ASK_USER_CUSTOM_TOOL,
+      ...CUSTOM_TOOLS,
     ]);
   });
 });
@@ -672,7 +686,7 @@ describe("team-room sessions", () => {
         mcp_server_name: "connector_aaaa",
         type: "mcp_toolset",
       },
-      ASK_USER_CUSTOM_TOOL,
+      ...CUSTOM_TOOLS,
     ]);
   });
 
@@ -1192,7 +1206,7 @@ describe("tool confirmation rules", () => {
         mcp_server_name: "connector_aaaa",
         type: "mcp_toolset",
       },
-      ASK_USER_CUSTOM_TOOL,
+      ...CUSTOM_TOOLS,
     ]);
     const sent = JSON.stringify(created.at(-1)?.tools);
     expect(sent).not.toContain("nope");

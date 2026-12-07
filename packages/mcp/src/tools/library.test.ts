@@ -250,3 +250,138 @@ test("file size limit counts UTF-8 bytes before calling the write port", async (
   expect(textOf(result)).toContain("10 MB");
   expect(called).toBe(false);
 });
+
+/** A PNG header of that size; the tools read nothing past it. */
+const pngOf = (width: number, height: number): Uint8Array =>
+  Uint8Array.from([
+    137,
+    80,
+    78,
+    71,
+    13,
+    10,
+    26,
+    10,
+    0,
+    0,
+    0,
+    13,
+    73,
+    72,
+    68,
+    82,
+    0,
+    0,
+    Math.floor(width / 256),
+    width % 256,
+    0,
+    0,
+    Math.floor(height / 256),
+    height % 256,
+    8,
+    6,
+    0,
+    0,
+    0,
+  ]);
+const base64Of = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
+
+test("an image comes back as metadata plus one image block, with no base64 text", async () => {
+  const png = pngOf(640, 480);
+  const result = await callTool(
+    fakePorts({ libraryRead: () => Promise.resolve({ bytes: png, entry }) }),
+    "library_read",
+    { path: entry.path }
+  );
+  const data = {
+    encoding: "image",
+    entry,
+    height: 480,
+    mimeType: "image/png",
+    width: 640,
+  };
+  expect(result.structuredContent).toEqual(data);
+  expect(result.content).toEqual([
+    { text: JSON.stringify(data, null, 2), type: "text" },
+    { data: base64Of(png), mimeType: "image/png", type: "image" },
+  ]);
+});
+
+test("the type comes from the magic bytes, whatever the file is called", async () => {
+  // A GIF named .png, then a .png that holds text.
+  const gif = Uint8Array.from([71, 73, 70, 56, 57, 97, 10, 0, 20, 0, 0, 0, 0]);
+  const asGif = await callTool(
+    fakePorts({ libraryRead: () => Promise.resolve({ bytes: gif, entry }) }),
+    "library_read",
+    { path: "a.png" }
+  );
+  expect(asGif.content?.[1]).toEqual({
+    data: base64Of(gif),
+    mimeType: "image/gif",
+    type: "image",
+  });
+  const notImage = await callTool(
+    fakePorts({
+      libraryRead: () =>
+        Promise.resolve({ bytes: new TextEncoder().encode("hi"), entry }),
+    }),
+    "library_read",
+    { path: "b.png" }
+  );
+  expect(notImage.structuredContent).toEqual({
+    content: "hi",
+    encoding: "text",
+    entry,
+  });
+});
+
+test("an image over the caps comes back as metadata and the reason, with no bytes", async () => {
+  const result = await callTool(
+    fakePorts({
+      libraryRead: () => Promise.resolve({ bytes: pngOf(2400, 100), entry }),
+    }),
+    "library_read",
+    { path: entry.path }
+  );
+  expect(result.content?.every((part) => part.type === "text")).toBe(true);
+  expect(result.structuredContent).toEqual({
+    encoding: "image",
+    entry,
+    mimeType: "image/png",
+    note: "The picture is not attached: 2400x100, larger than 2000x2000. Pass encoding base64 for the raw bytes.",
+  });
+});
+
+test("encoding base64 forces the raw bytes, for an image too", async () => {
+  const png = pngOf(10, 10);
+  const result = await callTool(
+    fakePorts({
+      libraryRead: (input) => {
+        expect(input).toEqual({ path: entry.path });
+        return Promise.resolve({ bytes: png, entry });
+      },
+    }),
+    "library_read",
+    { encoding: "base64", path: entry.path }
+  );
+  expect(result.content?.every((part) => part.type === "text")).toBe(true);
+  expect(result.structuredContent).toEqual({
+    content: base64Of(png),
+    encoding: "base64",
+    entry,
+  });
+});
+
+test("binary that is not an image stays base64", async () => {
+  const pdf = new TextEncoder().encode("%PDF-1.7\n\u0000");
+  const result = await callTool(
+    fakePorts({ libraryRead: () => Promise.resolve({ bytes: pdf, entry }) }),
+    "library_read",
+    { path: entry.path }
+  );
+  expect(result.structuredContent).toEqual({
+    content: base64Of(pdf),
+    encoding: "base64",
+    entry,
+  });
+});

@@ -1,4 +1,10 @@
 import type { ToolAnnotations } from "@modelcontextprotocol/server";
+import {
+  base64Length,
+  checkImage,
+  sniffImageType,
+  toBase64,
+} from "@repo/protocol/images";
 import { libraryWriteReceipt } from "@repo/protocol/library-receipt";
 import { z } from "zod";
 import type { LibraryBashResult, McpPorts } from "../ports";
@@ -113,11 +119,46 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
   defineTool({
     annotations: READ_ONLY,
     description:
-      "Reads a library file and its metadata, including etag. Content is text for valid UTF-8 without NUL, otherwise base64; encoding identifies which. Use the task folder agents/<slug>/tasks/<runId>/ for task files and library_list to find paths.",
-    inputSchema: z.strictObject({ path }),
+      "Reads a library file and its metadata, including etag. Images come back as images you can see: a PNG, JPEG, GIF or WebP up to 4.5 MB as base64 and 2000x2000 comes back as its metadata plus the picture, with no base64 text. Other content is text for valid UTF-8 without NUL, otherwise base64; encoding identifies which. Pass encoding base64 to get any file, an image too, as base64 bytes. Use the task folder agents/<slug>/tasks/<runId>/ for task files and library_list to find paths.",
+    inputSchema: z.strictObject({
+      encoding: z
+        .enum(["base64"])
+        .optional()
+        .describe(
+          "base64 returns the raw bytes as base64 even for an image. Omit it to see images as pictures."
+        ),
+      path,
+    }),
     name: "library_read",
     run: async (input) => {
-      const { bytes, entry } = await ports.libraryRead(input);
+      const { bytes, entry } = await ports.libraryRead({ path: input.path });
+      if (input.encoding === "base64") {
+        const data = { content: toBase64(bytes), encoding: "base64", entry };
+        return { data, text: JSON.stringify(data, null, 2) };
+      }
+      const mimeType = sniffImageType(bytes);
+      if (mimeType !== null) {
+        const check = checkImage(bytes, base64Length(bytes.byteLength));
+        const data = check.ok
+          ? {
+              encoding: "image",
+              entry,
+              height: check.height,
+              mimeType,
+              width: check.width,
+            }
+          : {
+              encoding: "image",
+              entry,
+              mimeType,
+              note: `The picture is not attached: ${check.reason}. Pass encoding base64 for the raw bytes.`,
+            };
+        return {
+          data,
+          ...(check.ok ? { image: { data: toBase64(bytes), mimeType } } : {}),
+          text: JSON.stringify(data, null, 2),
+        };
+      }
       const data = { entry, ...contentOf(bytes) };
       return { data, text: JSON.stringify(data, null, 2) };
     },

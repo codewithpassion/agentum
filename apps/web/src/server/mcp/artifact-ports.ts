@@ -299,6 +299,7 @@ export const createArtifactPorts = ({
         return {
           consoleMessages: consoleMessagesOf(result),
           failedRequests: failedRequestsOf(result),
+          screenshot: result.screenshot,
           screenshotPath,
           snapshot: formatArtifactTestResult(result),
           title: result.title,
