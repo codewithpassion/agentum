@@ -16,8 +16,10 @@ import type { Rule, ScanFile, ScanFinding, ScanSeverity } from "./types.ts";
 export const MAX_FINDINGS_PER_FILE = 20;
 /** Longer lines (minified code) are read in windows of this many characters. */
 const MAX_LINE = 20_000;
-/** Windows of a long line overlap by this much, more than the longest bounded rule match. */
+/** Windows of a long line overlap by this much. A longer match that crosses a window edge is missed. */
 const WINDOW_OVERLAP = 4000;
+/** A match this close to a window's cut is left to the neighbouring window, which sees the real text around it. */
+const CUT_MARGIN = 100;
 /** A run of blanks this long pushes the rest of the line off screen in an editor or a diff. */
 const PADDING_RUN = 200;
 const HIDDEN_TAIL = 40;
@@ -198,9 +200,15 @@ const firstOddByte = (bytes: Uint8Array): number => {
 const lineAt = (bytes: Uint8Array, offset: number): number => {
   let line = 1;
   for (let index = 0; index < offset; index += 1) {
-    const byte = bytes[index];
-    if (byte === 0x0a || (byte === 0x0d && bytes[index + 1] !== 0x0a)) {
+    if (bytes[index] === 0x0a) {
       line += 1;
+    } else if (bytes[index] === 0x0d) {
+      // NULs are dropped before the split, so "\r", NULs, "\n" is one break.
+      let next = index + 1;
+      while (bytes[next] === 0) {
+        next += 1;
+      }
+      line += bytes[next] === 0x0a ? 0 : 1;
     }
   }
   return line;
@@ -285,6 +293,10 @@ const hasPaddedCode = (line: string): boolean => {
 };
 
 interface Window {
+  /** Whether the window ends inside the line. */
+  cutEnd: boolean;
+  /** Whether the window starts inside the line. */
+  cutStart: boolean;
   /** Add this to an index in `text` to get the index in the line. */
   shift: number;
   text: string;
@@ -298,12 +310,14 @@ interface Window {
  */
 const windowsOf = (line: string): Window[] => {
   if (line.length <= MAX_LINE) {
-    return [{ shift: 0, text: line }];
+    return [{ cutEnd: false, cutStart: false, shift: 0, text: line }];
   }
   const windows: Window[] = [];
   for (let start = 0; start < line.length; start += MAX_LINE - WINDOW_OVERLAP) {
     const end = Math.min(start + MAX_LINE, line.length);
     windows.push({
+      cutEnd: end < line.length,
+      cutStart: start > 0,
       shift: start > 0 ? start - 1 : 0,
       text: `${start > 0 ? "\0" : ""}${line.slice(start, end)}${end < line.length ? "\0" : ""}`,
     });
@@ -314,12 +328,11 @@ const windowsOf = (line: string): Window[] => {
   return windows;
 };
 
-const GLOBAL_PATTERNS = new Map<Rule, RegExp>(
-  RULES.map((rule) => [
-    rule,
-    new RegExp(rule.pattern.source, `${rule.pattern.flags}g`),
-  ])
-);
+/** Each rule with a global copy of its pattern, made once so a line does not pay for a copy per rule. */
+const SCAN_RULES = RULES.map((rule) => ({
+  global: new RegExp(rule.pattern.source, `${rule.pattern.flags}g`),
+  rule,
+}));
 
 interface Hit {
   group: string;
@@ -327,6 +340,14 @@ interface Hit {
   rule: string;
   severity: ScanSeverity;
 }
+
+/** Whether a match sits so close to a window's cut that only the neighbouring window can judge it. */
+const nearCut = (
+  { cutEnd, cutStart, text }: Window,
+  match: RegExpExecArray
+): boolean =>
+  (cutStart && match.index < CUT_MARGIN) ||
+  (cutEnd && match.index + match[0].length > text.length - CUT_MARGIN);
 
 const hitOf = (rule: Rule, quoted: boolean): Hit => ({
   group: rule.group ?? rule.id,
@@ -344,13 +365,28 @@ const hitOf = (rule: Rule, quoted: boolean): Hit => ({
  */
 const ruleHit = (
   rule: Rule,
-  { shift, text: line }: Window,
+  pattern: RegExp,
+  window: Window,
   spans: readonly [number, number][] | null
 ): Hit | null => {
-  const pattern = GLOBAL_PATTERNS.get(rule) ?? rule.pattern;
+  const { shift, text: line } = window;
   let quotedHit: Hit | null = null;
   let lineChecked = false;
-  for (const match of line.matchAll(pattern)) {
+  // An exec loop on the shared global pattern: `matchAll` would copy the
+  // pattern on every call, which made a file of many short lines 7 times slower.
+  pattern.lastIndex = 0;
+  for (;;) {
+    const match = pattern.exec(line);
+    // biome-ignore lint/suspicious/noUnnecessaryConditions: exec returns null after the last match
+    if (match === null) {
+      break;
+    }
+    if (match[0].length === 0) {
+      pattern.lastIndex += 1;
+    }
+    if (nearCut(window, match)) {
+      continue;
+    }
     if (!lineChecked) {
       if (
         !(rule.alsoNeeds?.test(line) ?? true) ||
@@ -385,11 +421,11 @@ const lineHits = (line: string, kind: FileKind, inFence: boolean): Hit[] => {
   const spans = kind === "prose" && !inFence ? quotedSpans(line) : null;
   const byGroup = new Map<string, Hit>();
   for (const scanned of windowsOf(line)) {
-    for (const rule of RULES) {
+    for (const { global, rule } of SCAN_RULES) {
       if (rule.scope === "code" && !readsAsCode) {
         continue;
       }
-      const hit = ruleHit(rule, scanned, spans);
+      const hit = ruleHit(rule, global, scanned, spans);
       const kept = hit && byGroup.get(hit.group);
       if (hit && !(kept && RANK[kept.severity] >= RANK[hit.severity])) {
         byGroup.set(hit.group, hit);
