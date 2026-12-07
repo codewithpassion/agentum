@@ -55,7 +55,9 @@ other agents. Mixing hand-offs and subagents does not reset that limit.
 When a parent finishes, fails or is cancelled, its live subagents are cancelled.
 A helper cannot outlive its subagent tree. So a parent stays in its run and
 collects results with `wait_subagents` or `subagent_status` instead of ending its
-turn.
+turn. Hand-offs and their helpers have their own lifetime and are not cancelled
+when the handing-off run ends. A helper's model usage and cost are recorded on
+its own run like any other run.
 
 A helper that ends wakes its parent with a new run in the parent's session,
 queued behind the parent if it is still working. Two cases skip the wake: a
@@ -68,9 +70,7 @@ A parent reads at most 8,000 characters of a helper's task, answer or error, in
 a wake or from `subagent_status` and `wait_subagents`. A longer text ends with a
 notice that gives its full length and the helper's session id. A parent reads
 the rest with `read_session`. A wake is a new run that cannot read the helper's
-session, so its notice only names the session, where a person can read it. Hand-offs and their helpers have their
-own lifetime and are not cancelled when the handing-off run ends. A helper's
-model usage and cost are recorded on its own run like any other run.
+session, so its notice only names the session, where a person can read it.
 
 ## Machines and Claude Code
 

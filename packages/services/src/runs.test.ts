@@ -4376,7 +4376,7 @@ describe("subagents", () => {
     }
   );
 
-  test("a subagent cancelled while its parent is live wakes it once until the parent reads its end", async () => {
+  test("a subagent cancelled while its parent is live still wakes it once", async () => {
     const parent = await parentRun();
     const child = await runs.startSubagent(parent.principal, {
       model: "haiku",
