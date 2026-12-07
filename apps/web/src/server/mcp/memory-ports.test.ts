@@ -200,14 +200,16 @@ test("history searches only this agent's visible sessions and applies the limit"
     const { results } = result.structuredContent as {
       results: {
         session: { id: string; createdAt: string };
-        passages: string[];
+        passages: { eventId: string; snippet: string }[];
       }[];
     };
     expect(results.map((hit) => hit.session.id).sort()).toEqual(
       [own.sessionId, shared.sessionId].sort()
     );
     for (const hit of results) {
-      expect(hit.passages.join(" ")).toContain("memoryneedle");
+      expect(
+        hit.passages.map((passage) => passage.snippet).join(" ")
+      ).toContain("memoryneedle");
       expect(textOf(result)).toContain(hit.session.createdAt);
     }
     expect(textOf(result)).not.toContain(hidden.sessionId);

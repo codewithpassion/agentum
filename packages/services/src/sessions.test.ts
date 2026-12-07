@@ -763,7 +763,7 @@ test("a run cannot read a session of another agent", async () => {
   });
 });
 
-test("search finds a message by a case-insensitive substring", async () => {
+test("search finds a message by a word in any case", async () => {
   const started = await send(user("u1"), "The quick brown fox");
   await send(user("u1"), "unrelated words");
 
@@ -778,7 +778,7 @@ test("search finds a message by a case-insensitive substring", async () => {
   const passages = found.flatMap((hit) => hit.passages);
   expect(passages.length).toBeGreaterThan(0);
   for (const passage of passages) {
-    expect(passage.toLowerCase()).toContain("brown");
+    expect(passage.snippet.toLowerCase()).toContain("brown");
   }
 });
 
@@ -825,7 +825,7 @@ test("search cuts a passage to a window around the match, with ellipses", async 
     agentId,
     query: "needle",
   });
-  const passage = hit?.passages[0] ?? "";
+  const passage = String(hit?.passages[0]?.snippet);
 
   expect(passage).toContain("needle");
   expect(passage.startsWith("...")).toBe(true);
@@ -1111,6 +1111,7 @@ test("a run cannot list, read or search another run's subagent sessions", async 
   expect(listed).toContain(grandchild.sessionId);
   expect(listed).not.toContain(foreign.sessionId);
   const found = await sessions.search(principal, { agentId, query: "needle" });
+  expect(found.map((hit) => hit.session.id)).toContain(child.sessionId);
   expect(found.map((hit) => hit.session.id)).not.toContain(foreign.sessionId);
   expect(
     (await sessions.transcript(principal, grandchild.sessionId)).latestRun?.id

@@ -1,3 +1,4 @@
+import { MAX_LIVE_SUBAGENTS } from "@repo/db/shared";
 import { z } from "zod";
 import {
   type AgentInfo,
@@ -218,6 +219,28 @@ export const subagentTools = (
       name: "subagent_status",
       run: async (input) => payload(await subagents.status(input)),
       title: "Subagent status",
+    }),
+    defineTool({
+      annotations: READ_ONLY,
+      description: `Waits until all the listed subagents have ended, up to waitMs (at most 25000 milliseconds), then returns each one's state, status text and answer. Pass ids of your own subagents, ${MAX_LIVE_SUBAGENTS} at most. Call it again for the ones still pending. Your subagents are cancelled when your run ends, so stay in your run and wait here instead of ending your turn.`,
+      inputSchema: z.strictObject({
+        ids: z.array(id).min(1).max(MAX_LIVE_SUBAGENTS),
+        waitMs: z.number().int().min(0).max(SEND_WAIT_MAX_MS).default(0),
+      }),
+      name: "wait_subagents",
+      run: async (input) => {
+        const runs = await subagents.wait(input);
+        return {
+          data: { subagents: runs.map((run) => payload(run).data) },
+          text: runs
+            .map(
+              (run) =>
+                `${run.runId} (${stateOf(run.status)}): ${payload(run).text}`
+            )
+            .join("\n\n"),
+        };
+      },
+      title: "Wait for subagents",
     }),
     ...(message
       ? [

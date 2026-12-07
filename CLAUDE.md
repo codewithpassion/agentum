@@ -30,8 +30,10 @@ are easy to break:
   committing `migrations/` including `migrations/meta/`.
 - Multi-statement writes go through `atomic` from `@repo/db/atomic`, never
   raw `db.batch` or `db.transaction`. The `events` triggers are hand-written at
-  the end of `0000_init.sql`; a migration that recreates `events` must add
-  them back.
+  the end of `0000_init.sql`, plus `events_message_search` in
+  `0063_message_search.sql`; a migration that recreates `events` must add
+  them back. `message_search` is an FTS5 table, so a full `wrangler d1 export`
+  fails; see the packages/db README for backups.
 - Foreign keys are on (D1 enforces them, and `migrated()` turns them on in
   tests). Insert parents before children. A migration that recreates tables
   rebuilds parents first, because D1 cannot switch `foreign_keys` off.

@@ -4353,6 +4353,244 @@ describe("subagents", () => {
     }
   );
 
+  const wakesOf = (parentRunId: string) =>
+    db
+      .select()
+      .from(runRows)
+      .where(eq(runRows.parentRunId, parentRunId))
+      .all()
+      .filter((row) => row.requestId?.startsWith("handoff-wake:"));
+
+  test.each(["done", "failed"] as const)(
+    "a parent that ends %s with a live subagent gets no wake for the child its end cancelled",
+    async (status) => {
+      const parent = await parentRun();
+      const child = await runs.startSubagent(parent.principal, {
+        model: "haiku",
+        task: "still working",
+      });
+      await runs.claimRun(SYSTEM_PRINCIPAL, child.id);
+      await runs.completeRun(SYSTEM_PRINCIPAL, parent.runId, { status });
+      expect(runRow(child.id)?.status).toBe("cancelled");
+      expect(wakesOf(parent.runId)).toEqual([]);
+    }
+  );
+
+  test("a subagent cancelled while its parent is live still wakes it once", async () => {
+    const parent = await parentRun();
+    const child = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "work",
+    });
+    await runs.stopSubagent(parent.principal, child.id);
+    expect(wakesOf(parent.runId).map((row) => row.requestId)).toEqual([
+      `handoff-wake:${child.id}`,
+    ]);
+  });
+
+  test("a parent that read a finished subagent's result is not woken for it", async () => {
+    const parent = await parentRun();
+    const child = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "work",
+    });
+    await runs.claimRun(SYSTEM_PRINCIPAL, child.id);
+    await runs.completeRun(SYSTEM_PRINCIPAL, child.id, {
+      status: "done",
+      text: "answer",
+    });
+    expect(
+      (await runs.subagentStatus(parent.principal, child.id)).resultText
+    ).toBe("answer");
+    await runs.completeRun(SYSTEM_PRINCIPAL, parent.runId, { status: "done" });
+    expect(
+      wakesOf(parent.runId).filter((row) => row.status !== "cancelled")
+    ).toEqual([]);
+  });
+
+  test("a read that lands before the child's wake is written still skips the wake", async () => {
+    const reads: string[] = [];
+    let parentPrincipal: Principal | undefined;
+    let childId: string | undefined;
+    runs = buildRuns({
+      adapters: [
+        {
+          ...spy,
+          // Offering the next run happens between the child's end and its wake.
+          dispatch: async (_db, run) => {
+            dispatched.push(run.id);
+            if (parentPrincipal && childId && run.id !== childId) {
+              const read = await runs.subagentStatus(parentPrincipal, childId);
+              reads.push(read.status);
+            }
+          },
+          offerNextOnEnd: true,
+        },
+      ],
+    });
+    const parent = await parentRun();
+    const child = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "work",
+    });
+    await runs.claimRun(SYSTEM_PRINCIPAL, child.id);
+    // A queued follow-up makes the child's end offer a run before it wakes the parent.
+    await runs.messageSubagent(parent.principal, child.id, "more");
+    parentPrincipal = parent.principal;
+    childId = child.id;
+    await runs.completeRun(SYSTEM_PRINCIPAL, child.id, {
+      status: "done",
+      text: "answer",
+    });
+    expect(reads).toContain("done");
+    expect(wakesOf(parent.runId)).toEqual([]);
+  });
+
+  test("a parent still gets a wake for a subagent whose result it did not read", async () => {
+    const parent = await parentRun();
+    const child = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "work",
+    });
+    await runs.claimRun(SYSTEM_PRINCIPAL, child.id);
+    // A read while the child is still working does not count.
+    expect((await runs.subagentStatus(parent.principal, child.id)).status).toBe(
+      "running"
+    );
+    await runs.completeRun(SYSTEM_PRINCIPAL, child.id, {
+      status: "done",
+      text: "answer",
+    });
+    const wakes = wakesOf(parent.runId);
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]?.status).not.toBe("cancelled");
+  });
+
+  test("wait_subagents waits for every child, returns each result, and leaves no wake", async () => {
+    const parent = await parentRun();
+    const first = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "first",
+    });
+    const second = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "second",
+    });
+    await runs.claimRun(SYSTEM_PRINCIPAL, first.id);
+    await runs.claimRun(SYSTEM_PRINCIPAL, second.id);
+    await runs.completeRun(SYSTEM_PRINCIPAL, first.id, {
+      status: "done",
+      text: "one",
+    });
+    let sleeps = 0;
+    runs = buildRuns({
+      clock: {
+        now: clock.now,
+        sleep: async (ms) => {
+          sleeps += 1;
+          advance(ms);
+          if (sleeps === 2) {
+            await runs.completeRun(SYSTEM_PRINCIPAL, second.id, {
+              error: "boom",
+              status: "failed",
+            });
+          }
+        },
+      },
+    });
+    const results = await runs.waitSubagents(
+      parent.principal,
+      [second.id, first.id],
+      25_000
+    );
+    expect(sleeps).toBe(2);
+    expect(results).toMatchObject([
+      { error: "boom", id: second.id, status: "failed" },
+      { id: first.id, resultText: "one", status: "done" },
+    ]);
+    expect(
+      wakesOf(parent.runId).filter((row) => row.status !== "cancelled")
+    ).toEqual([]);
+  });
+
+  test("wait_subagents returns pending children when the wait runs out, and their later end still wakes", async () => {
+    const parent = await parentRun();
+    const child = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "slow",
+    });
+    await runs.claimRun(SYSTEM_PRINCIPAL, child.id);
+    const before = nowMs;
+    const [result] = await runs.waitSubagents(
+      parent.principal,
+      [child.id],
+      25_000
+    );
+    expect(result?.status).toBe("running");
+    expect(nowMs - before).toBe(25_000);
+    await runs.completeRun(SYSTEM_PRINCIPAL, child.id, {
+      status: "done",
+      text: "late",
+    });
+    expect(wakesOf(parent.runId)).toHaveLength(1);
+  });
+
+  test("wait_subagents takes only the caller's own subagents, up to the live cap", async () => {
+    const parent = await parentRun();
+    const child = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "mine",
+    });
+    const otherAgent = await addSpyAgent();
+    await db
+      .update(agentRows)
+      .set({ subagents: true })
+      .where(eq(agentRows.id, otherAgent));
+    const other = await start(user, otherAgent);
+    await runs.claimRun(SYSTEM_PRINCIPAL, other.runId);
+    const otherPrincipal = runPrincipal(other.runId, otherAgent);
+    await expect(
+      runs.waitSubagents(otherPrincipal, [child.id], 0)
+    ).rejects.toThrow("Subagent not found");
+    await expect(
+      runs.waitSubagents(parent.principal, [child.id, other.runId], 0)
+    ).rejects.toThrow("Subagent not found");
+    await expect(runs.waitSubagents(parent.principal, [], 0)).rejects.toThrow(
+      "1 to 5"
+    );
+    await expect(
+      runs.waitSubagents(
+        parent.principal,
+        Array.from({ length: 6 }, (_, i) => `${child.id}-${i}`),
+        0
+      )
+    ).rejects.toThrow("1 to 5");
+    expect(
+      (await runs.waitSubagents(parent.principal, [child.id, child.id], 0))
+        .length
+    ).toBe(1);
+  });
+
+  test("a long subagent result is cut with a notice that gives its length and session", async () => {
+    const parent = await parentRun();
+    const child = await runs.startSubagent(parent.principal, {
+      model: "haiku",
+      task: "write a lot",
+    });
+    await runs.claimRun(SYSTEM_PRINCIPAL, child.id);
+    const long = "x".repeat(9000);
+    await runs.completeRun(SYSTEM_PRINCIPAL, child.id, {
+      status: "done",
+      text: long,
+    });
+    const notice = `[Cut at 8000 of 9000 characters. Read the rest with read_session on session ${child.sessionId}.]`;
+    const status = await runs.subagentStatus(parent.principal, child.id);
+    expect(status.resultText).toBe(`${"x".repeat(8000)}\n\n${notice}`);
+    const [waited] = await runs.waitSubagents(parent.principal, [child.id], 0);
+    expect(waited?.resultText).toBe(status.resultText);
+    expect(runRow(child.id)?.resultText).toBe(long);
+  });
+
   test("same-agent siblings cannot read or cancel each other", async () => {
     const parent = await parentRun();
     const first = await runs.startSubagent(parent.principal, {

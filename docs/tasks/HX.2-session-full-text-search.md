@@ -3,9 +3,9 @@ id: HX.2
 title: "Full-text search over session messages"
 milestone: HX
 size: L
-status: in_progress
+status: done
 depends_on: []
-branch: task/HX.2-session-search
+branch: null
 lane: db-search
 executor: claude
 ---
@@ -34,3 +34,4 @@ From the Hermes comparison (`docs/analysis/hermes-2026-12/report.md`, consensus 
 ## Log
 - 2026-12-08: added by controller from the Hermes comparison debate.
 - 2026-12-08: dispatched to an Opus agent.
+- 2026-12-08: merged at 5aca87e1, review clean after 1 fix round. Migration 0063 adds the FTS table; see the review file before applying it remotely.

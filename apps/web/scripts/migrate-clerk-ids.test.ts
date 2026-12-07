@@ -178,7 +178,7 @@ describe("dry run", () => {
 describe("apply", () => {
   test("leaves no old id behind and keeps events append-only", async () => {
     const triggersBefore = triggers();
-    expect(triggersBefore).toHaveLength(2);
+    expect(triggersBefore).toHaveLength(3);
     const result = await run(sqliteDriver(db.client), idMap, true);
     expect(result.exitCode).toBe(0);
     expect(result.report).toContain("Verified");

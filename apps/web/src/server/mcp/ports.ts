@@ -445,6 +445,12 @@ export const createMcpPorts = ({
                   await services.runs.subagentStatus(principal, id)
                 );
               }),
+            wait: ({ ids, waitMs }: { ids: string[]; waitMs: number }) =>
+              guarded(async () =>
+                (await services.runs.waitSubagents(principal, ids, waitMs)).map(
+                  toRunInfo
+                )
+              ),
           },
         }
       : {}),

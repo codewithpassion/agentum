@@ -3,9 +3,9 @@ id: HX.1
 title: "Subagent wakes, wait_subagents and visible result cuts"
 milestone: HX
 size: M
-status: in_progress
+status: done
 depends_on: []
-branch: task/HX.1-subagent-wakes
+branch: null
 lane: services-runs
 executor: claude
 ---
@@ -35,3 +35,4 @@ Grouped fan-out with a single wake, a parent that ends its turn while children r
 ## Log
 - 2026-12-08: added by controller from the Hermes comparison debate.
 - 2026-12-08: dispatched to an Opus agent.
+- 2026-12-08: merged at bd82fe33, review clean after 1 fix round. The wake leak was real (test failed on base).
