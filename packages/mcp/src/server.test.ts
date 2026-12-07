@@ -230,6 +230,51 @@ describe("tools/list", () => {
       { readOnly: true }
     ));
 
+  test("a run with its own shell gets no MCP bash, and keeps the library tools", () =>
+    withClient(
+      async (client) => {
+        const names = (await client.listTools()).tools.map((tool) => tool.name);
+        expect(names).not.toContain("bash");
+        for (const name of [
+          "library_list",
+          "library_read",
+          "library_write",
+          "library_versions",
+        ]) {
+          expect(names).toContain(name);
+        }
+      },
+      { shell: false }
+    ));
+
+  test("a run with a synced library gets no second copy's tools, and keeps versions and wiki edits", () => {
+    const names = agentumTools(fakePorts, {
+      libraryFiles: false,
+      shell: false,
+    }).map((tool) => tool.name);
+    for (const name of [
+      "bash",
+      "library_list",
+      "library_read",
+      "library_write",
+    ]) {
+      expect(names).not.toContain(name);
+    }
+    expect(names).toContain("library_versions");
+    expect(names).toContain("wiki_suggest_edit");
+    expect(names).toContain("wiki_read");
+  });
+
+  test("without the file options every tool stays, as for the isolate and a person's key", () => {
+    const names = agentumTools(fakePorts, {
+      libraryFiles: true,
+      shell: true,
+    }).map((tool) => tool.name);
+    expect(names).toEqual(agentumTools(fakePorts).map((tool) => tool.name));
+    expect(names).toContain("bash");
+    expect(names).toContain("library_read");
+  });
+
   test("cancel_run is listed for a write caller only", () => {
     const names = (readOnly: boolean) =>
       agentumTools(fakePorts, { readOnly }).map((tool) => tool.name);

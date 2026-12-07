@@ -236,7 +236,7 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
   defineTool({
     annotations: READ_ONLY,
     description:
-      "Lists a library file's versions newest first, including author, etag and operation. History remains available after deletion. Use the task folder agents/<slug>/tasks/<runId>/ for task files; paths come from library_list or library_read.",
+      "Lists a library file's versions newest first, including author, etag and operation. History remains available after deletion. Use the task folder agents/<slug>/tasks/<runId>/ for task files. A path may start with /library/ or not; both name the same file.",
     inputSchema: z.strictObject({ path }),
     name: "library_versions",
     run: async (input) => {

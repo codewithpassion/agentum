@@ -38,6 +38,12 @@ export interface ServerOptions {
   dryRun?: {
     record: (skip: { summary: string; tool: string }) => Promise<void>;
   };
+  /**
+   * False for a run whose library is synced to its own disk (a Linux VM, a
+   * machine): its file tools already reach every library file it may read, so
+   * `library_list`, `library_read` and `library_write` are left out. Default true.
+   */
+  libraryFiles?: boolean;
   /** The route opts in only for a run principal whose agent has an active mailbox. */
   mail?: boolean;
   /** Q&A is available to every agent once the app supplies its bound port. */
@@ -48,6 +54,8 @@ export interface ServerOptions {
    * none that change them.
    */
   readOnly?: boolean;
+  /** False for a run that has a real shell of its own, which then gets no MCP `bash`. Default true. */
+  shell?: boolean;
   subagents?: { start: boolean; message?: boolean };
   /** The run was woken by its team room and its agent leads that team: it gets the team tools and only read tools and send_message besides. */
   teamRoom?: boolean;
@@ -85,6 +93,22 @@ const automationTools = (
 const decisionTools = (ports: McpPorts, readOnly: boolean): ToolDefinition[] =>
   readOnly ? [] : decisionsTools(ports);
 
+/** The library tools a run with its own shell or its own synced copy leaves out. */
+const SYNCED_LIBRARY_TOOLS = new Set([
+  "library_list",
+  "library_read",
+  "library_write",
+]);
+
+/** Whether a run keeps `tool`, given its own shell and its synced library copy. */
+const keepsFileTool = (
+  tool: ToolDefinition,
+  shell: boolean,
+  libraryFiles: boolean
+): boolean =>
+  (shell || tool.name !== "bash") &&
+  (libraryFiles || !SYNCED_LIBRARY_TOOLS.has(tool.name));
+
 /** The tools that read and change skills; a read-only caller gets the read ones. */
 const skillTools = (ports: McpPorts, readOnly: boolean): ToolDefinition[] =>
   readOnly
@@ -103,6 +127,8 @@ export const agentumTools = (
     browser = false,
     admin,
     teamRoom = false,
+    shell = true,
+    libraryFiles = true,
   }: ServerOptions = {}
 ): readonly ToolDefinition[] => {
   const tools = [
@@ -141,9 +167,10 @@ export const agentumTools = (
     // Keep the existing bash availability unchanged.
     ...[...libraryTools(ports), ...wikiTools(ports)].filter(
       (tool) =>
-        !readOnly ||
-        tool.name === "bash" ||
-        tool.annotations.readOnlyHint === true
+        (!readOnly ||
+          tool.name === "bash" ||
+          tool.annotations.readOnlyHint === true) &&
+        keepsFileTool(tool, shell, libraryFiles)
     ),
     ...automationTools(ports, readOnly),
     ...skillTools(ports, readOnly),

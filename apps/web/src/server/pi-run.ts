@@ -34,6 +34,10 @@ import { durableVm } from "./linux-vm/durable-vm.ts";
 import { installEnvironmentTools } from "./linux-vm/environment-tools.ts";
 import { createVmEnv } from "./linux-vm/vm-env.ts";
 import {
+  withLibraryFlush,
+  withLibrarySyncHeader,
+} from "./linux-vm/vm-file-world.ts";
+import {
   libraryCopyOf,
   syncLibraryIn,
   syncLibraryOut,
@@ -334,7 +338,14 @@ export class PiRun extends DurableObject<Env> {
   readonly #starts = createStartQueue({
     begin: async (input) => {
       await this.lifecycle.start();
-      await this.#runCore().start(input);
+      // A VM that holds the synced library tells `/mcp`, which then leaves out the second copy's tools.
+      const synced =
+        this.#vm !== undefined &&
+        (await libraryCopyOf(this.ctx.storage)) !== undefined;
+      await this.#runCore().start({
+        ...input,
+        mcpServers: withLibrarySyncHeader(input.mcpServers, synced),
+      });
       await this.lease.schedule();
     },
     claim: async (runId) => {
@@ -409,23 +420,27 @@ export class PiRun extends DurableObject<Env> {
     for (const serverKey of install) {
       this.registry.install({
         name: `mcp-${serverKey}`,
-        tools: mcpToolRegistrations(
-          serverKey,
+        tools: withLibraryFlush(
+          mcpToolRegistrations(
+            serverKey,
+            tools[serverKey] ?? [],
+            async () => {
+              const servers = await this.ctx.storage.get<Servers>(SERVERS_KEY);
+              const server = servers?.[serverKey];
+              if (!server) {
+                throw new Error(`MCP server ${serverKey} is not configured`);
+              }
+              return server;
+            },
+            undefined,
+            // A failed call may mean the server's tools changed: look again.
+            this.#refreshTools,
+            this.#mcpSessions,
+            undefined,
+            conversationAcceptsImages
+          ),
           tools[serverKey] ?? [],
-          async () => {
-            const servers = await this.ctx.storage.get<Servers>(SERVERS_KEY);
-            const server = servers?.[serverKey];
-            if (!server) {
-              throw new Error(`MCP server ${serverKey} is not configured`);
-            }
-            return server;
-          },
-          undefined,
-          // A failed call may mean the server's tools changed: look again.
-          this.#refreshTools,
-          this.#mcpSessions,
-          undefined,
-          conversationAcceptsImages
+          () => this.#flushLibrary()
         ),
       });
     }
@@ -732,6 +747,20 @@ export class PiRun extends DurableObject<Env> {
       vm: this.#vm,
       ...(waitMs === undefined ? {} : { waitMs }),
     });
+  }
+
+  /**
+   * Sends the VM's library changes now, before a tool reads a library folder
+   * on the server. It waits for a push the lease alarm already started. A
+   * no-op outside a VM. Never throws.
+   */
+  async #flushLibrary(): Promise<void> {
+    const run = await this.ctx.storage.get<RunRef>(RUN_KEY);
+    if (!(this.#vm && run)) {
+      return;
+    }
+    await this.#checkpointing;
+    await this.#syncLibraryOut(run.runId);
   }
 
   /**

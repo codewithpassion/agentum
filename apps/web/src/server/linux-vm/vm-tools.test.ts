@@ -138,7 +138,7 @@ describe("linuxVmToolsExtension", () => {
     expect(text).toContain("library tools");
   });
 
-  test("with a library state its prompt section names the synced copy and the rest of the library", async () => {
+  test("with a library state its prompt section names the synced copy at /library as all the library there is", async () => {
     const text = await renderSection(async () => ({
       conflicts: [],
       roots: [
@@ -149,9 +149,10 @@ describe("linuxVmToolsExtension", () => {
     expect(text).toContain(VM_LIBRARY_DIR);
     expect(text).toContain("agents/ada (write), shared/brand (read)");
     expect(text).toContain(".conflict-<runId>");
-    expect(text).toContain(
-      "The rest of the library is not on your disk, so reach it with the library tools."
-    );
+    expect(VM_LIBRARY_DIR).toBe("/library");
+    expect(text).toContain("That is all of the library you can reach.");
+    expect(text).toContain("Write a library file's path as /library/<path>");
+    expect(text).not.toContain("library tools");
     expect(text).not.toContain("- Conflicts:");
   });
 

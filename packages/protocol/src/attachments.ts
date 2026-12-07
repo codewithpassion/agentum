@@ -71,6 +71,10 @@ const scratchLine = ({
   return `- Scratch: ${where}, so never keep anything there that you need later.`;
 };
 
+/** The sentence that names the one way to write a library path on a runtime whose library is a folder. */
+const onePathForm = (library: string): string =>
+  `Write a library file's path as ${library}/<path> in every tool.`;
+
 const libraryLine = ({
   library,
   liveSync,
@@ -84,11 +88,11 @@ const libraryLine = ({
   const paths = rootList ?? syncedPaths?.join(", ");
   if (library && paths) {
     const when = liveSync ? "within seconds" : "when your run ends";
-    return `- Library: ${library} holds a synced copy of ${paths} from the workspace library. The library is shared with every agent and person in this workspace and kept for good. Your changes go back to it ${when}. If someone changed the same file meanwhile, their version stays and yours is saved next to it as <file>.conflict-<runId>. The rest of the library is not on your disk, so reach it with the library tools.`;
+    return `- Library: ${library} holds a synced copy of ${paths} from the workspace library. That is all of the library you can reach. The library is shared with every agent and person in this workspace and kept for good. Your changes go back to it ${when}. If someone changed the same file meanwhile, their version stays and yours is saved next to it as <file>.conflict-<runId>. ${onePathForm(library)}`;
   }
   const access = rootList ? ` Your access to library roots: ${rootList}.` : "";
   return library
-    ? `- Library: ${library}. It is shared with every agent and person in this workspace and kept for good. Put finished work that people or other agents should see there.${access}`
+    ? `- Library: ${library}. It is shared with every agent and person in this workspace and kept for good. Put finished work that people or other agents should see there.${access} ${onePathForm(library)}`
     : `- Library: the workspace library. It is shared with every agent and person in this workspace and kept for good. It is not a folder on your disk, so reach it with the library tools. Put finished work that people or other agents should see there.${access}`;
 };
 

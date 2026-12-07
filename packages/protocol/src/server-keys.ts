@@ -10,6 +10,16 @@ const FALLBACK_KEY = "connector";
 /** The key of the platform's own MCP endpoint, which no connector may take. */
 export const PLATFORM_KEY = "harbourmaster";
 
+/**
+ * The header a runner adds to its platform server entry once the run's library
+ * is synced to its own disk and kept in step while it runs (a Linux VM, a
+ * machine's live sync). `/mcp` then leaves out the library file tools, because
+ * the run's own file tools reach the same files. The header can only take
+ * tools away. The Rust client sends the same name and value.
+ */
+export const LIBRARY_SYNC_HEADER = "X-Agentum-Library";
+export const LIBRARY_SYNC_SYNCED = "synced";
+
 const slugify = (name: string): string => {
   const slug = name
     .toLowerCase()

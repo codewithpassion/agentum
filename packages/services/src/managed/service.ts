@@ -72,6 +72,7 @@ import { isServiceError } from "../errors.ts";
 import type { Payload } from "../events/payload.ts";
 import type { EventsService } from "../events.ts";
 import { agentHomePath, ensureAgentHome } from "../library/home.ts";
+import { resolveLibraryPath } from "../library/path.ts";
 import type { LibraryService } from "../library.ts";
 import { notDetachedApproval } from "../mail/approval.ts";
 import {
@@ -115,6 +116,7 @@ import {
   LIBRARY_SKILL_NAME,
   LIBRARY_TOKEN_ENV,
   libraryTransferGuidance,
+  SANDBOX_LIBRARY_PATH,
   withLibraryTransferSkill,
 } from "./library-transfer.ts";
 import { finalReply, toRunEvents } from "./run-events.ts";
@@ -209,16 +211,18 @@ export interface ManagedServiceOptions {
   skills: (run: RunRecord) => SkillsSource;
 }
 
-const LIBRARY_MOUNT = /^\/library(?=\/|$)/;
-const LEADING_SLASHES = /^\/+/;
-
 /**
- * A library path as the model may write it: `/library/agents/...` or
- * `agents/...`, both the same file.
- * TODO(lib-paths-receipts): use `resolveLibraryPath` once it is on main.
+ * A library path as the model may write it: `/library/agents/...`,
+ * `/workspace/library/agents/...` or `agents/...`, all the same file. A path
+ * that names no library file comes back empty.
  */
-export const libraryPathOf = (raw: string): string =>
-  raw.trim().replace(LIBRARY_MOUNT, "").replace(LEADING_SLASHES, "");
+export const libraryPathOf = (raw: string): string => {
+  try {
+    return resolveLibraryPath(raw.trim());
+  } catch {
+    return "";
+  }
+};
 
 /** What went wrong, without anything the API might have echoed back. */
 const describeError = (error: unknown): string => {
@@ -243,11 +247,21 @@ const stopMessage = (stopReason: string | null, errors: string[]): string => {
 };
 
 /**
- * The line that tells a managed run where its files go. The folder is a
- * library path, so the agent reaches it with the library tools, not on disk.
+ * The line that tells a managed run where its files go. With the transfer
+ * skill the agent saves them in its `/library` copy and pushes them, the one
+ * way a file on its disk reaches the library. Without it (an agent at the
+ * skill limit) the folder is reached with the library tools only.
  */
-export const taskFolderNote = (slug: string, runId: string): string =>
-  `[Save files for the user in ${taskFolderPath(slug, runId)}. It is a folder in the workspace library, reached with the library tools, not on your disk. Everything there shows in the task's Files panel.]`;
+export const taskFolderNote = (
+  slug: string,
+  runId: string,
+  transfer: boolean
+): string => {
+  const folder = taskFolderPath(slug, runId);
+  return transfer
+    ? `[Your task folder is ${folder}. Save files for the user in ${SANDBOX_LIBRARY_PATH}/${folder}/, then run the ${LIBRARY_SKILL_NAME} push with ${folder}. Files left only on your disk are not attached and are lost when the session ends. Everything pushed there shows in the task's Files panel.]`
+    : `[Save files for the user in ${folder}. It is a folder in the workspace library, reached with the library tools, not on your disk. Everything there shows in the task's Files panel.]`;
+};
 
 /** What became of a blocked call: answered at once, a request opened for a person, or nobody can answer it. */
 type CallOutcome = "answered" | "opened" | "refused";
@@ -844,13 +858,17 @@ export const createManagedService = ({
    * the run's id in it, so it travels here and not in the system text, which
    * is part of the agent fingerprint and would make every run a new agent.
    */
-  const messageOf = (run: RunRecord, agent: AgentRecord): string =>
+  const messageOf = (
+    run: RunRecord,
+    agent: AgentRecord,
+    transfer: boolean
+  ): string =>
     [
       run.inputText,
       run.inputFileIds.length === 0
         ? ""
         : `[${run.inputFileIds.length} attached file(s) could not be passed to you: managed agents cannot read Agentum files. Say so if you need what was in them.]`,
-      taskFolderNote(agent.slug, run.id),
+      taskFolderNote(agent.slug, run.id, transfer),
     ]
       .filter((part) => part !== "")
       .join("\n\n");
@@ -931,14 +949,18 @@ export const createManagedService = ({
   const libraryHostOf = (base: string): string | null =>
     libraryTransfer ? new URL(base).hostname : null;
 
+  /** Whether the agent's skills include the transfer skill. */
+  const hasTransferSkill = (resolved: readonly { name: string }[]): boolean =>
+    libraryTransfer !== undefined &&
+    resolved.some((skill) => skill.name === LIBRARY_SKILL_NAME);
+
   /** What the agent is told about moving files, when its skills include the transfer skill. */
   const libraryGuidanceOf = (
     agent: AgentRecord,
     base: string,
     resolved: readonly { name: string }[]
   ): string =>
-    libraryTransfer &&
-    resolved.some((skill) => skill.name === LIBRARY_SKILL_NAME)
+    hasTransferSkill(resolved)
       ? libraryTransferGuidance({ base, slug: agent.slug })
       : "";
 
@@ -1066,7 +1088,10 @@ export const createManagedService = ({
       .from(managedSessions)
       .where(eq(managedSessions.sessionId, run.sessionId))
       .limit(1);
-    const text = withHistory(context.history, messageOf(run, agent));
+    const text = withHistory(
+      context.history,
+      messageOf(run, agent, hasTransferSkill(resolved))
+    );
     const idle =
       session?.anthropicSessionId &&
       isReusable(session, sessionFingerprint) &&

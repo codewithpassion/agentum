@@ -203,6 +203,35 @@ export const resolveRunBrowser = async (
   return agent.runtimeConfig.browser !== false;
 };
 
+/**
+ * Which overlapping file tools a run keeps, so each runtime shows one file
+ * world. A managed, machine or Linux VM run has a real shell, so it gets no MCP
+ * `bash`; a dry run of a VM agent runs in the isolate and keeps it. `synced` is
+ * the runner's word (`LIBRARY_SYNC_HEADER`) that the run's library is on its
+ * own disk and kept in step, and then the library file tools go too. A person
+ * or key keeps everything.
+ */
+export const resolveRunFiles = async (
+  services: Pick<Services, "agents">,
+  principal: Principal,
+  synced: boolean
+): Promise<{ libraryFiles: boolean; shell: boolean }> => {
+  if (principal.kind !== "run") {
+    return { libraryFiles: true, shell: true };
+  }
+  const agent = await services.agents.get(principal, principal.agentId);
+  const inVm =
+    agent.runtime === "cloud" &&
+    principal.dryRun !== true &&
+    cloudEnvironmentOf(agent.runtimeConfig) === "linux-vm";
+  const ownShell =
+    agent.runtime === "managed" || agent.runtime === "machine" || inVm;
+  return {
+    libraryFiles: !(synced && (agent.runtime === "machine" || inVm)),
+    shell: !ownShell,
+  };
+};
+
 export const createMcpPorts = ({
   artifactTestBrowser,
   computerMachineId,

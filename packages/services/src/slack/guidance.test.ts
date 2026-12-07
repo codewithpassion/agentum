@@ -21,6 +21,12 @@ const events = createEventsService({
 });
 const agents = createAgentsService({ db, events });
 
+test("the Slack line says each reply attaches only this run's task folder, so earlier files are copied in again", () => {
+  expect(SLACK_GUIDANCE).toContain(
+    "Each reply in a thread is a new run with its own empty task folder, so to send files from an earlier reply again, copy them into this run's task folder."
+  );
+});
+
 const user: Principal = {
   kind: "user",
   userId: "u1",

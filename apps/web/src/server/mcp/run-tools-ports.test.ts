@@ -16,6 +16,7 @@ import {
   createMcpPorts,
   resolveRunBrowser,
   resolveRunComputer,
+  resolveRunFiles,
 } from "./ports.ts";
 
 const PAGE_URL = "https://example.com/";
@@ -245,4 +246,74 @@ test("a run keeps the browser when runtimeConfig does not mention it", async () 
   const principal = await runAs(false);
   expect(await resolveRunBrowser(composed.services, principal)).toBe(true);
   expect(await resolveRunBrowser(composed.services, userPrincipal)).toBe(false);
+});
+
+/** A run of an agent moved to `runtime` with `runtimeConfig`, written straight to its row. */
+const runOn = async (
+  runtime: "cloud" | "machine" | "managed",
+  runtimeConfig: Record<string, unknown> = {},
+  dryRun = false
+): Promise<Principal> => {
+  const principal = await runAs(false);
+  if (principal.kind !== "run") {
+    throw new Error("runAs gives a run");
+  }
+  db.update(agents)
+    .set({ runtime, runtimeConfig: JSON.stringify(runtimeConfig) })
+    .where(eq(agents.id, principal.agentId))
+    .run();
+  return dryRun ? { ...principal, dryRun: true } : principal;
+};
+
+const ALL_FILE_TOOLS = [
+  "bash",
+  "library_list",
+  "library_read",
+  "library_write",
+];
+const LIBRARY_FILE_TOOLS = ["library_list", "library_read", "library_write"];
+
+/** The overlapping file tools `/mcp` lists for `principal`, with or without the runner's synced header. */
+const fileToolsOf = async (principal: Principal, synced: boolean) => {
+  const files = await resolveRunFiles(composed.services, principal, synced);
+  const ports = createMcpPorts({ principal, services: composed.services });
+  const { client, close } = await connectClient(
+    createAgentumMcpServer(ports, files)
+  );
+  const names = (await client.listTools()).tools.map((tool) => tool.name);
+  await close();
+  return ALL_FILE_TOOLS.filter((name) => names.includes(name));
+};
+
+test("an isolate run keeps MCP bash and the library tools, with or without the header", async () => {
+  const principal = await runOn("cloud");
+  expect(await fileToolsOf(principal, false)).toEqual(ALL_FILE_TOOLS);
+  expect(await fileToolsOf(principal, true)).toEqual(ALL_FILE_TOOLS);
+});
+
+test("a managed run has its own shell, so it loses MCP bash and keeps the library tools", async () => {
+  const principal = await runOn("managed");
+  expect(await fileToolsOf(principal, false)).toEqual(LIBRARY_FILE_TOOLS);
+  expect(await fileToolsOf(principal, true)).toEqual(LIBRARY_FILE_TOOLS);
+});
+
+test("a Linux VM run loses MCP bash, and the library tools once its runner says the library is synced", async () => {
+  const principal = await runOn("cloud", { environment: "linux-vm" });
+  expect(await fileToolsOf(principal, false)).toEqual(LIBRARY_FILE_TOOLS);
+  expect(await fileToolsOf(principal, true)).toEqual([]);
+});
+
+test("a dry run of a Linux VM agent runs in the isolate and keeps every file tool", async () => {
+  const principal = await runOn("cloud", { environment: "linux-vm" }, true);
+  expect(await fileToolsOf(principal, true)).toEqual(ALL_FILE_TOOLS);
+});
+
+test("a machine run loses MCP bash, and the library tools once its client says the library syncs live", async () => {
+  const principal = await runOn("machine");
+  expect(await fileToolsOf(principal, false)).toEqual(LIBRARY_FILE_TOOLS);
+  expect(await fileToolsOf(principal, true)).toEqual([]);
+});
+
+test("a person's key keeps every file tool, even with the header", async () => {
+  expect(await fileToolsOf(userPrincipal, true)).toEqual(ALL_FILE_TOOLS);
 });

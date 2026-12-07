@@ -210,12 +210,30 @@ describe("workspaceInstructions", () => {
       "- Library: /library holds a synced copy of agents/ada, shared/brand from the workspace library."
     );
     expect(text).toContain("saved next to it as <file>.conflict-<runId>");
-    expect(text).toContain("reach it with the library tools");
+    // The synced copy is all the run can reach, so nothing sends it to a second copy.
+    expect(text).toContain("That is all of the library you can reach.");
+    expect(text).not.toContain("library tools");
+    expect(text).not.toContain("The rest of the library is not on your disk");
+    expect(text).toContain(
+      "Write a library file's path as /library/<path> in every tool."
+    );
   });
 
-  test("keeps the library line unchanged without synced paths", () => {
+  test("names the machine's local library folder as its one path form", () => {
+    const text = workspaceInstructions({
+      ...isolate,
+      library: "/work/library",
+      syncedPaths: ["agents/ada"],
+    });
+    expect(text).toContain(
+      "Write a library file's path as /work/library/<path>"
+    );
+    expect(text).not.toContain(" /library/<path>");
+  });
+
+  test("keeps the library line without synced paths, with the one path form", () => {
     const unchanged =
-      "- Library: /library. It is shared with every agent and person in this workspace and kept for good. Put finished work that people or other agents should see there.";
+      "- Library: /library. It is shared with every agent and person in this workspace and kept for good. Put finished work that people or other agents should see there. Write a library file's path as /library/<path>";
     expect(workspaceInstructions(isolate)).toContain(unchanged);
     expect(workspaceInstructions({ ...isolate, syncedPaths: [] })).toContain(
       unchanged

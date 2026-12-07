@@ -30,13 +30,18 @@ import {
   vmManifestStore,
   withLibraryLock,
 } from "./vm-library-sync.ts";
-import { type LinuxVm, VM_LIBRARY_MANIFEST } from "./vm-port.ts";
+import {
+  type LinuxVm,
+  VM_LEGACY_LIBRARY_DIR,
+  VM_LIBRARY_DIR,
+  VM_LIBRARY_MANIFEST,
+} from "./vm-port.ts";
 import { linuxVmToolsExtension } from "./vm-tools.ts";
 
 const WORKSPACE = "w1";
 const AGENT = "a1";
 const START = "2026-10-16T10:00:00.000Z";
-const LIBRARY_VM = "/workspace/library";
+const LIBRARY_VM = VM_LIBRARY_DIR;
 const AGENT_HOME = { mode: "write", path: "agents/ada" } as const;
 const WIKI = { mode: "read", path: "wiki" } as const;
 /** The memory folder every sync in adds last, as a read root. */
@@ -1204,4 +1209,65 @@ test("the memory folder is a read root: a local edit to a people file is replace
     vm,
   });
   expect(await readText(PEOPLE_FILE)).toBe("people notes");
+});
+
+const LINK_COMMAND = "ln -sfnT";
+const linkCalls = (vm: FakeVm) =>
+  vm.execCalls.filter((call) => call.command.includes(LINK_COMMAND));
+
+test("every sync links /workspace/library to /library before it touches the copy", async () => {
+  const vm = createFakeVm();
+  const storage = memoryStorage();
+  await syncLibraryIn({
+    ops: opsFor(runAs("r1")),
+    roots: scope(),
+    slug: "ada",
+    storage,
+    vm,
+  });
+  expect(linkCalls(vm)).toHaveLength(1);
+
+  // A VM that was up across the move gets its old copy moved before a push or pull reads the new place.
+  await syncLibraryOut({
+    ops: opsFor(runAs("r1")),
+    recordConflict: () => Promise.resolve(),
+    runId: "r1",
+    storage,
+    vm,
+  });
+  await syncLibraryPaths({
+    ops: opsFor(runAs("r1")),
+    paths: ["agents/ada"],
+    storage,
+    vm,
+  });
+  expect(linkCalls(vm)).toHaveLength(3);
+});
+
+test("when the link fails, the old copy's private memory files are purged too", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+  const vm = createFakeVm();
+  vm.onExec = () => ({
+    exitCode: 1,
+    stderr: "no",
+    stdout: "",
+    timedOut: false,
+    truncated: false,
+  });
+  const leftover = `${VM_LEGACY_LIBRARY_DIR}/${PRIVATE_A}`;
+  await vm.mkdir(leftover.slice(0, leftover.lastIndexOf("/")), {
+    recursive: true,
+  });
+  vm.files.set(leftover, bytes("a notes"));
+
+  await syncLibraryIn({
+    ops: opsFor(runAs("r-a")),
+    roots: scope(),
+    slug: "ada",
+    storage: memoryStorage(),
+    vm,
+  });
+
+  expect(vm.files.has(leftover)).toBe(false);
+  warn.mockRestore();
 });

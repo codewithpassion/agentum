@@ -1,7 +1,7 @@
 use super::{
     Host,
     api::{Failure, Http, Result, RunApi},
-    helpers::{text, workspace_instructions},
+    helpers::{text, with_library_synced, workspace_instructions},
 };
 use crate::{
     approvals::Gate,
@@ -208,7 +208,10 @@ pub async fn execute(
         // The driver must keep consuming pipes and control responses while a
         // library request is awaiting the network.
         let driver_disk = disk.clone();
-        let driver_claim = claim.clone();
+        let mut driver_claim = claim.clone();
+        if live {
+            with_library_synced(&mut driver_claim);
+        }
         let driver_config = host.config.clone();
         let driver_autocompact = host.autocompact.load(Ordering::Relaxed);
         let driver_events = events.clone();

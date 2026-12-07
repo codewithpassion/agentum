@@ -18,6 +18,7 @@ import {
   type TeamMemoryReader,
   type TeamPromptNotes,
 } from "../memory/team.ts";
+import { failedDeliveryNote } from "../slack/delivery-note.ts";
 import { slackGuidanceFor } from "../slack/guidance.ts";
 import { leadRoomOf } from "../teams/room-run.ts";
 import { effectiveRunScope, modelOfRun, scopeAllows } from "./access-scope.ts";
@@ -34,7 +35,11 @@ export interface LaunchContext {
   connectors: McpServerConnector[];
   /** Names of the agents it can hand off to. */
   handoffNames: string[];
-  /** The thread's earlier messages, for the first run after the agent moved runtime. Goes before the run's input. */
+  /**
+   * What goes before the run's input, or null: the thread's earlier messages
+   * for the first run after the agent moved runtime, and a line about files
+   * the previous reply could not attach in Slack.
+   */
   history: string | null;
   /** Notes and rules for the prompt, null when the caller gave no way to read memory. */
   memory: PromptMemory | null;
@@ -122,6 +127,12 @@ const memoryFor = async (
     : memory;
 };
 
+/** The notes that are there, one paragraph each, or null when none is. */
+const joinedNotes = (notes: (string | null)[]): string | null => {
+  const present = notes.filter((note) => note !== null);
+  return present.length === 0 ? null : present.join("\n\n");
+};
+
 export const buildLaunchContext = async (
   db: Database,
   run: RunRecord,
@@ -155,7 +166,10 @@ export const buildLaunchContext = async (
       scopeAllows(scope, "connectors", connector.id)
     ),
     handoffNames: await handsToNames(db, agent),
-    history: await replayHistory(db, run),
+    history: joinedNotes([
+      await replayHistory(db, run),
+      await failedDeliveryNote(db, run),
+    ]),
     memory: options.readMemoryFile
       ? await memoryFor(
           db,

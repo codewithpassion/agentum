@@ -12,14 +12,14 @@ const path = z
   .string()
   .min(1)
   .describe(
-    "The wiki/**/*.md library path, from library_list or wiki_read links."
+    "The wiki/**/*.md library path, from a listing of the wiki folder or from wiki_read links."
   );
 
 export const wikiTools = (ports: McpPorts): ToolDefinition[] => [
   defineTool({
     annotations: READ_ONLY,
     description:
-      "Reads a wiki page's body, title, resolved links (including broken targets) and backlinks. Supply a wiki/**/*.md library path; use library_list to find pages.",
+      "Reads a wiki page's body, title, resolved links (including broken targets) and backlinks. Supply a wiki/**/*.md library path; list the wiki folder to find pages.",
     inputSchema: z.strictObject({ path }),
     name: "wiki_read",
     run: async (input) => {

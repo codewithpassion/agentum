@@ -26,8 +26,10 @@ import { isServiceError } from "@repo/services/errors";
 import { agentHomePath } from "@repo/services/library/home";
 import type { LibraryOps } from "../library-bash/library-fs.ts";
 import type { RunStorage } from "../pi-run-core.ts";
+import { linkLibrary } from "./vm-library-link.ts";
 import {
   type LinuxVm,
+  VM_LEGACY_LIBRARY_DIR,
   VM_LIBRARY_DIR,
   VM_LIBRARY_MANIFEST,
   VmFileError,
@@ -459,7 +461,17 @@ export const syncLibraryIn = async (input: {
   vm: LinuxVm;
   waitMs?: number;
 }): Promise<void> => {
+  // Before the purge, so an old copy moved into place is purged too.
+  const linked = await withLibraryLock(
+    input.vm,
+    () => linkLibrary(input.vm),
+    input.waitMs === undefined ? {} : { waitMs: input.waitMs }
+  ).catch(() => false);
   await purgePrivateMemory(input.vm);
+  if (!linked) {
+    // The old copy is still a folder the agent can read.
+    await purgePrivateMemory(input.vm, VM_LEGACY_LIBRARY_DIR);
+  }
   try {
     const roots = [...input.roots, memoryRootOf(input.slug)];
     const previous = await libraryStateOf(input.storage);
@@ -518,12 +530,13 @@ export const syncLibraryPaths = async (input: {
     if (state === undefined || input.paths.length === 0) {
       return;
     }
-    const result = await withLibraryLock(input.vm, () =>
-      librarySyncOf(input.vm, input.ops).syncIn({
+    const result = await withLibraryLock(input.vm, async () => {
+      await linkLibrary(input.vm);
+      return await librarySyncOf(input.vm, input.ops).syncIn({
         only: input.paths,
         roots: state.roots,
-      })
-    );
+      });
+    });
     // The pull reports the conflict copies under the paths it walked, so those replace what was known there.
     const walked = input.paths.map((path) => path.replace(/^\/+|\/+$/g, ""));
     // Read again: a new run may have saved its own state while the pull waited for the lock.
@@ -569,11 +582,14 @@ export const syncLibraryOut = async (input: {
     }
     const result = await withLibraryLock(
       input.vm,
-      () =>
-        librarySyncOf(input.vm, input.ops).syncOut({
+      async () => {
+        // A VM that was up across the move still has its changes in the old folder.
+        await linkLibrary(input.vm);
+        return await librarySyncOf(input.vm, input.ops).syncOut({
           roots: state.roots,
           runId: input.runId,
-        }),
+        });
+      },
       input.waitMs === undefined ? {} : { waitMs: input.waitMs }
     );
     await Promise.all(
