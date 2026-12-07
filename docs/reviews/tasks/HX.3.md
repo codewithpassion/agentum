@@ -71,7 +71,84 @@ Probes 3 and 4 gave the two user frames a `uuid` (`1111…` and `2222…`).
 Claude Code acts on a mid-turn user message. When a tool call is in flight it
 folds the message into the running turn at the next tool boundary. When the
 model is already writing its final answer it runs the message as one more
-turn after the first `result`. With `--replay-user-messages`, the
-`command_lifecycle` frames tell the client which of the two happened, so the
-client can wait for the steered message to complete before it treats a
-`result` as the run's end.
+turn after the first `result`. With `--replay-user-messages`, Claude replays
+each user frame, with the `uuid` the client gave it, at the moment it reads
+the frame into the conversation. A `result` that comes before the steer's
+replay is therefore not the run's end, and the client waits for the next one.
+The client uses the replay and not `command_lifecycle`, because the replay is
+the older and plainer signal.
+
+## What was built
+
+**Stop button.** When a run that replies in a Slack thread starts
+(`run.started`), its agent's own Slack app posts a small message in the thread
+with a Stop button (`packages/services/src/slack/run-stop.ts`). The message's
+`{appId, channel, ts}` is kept in the new `runs.slack_stop_message` column
+(migration `0063`). A click is routed like a memory card: `requests.interact`
+checks the app, signature and team, then hands it to the run-stop handler,
+which ignores a run of another workspace or agent. The clicker is resolved
+through `identity_links` and the run is cancelled with `runs.cancelRun`, so
+the web's checks apply: session visibility and `runs.cancel`. An unlinked user,
+or one who can't see the session (another person's DM run), gets a private
+"You can't stop this run." When the run ends the message is deleted, or, for
+a cancelled run, replaced by "Stopped by <Slack name>." without the button. A
+click on a run that already ended gets a `conflict` from `cancelRun` and only
+tidies the message. The status message (`assistant.threads.setStatus`) can't
+carry a button, which is why this is a separate message.
+
+**Slack steering.** Before this task a linked member's reply in a known thread
+always started a new run in the thread's session, which waited its turn. The
+reply now goes through `startRun` with a new trusted option, `steer`. It uses
+the same steer step as the web's `sendWhileWorking` (`steerWorking` in
+`runs.ts`), and only when all of these hold:
+
+- the session has a `running` top-level run,
+- that run is for the same person as the sender,
+- the run answers in the same Slack thread,
+- the message has no files,
+- the runtime takes the steer.
+
+Otherwise the message queues as before. `operationId` is `slack-<event hash>`,
+so a Slack retry is one steer. The dedupe row, the stored message and
+`slack.received` are written after the steer, and point at the steered run.
+
+**Who may steer.** Only the person the running run is for. Another member's
+reply in the same thread still starts their own queued run under their own
+delegation. Steering it in would run their text with the first person's
+connectors and files. The web had no such case, because a `ui` session
+belongs to one person.
+
+**Machine steering.** The spike worked, so machines can now be steered. The
+pieces:
+
+- A `steer` relay frame goes only to sockets whose daemon named the new
+  `steer` feature (`FEATURE_STEER`). The daemon answers with `steer_result
+  {id, taken}`. The relay resolves on the first yes, on all sockets saying
+  no, or after 5 s, which counts as no (`relay-core.ts`).
+- `createMachineRuntime` gets `steer`, sent to the machine that claimed the
+  run.
+- The Rust client advertises `steer` only when Claude Code is 2.1.333 or newer
+  (the version the spike checked). It then starts Claude with
+  `--replay-user-messages`, writes each steer as a user frame with a fresh
+  uuid, and answers taken once the write succeeds. A retry with the same
+  operation id is answered taken and not written again.
+- A `result` that arrives while a steered message has not been replayed does
+  not end the run. Claude runs that message as one more turn, and the run ends
+  on that turn's `result`. If Claude never reads it within 30 s, the run ends
+  on the result it has.
+- With several results, the run's answer is every turn's text joined by a
+  blank line. The token counts are summed and the cost is the last result's,
+  which is cumulative.
+- An older daemon or Claude Code keeps queueing.
+
+## Follow-up ideas
+
+- The Stop message is posted for every Slack run, including short ones, where
+  it appears and goes again within seconds. If that is noisy in practice, post
+  it only after the run has worked for a while (the minute tick could do it).
+- Steering doesn't reach a run that is `waiting` on a question or approval.
+  Neither does the web's steer. The message queues behind it.
+- The machine steer path is covered by tests with a scripted fake Claude, and
+  the spike used the real binary, but no end-to-end run went through a real
+  daemon, the relay and Claude together. Do one on staging after the client
+  release.

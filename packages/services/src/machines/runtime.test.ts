@@ -1,4 +1,4 @@
-import { beforeEach, expect, spyOn, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { sqliteAtomic } from "@repo/db/atomic";
 import { machines } from "@repo/db/schema/machines";
 import { runs as runRows } from "@repo/db/schema/runs";
@@ -33,6 +33,8 @@ let clock: Clock;
 let offers: { machineId: string; offer: { agentId: string; runId: string } }[];
 let cancels: [string, string][];
 let offerError: Error | null;
+let steers: { machineId: string; runId: string; text: string }[];
+let steerAnswer: () => Promise<boolean>;
 let relay: MachineRelayPort;
 let runs: RunsService;
 let agentId: string;
@@ -53,6 +55,8 @@ beforeEach(async () => {
   offers = [];
   cancels = [];
   offerError = null;
+  steers = [];
+  steerAnswer = () => Promise.resolve(true);
   relay = {
     ...noopRelay,
     announce: () => Promise.resolve(),
@@ -65,6 +69,10 @@ beforeEach(async () => {
       return offerError ? Promise.reject(offerError) : Promise.resolve();
     },
     revoke: () => Promise.resolve(),
+    steer: (machineId, runId, message) => {
+      steers.push({ machineId, runId, text: message.text });
+      return steerAnswer();
+    },
   };
 
   db.insert(workspaces)
@@ -222,5 +230,58 @@ test("the minute sweep offers a run queued for over 60 seconds again", async () 
   expect(offers[1]).toEqual({
     machineId: MACHINE_ID,
     offer: { agentId, runId: started.runId },
+  });
+});
+
+describe("a message sent while a machine run works", () => {
+  /** A run the machine claimed and is working. */
+  const working = async () => {
+    const started = await runs.startRun(user, {
+      agentId,
+      input: { text: "hello" },
+      session: { origin: "ui" },
+    });
+    db.update(runRows)
+      .set({ claimedBy: MACHINE_ID, status: "running" })
+      .where(eq(runRows.id, started.runId))
+      .run();
+    return started.runId;
+  };
+  const send = (runId: string) =>
+    runs.sendWhileWorking(user, { input: { text: "use Q4" }, runId });
+
+  test("goes to the machine that claimed the run, and is steered when the daemon takes it", async () => {
+    const runId = await working();
+
+    const sent = await send(runId);
+
+    expect(steers).toEqual([{ machineId: MACHINE_ID, runId, text: "use Q4" }]);
+    expect(sent).toMatchObject({ kind: "steered", runId });
+  });
+
+  test("is queued when the daemon does not take it", async () => {
+    steerAnswer = () => Promise.resolve(false);
+    const runId = await working();
+
+    const sent = await send(runId);
+
+    expect(steers).toHaveLength(1);
+    expect(sent.kind).toBe("queued");
+    expect(sent.runId).not.toBe(runId);
+  });
+
+  test("is queued when the relay fails", async () => {
+    steerAnswer = () => Promise.reject(new Error("relay down"));
+    const logged = spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const runId = await working();
+
+      const sent = await send(runId);
+
+      expect(sent.kind).toBe("queued");
+      expect(logged).toHaveBeenCalled();
+    } finally {
+      logged.mockRestore();
+    }
   });
 });

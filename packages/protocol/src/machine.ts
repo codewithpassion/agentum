@@ -44,6 +44,12 @@ export const FEATURE_PARKED_QUESTIONS = "parked-questions";
 /** The daemon starts Claude Code with only read tools when the claim says `teamRoom`. A room run is never claimed by a daemon without it. */
 export const FEATURE_TEAM_ROOM = "team-room";
 
+/**
+ * The daemon takes `steer` relay frames: it writes the message into the
+ * running Claude Code session of that run and answers with `steer_result`.
+ */
+export const FEATURE_STEER = "steer";
+
 /** Whether the value of `DAEMON_FEATURES_HEADER` names `feature`. */
 export const hasDaemonFeature = (
   header: string | null | undefined,
@@ -164,9 +170,18 @@ export const daemonPingSchema = z.strictObject({
 });
 export type DaemonPing = z.infer<typeof daemonPingSchema>;
 
+/** The daemon's answer to a `steer` frame: whether the running session took the message. */
+export const steerResultSchema = z.strictObject({
+  id: z.string().min(1),
+  taken: z.boolean(),
+  type: z.literal("steer_result"),
+});
+export type SteerResult = z.infer<typeof steerResultSchema>;
+
 export const daemonFrameSchema = z.discriminatedUnion("type", [
   daemonHelloSchema,
   daemonPingSchema,
+  steerResultSchema,
 ]);
 export type DaemonFrame = z.infer<typeof daemonFrameSchema>;
 
@@ -197,11 +212,27 @@ export const libraryChangedSchema = z.strictObject({
 });
 export type LibraryChanged = z.infer<typeof libraryChangedSchema>;
 
+/**
+ * A message a person sent while the run works, for the daemon to hand to it.
+ * Only a daemon that named `FEATURE_STEER` gets it, and it answers with a
+ * `steer_result` carrying the same `id`. `operationId` is the same for a
+ * retry of one message, so the daemon writes it once.
+ */
+export const steerSchema = z.strictObject({
+  id: z.string().min(1),
+  operationId: z.string().min(1),
+  runId: z.string(),
+  text: z.string().min(1),
+  type: z.literal("steer"),
+});
+export type Steer = z.infer<typeof steerSchema>;
+
 export const relayFrameSchema = z.discriminatedUnion("type", [
   relayHelloAckSchema,
   offerSchema,
   cancelSchema,
   libraryChangedSchema,
+  steerSchema,
 ]);
 export type RelayFrame = z.infer<typeof relayFrameSchema>;
 

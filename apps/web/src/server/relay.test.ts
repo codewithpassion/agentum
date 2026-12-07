@@ -109,11 +109,14 @@ const clock: Clock = {
   sleep: () => Promise.resolve(),
 };
 
+const STEER_TEST_TIMEOUT_MS = 20;
+
 const newCore = () =>
   createRelayCore({
     machines: services.machines,
     now: () => nowMs,
     sockets: () => open,
+    steerTimeoutMs: STEER_TEST_TIMEOUT_MS,
     storage,
   });
 
@@ -406,6 +409,70 @@ describe("MachineRelay library announcements", () => {
     core.announce(["notes/a.md"]);
 
     expect(socket.sent).toEqual([]);
+  });
+});
+
+describe("MachineRelay steering", () => {
+  const message = {
+    operationId: "slack-abc",
+    runId: "run_1",
+    text: "use the Q4 notes",
+  };
+  const steerResult = (id: string, taken: boolean) =>
+    JSON.stringify({ id, taken, type: "steer_result" });
+  /** The steer frame the socket was sent last. */
+  const lastSteer = (socket: FakeSocket) => {
+    const frame = socket.frames().at(-1);
+    if (frame?.type !== "steer") {
+      throw new Error("no steer frame was sent");
+    }
+    return frame;
+  };
+
+  test("a daemon that named steer gets the frame, and its yes resolves true", async () => {
+    const identity = await enrolMachine();
+    const socket = await dial(identity);
+    await core.message(socket, helloWithFeatures(["steer"]));
+
+    const steered = core.steer(message);
+    const frame = lastSteer(socket);
+    await core.message(socket, steerResult(frame.id, true));
+
+    expect(await steered).toBe(true);
+    expect(frame).toMatchObject({ ...message, type: "steer" });
+  });
+
+  test("a daemon's no resolves false", async () => {
+    const identity = await enrolMachine();
+    const socket = await dial(identity);
+    await core.message(socket, helloWithFeatures(["steer"]));
+
+    const steered = core.steer(message);
+    await core.message(socket, steerResult(lastSteer(socket).id, false));
+
+    expect(await steered).toBe(false);
+  });
+
+  test("a daemon without the steer feature gets no frame, and the steer is refused", async () => {
+    const identity = await enrolMachine();
+    const socket = await dial(identity);
+    await core.message(socket, helloWithFeatures(["library-live"]));
+    const sentBefore = socket.sent.length;
+
+    expect(await core.steer(message)).toBe(false);
+    expect(socket.sent.length).toBe(sentBefore);
+  });
+
+  test("a steer nobody answers is refused after the timeout, and a late answer changes nothing", async () => {
+    const identity = await enrolMachine();
+    const socket = await dial(identity);
+    await core.message(socket, helloWithFeatures(["steer"]));
+
+    const steered = core.steer(message);
+    const { id } = lastSteer(socket);
+
+    expect(await steered).toBe(false);
+    await core.message(socket, steerResult(id, true));
   });
 });
 

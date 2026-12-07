@@ -64,6 +64,7 @@ pub async fn execute(
     api: RunApi,
     cancel: CancellationToken,
     mut changes: mpsc::UnboundedReceiver<Vec<String>>,
+    steers: mpsc::UnboundedReceiver<claude::Steer>,
 ) {
     let run = text(&claim["run"]["id"]);
     let beat_stop = CancellationToken::new();
@@ -214,6 +215,7 @@ pub async fn execute(
         }
         let driver_config = host.config.clone();
         let driver_autocompact = host.autocompact.load(Ordering::Relaxed);
+        let driver_steer = host.steer.load(Ordering::Relaxed);
         let driver_events = events.clone();
         let driver_cancel = cancel.clone();
         let driver = tokio::spawn(async move {
@@ -226,6 +228,8 @@ pub async fn execute(
                 message,
                 gate,
                 autocompact: driver_autocompact,
+                steer: driver_steer,
+                steers,
                 cancel: driver_cancel,
                 events: driver_events,
             })

@@ -74,6 +74,8 @@ touch exited
         message: "go".into(),
         gate: None,
         autocompact: false,
+        steer: false,
+        steers: mpsc::unbounded_channel().1,
         cancel: CancellationToken::new(),
         events,
     })
@@ -129,6 +131,7 @@ async fn replacement_returns_before_run_teardown() {
             run: "r".into(),
             cancel: cancel.clone(),
             changes,
+            steers: mpsc::unbounded_channel().0,
         },
     );
     let role = AgentHost {
@@ -602,6 +605,8 @@ async fn abort_escalates_to_kill_and_reaps_whole_group() {
         message: "go".into(),
         gate: None,
         autocompact: false,
+        steer: false,
+        steers: mpsc::unbounded_channel().1,
         cancel,
         events,
     })
@@ -790,9 +795,16 @@ async fn library_unreachable_is_warning_and_failed_sync_in_never_syncs_out() {
     );
     let (_send, changes) = mpsc::unbounded_channel();
     use tracing::instrument::WithSubscriber;
-    executor::execute(&host, &c, api, CancellationToken::new(), changes)
-        .with_subscriber(subscriber)
-        .await;
+    executor::execute(
+        &host,
+        &c,
+        api,
+        CancellationToken::new(),
+        changes,
+        mpsc::unbounded_channel().1,
+    )
+    .with_subscriber(subscriber)
+    .await;
     let diagnostic = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
     assert!(diagnostic.contains("WARN"));
     assert!(diagnostic.contains("Library did not sync; run continues"));
@@ -841,4 +853,181 @@ async fn driver_reads_while_library_pull_is_blocked() {
     wait_calls(&server, "complete", 1).await;
     assert_eq!(complete(&server)["status"], "done");
     task.abort();
+}
+
+/// A fake Claude for the steer tests. It checks the replay flag, answers the
+/// handshake, takes the first message, then waits for one steered message and
+/// writes `$turns` after it. `@UUID@` in `$turns` is the steer's uuid.
+fn steer_script(temp: &std::path::Path, turns: &str) -> String {
+    script(
+        temp,
+        &format!(
+            r#"
+case "$*" in *--replay-user-messages*) ;; *) exit 9;; esac
+read init
+printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"initialize"}}}}'
+read mcp
+printf '%s\n' '{{"type":"control_response","response":{{"subtype":"success","request_id":"mcp"}}}}'
+read user
+touch ready
+read steer
+printf '%s\n' "$steer" > steer
+while [ ! -e answered ]; do sleep 0.01; done
+uuid=$(printf '%s' "$steer" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+printf '%s\n' "{turns}" | sed "s/@UUID@/$uuid/g"
+cat > rest
+"#
+        ),
+    )
+}
+
+async fn steered_drive(temp: &std::path::Path, turns: &str) -> (Value, Vec<bool>) {
+    let binary = steer_script(temp, turns);
+    let disk = Disk::new(temp.into(), None);
+    let c = claim("r");
+    let (events, mut receive) = mpsc::channel(16);
+    tokio::spawn(async move { while receive.recv().await.is_some() {} });
+    let (steers, steer_receiver) = mpsc::unbounded_channel();
+    let root = temp.to_owned();
+    let sender = tokio::spawn(async move {
+        wait_file(&root.join("ready")).await;
+        let mut answers = vec![];
+        // The same operation twice, as a retried delivery: written once.
+        for _ in 0..2 {
+            let (answer, answered) = tokio::sync::oneshot::channel();
+            steers
+                .send(claude::Steer {
+                    operation_id: "op-1".into(),
+                    text: "use the Q4 notes".into(),
+                    answer,
+                })
+                .unwrap();
+            answers.push(answered.await.unwrap());
+        }
+        std::fs::write(root.join("answered"), "yes").unwrap();
+        answers
+    });
+    let body = claude::drive(Driver {
+        binary: &binary,
+        disk: &disk,
+        claim: &c,
+        machine: "machine",
+        prompt: "prompt".into(),
+        message: "go".into(),
+        gate: None,
+        autocompact: false,
+        steer: true,
+        steers: steer_receiver,
+        cancel: CancellationToken::new(),
+        events,
+    })
+    .await
+    .unwrap();
+    (body, sender.await.unwrap())
+}
+
+#[tokio::test]
+async fn a_steer_read_during_the_turn_is_written_once_and_the_run_ends_on_its_result() {
+    let temp = tempfile::tempdir().unwrap();
+    let (body, answers) = steered_drive(
+        temp.path(),
+        r#"{\"type\":\"user\",\"uuid\":\"@UUID@\",\"message\":{\"role\":\"user\",\"content\":\"use the Q4 notes\"}}
+{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s\",\"result\":\"Q4 it is\"}"#,
+    )
+    .await;
+    assert_eq!(answers, [true, true]);
+    assert_eq!(body["status"], "done");
+    assert_eq!(body["text"], "Q4 it is");
+    let steer: Value =
+        serde_json::from_str(&std::fs::read_to_string(temp.path().join("steer")).unwrap()).unwrap();
+    assert_eq!(steer["type"], "user");
+    assert_eq!(
+        steer["message"],
+        json!({"role":"user","content":"use the Q4 notes"})
+    );
+    assert!(uuid::Uuid::parse_str(helpers::text(&steer["uuid"])).is_ok());
+    // The retry was not written again.
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("rest")).unwrap(),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn a_steer_read_after_the_answer_keeps_the_run_open_for_its_turn() {
+    let temp = tempfile::tempdir().unwrap();
+    let (body, answers) = steered_drive(
+        temp.path(),
+        r#"{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s\",\"result\":\"first answer\",\"total_cost_usd\":0.001,\"usage\":{\"input_tokens\":5,\"output_tokens\":7}}
+{\"type\":\"user\",\"uuid\":\"@UUID@\",\"message\":{\"role\":\"user\",\"content\":\"use the Q4 notes\"}}
+{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"s\",\"result\":\"second answer\",\"total_cost_usd\":0.003,\"usage\":{\"input_tokens\":3,\"output_tokens\":4}}"#,
+    )
+    .await;
+    assert_eq!(answers, [true, true]);
+    assert_eq!(body["status"], "done");
+    assert_eq!(body["text"], "first answer\n\nsecond answer");
+    assert_eq!(
+        body["usage"],
+        json!({"costUsd":0.003,"inputTokens":8,"outputTokens":11})
+    );
+}
+
+#[tokio::test]
+async fn without_replay_support_a_steer_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let binary = script(
+        temp.path(),
+        r#"
+read init
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"initialize"}}'
+read mcp
+printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"mcp"}}'
+read user
+touch ready
+while [ ! -e answered ]; do sleep 0.01; done
+printf '%s\n' '{"type":"result","subtype":"success","session_id":"s","result":"ok"}'
+cat > rest
+"#,
+    );
+    let disk = Disk::new(temp.path().into(), None);
+    let c = claim("r");
+    let (events, _receive) = mpsc::channel(16);
+    let (steers, steer_receiver) = mpsc::unbounded_channel();
+    let root = temp.path().to_owned();
+    let sender = tokio::spawn(async move {
+        wait_file(&root.join("ready")).await;
+        let (answer, answered) = tokio::sync::oneshot::channel();
+        steers
+            .send(claude::Steer {
+                operation_id: "op-1".into(),
+                text: "hi".into(),
+                answer,
+            })
+            .unwrap();
+        let taken = answered.await.unwrap();
+        std::fs::write(root.join("answered"), "yes").unwrap();
+        taken
+    });
+    let body = claude::drive(Driver {
+        binary: &binary,
+        disk: &disk,
+        claim: &c,
+        machine: "machine",
+        prompt: "prompt".into(),
+        message: "go".into(),
+        gate: None,
+        autocompact: false,
+        steer: false,
+        steers: steer_receiver,
+        cancel: CancellationToken::new(),
+        events,
+    })
+    .await
+    .unwrap();
+    assert!(!sender.await.unwrap());
+    assert_eq!(body["text"], "ok");
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("rest")).unwrap(),
+        ""
+    );
 }

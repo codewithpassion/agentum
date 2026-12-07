@@ -7,6 +7,7 @@ import {
   type DoctorProblem,
   daemonFrameSchema,
   FEATURE_LIBRARY_LIVE,
+  FEATURE_STEER,
   LEASE_SECONDS,
   type RelayFrame,
 } from "@repo/protocol/machine";
@@ -34,6 +35,12 @@ export const PRESENCE_TIMEOUT_MS = LEASE_SECONDS * 1000;
  * column is what says whether a machine is there.
  */
 export const LAST_SEEN_WRITE_MS = 120_000;
+
+/**
+ * How long a steer waits for the daemon's `steer_result`. A daemon that does
+ * not answer in time did not take it, and the message is queued instead.
+ */
+export const STEER_TIMEOUT_MS = 5000;
 
 /** The machine named by the Worker's headers. Both roles of one machine share it. */
 export const IDENTITY_KEY = "identity";
@@ -74,10 +81,21 @@ export interface RelayCoreDeps {
     MachinesService,
     "markOffline" | "markOnline" | "pendingOffers"
   >;
+  /** A fresh id for a steer. Defaults to a random UUID. */
+  newId?: () => string;
   /** Epoch milliseconds. */
   now: () => number;
   sockets: () => RelaySocket[];
+  /** How long a steer waits for its answer. Defaults to `STEER_TIMEOUT_MS`. */
+  steerTimeoutMs?: number;
   storage: RelayStorage;
+}
+
+/** A steer sent to the daemon's sockets and not answered yet. */
+interface PendingSteer {
+  finish: (taken: boolean) => void;
+  /** Sockets that have not answered. */
+  waiting: number;
 }
 
 const logFailure = (what: string, error: unknown) => {
@@ -86,10 +104,15 @@ const logFailure = (what: string, error: unknown) => {
 
 export const createRelayCore = ({
   machines,
+  newId = () => crypto.randomUUID(),
   now,
   sockets,
+  steerTimeoutMs = STEER_TIMEOUT_MS,
   storage,
 }: RelayCoreDeps) => {
+  // In memory: a steer's caller holds the Durable Object awake until it is answered.
+  const steers = new Map<string, PendingSteer>();
+
   const identity = async (): Promise<MachinePrincipal | null> => {
     const stored = await storage.get<{
       machineId: string;
@@ -98,11 +121,11 @@ export const createRelayCore = ({
     return stored ? { kind: "machine", ...stored } : null;
   };
 
-  const takesLibraryFrames = (socket: RelaySocket): boolean => {
+  /** Whether the daemon behind the socket named `feature` in its hello. */
+  const takes = (socket: RelaySocket, feature: string): boolean => {
     const attachment = socket.deserializeAttachment();
     return (
-      isSocketAttachment(attachment) &&
-      attachment.features.includes(FEATURE_LIBRARY_LIVE)
+      isSocketAttachment(attachment) && attachment.features.includes(feature)
     );
   };
 
@@ -267,6 +290,9 @@ export const createRelayCore = ({
       await offerPending(socket, who);
       return;
     }
+    if (frame.type === "steer_result") {
+      answerSteer(frame.id, frame.taken);
+    }
     if ((await heard(at, false)) && (await markOnline(who)) === "revoked") {
       reject(socket);
     }
@@ -320,10 +346,53 @@ export const createRelayCore = ({
   /** Tells the open sockets whose daemon named `library-live` that these paths changed. */
   const announce = (paths: string[]): void => {
     for (const socket of sockets()) {
-      if (takesLibraryFrames(socket)) {
+      if (takes(socket, FEATURE_LIBRARY_LIVE)) {
         send(socket, { paths, type: "library_changed" });
       }
     }
+  };
+
+  /** One socket's answer to a steer. The first `taken` wins; it is refused once every socket said no. */
+  const answerSteer = (id: string, taken: boolean): void => {
+    const pending = steers.get(id);
+    if (!pending) {
+      return;
+    }
+    pending.waiting -= 1;
+    if (taken || pending.waiting <= 0) {
+      pending.finish(taken);
+    }
+  };
+
+  /**
+   * Hands a message to the run working on the daemon, and resolves to whether
+   * the daemon took it. Only a daemon that named `steer` gets the frame. No
+   * such socket, every socket saying no, or no answer within the timeout
+   * resolves false, and the caller queues the message.
+   */
+  const steer = (steered: {
+    operationId: string;
+    runId: string;
+    text: string;
+  }): Promise<boolean> => {
+    const targets = sockets().filter((socket) => takes(socket, FEATURE_STEER));
+    if (targets.length === 0) {
+      return Promise.resolve(false);
+    }
+    const id = newId();
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => finish(false), steerTimeoutMs);
+      const finish = (taken: boolean) => {
+        if (steers.delete(id)) {
+          clearTimeout(timer);
+          resolve(taken);
+        }
+      };
+      steers.set(id, { finish, waiting: targets.length });
+      for (const socket of targets) {
+        send(socket, { ...steered, id, type: "steer" });
+      }
+    });
   };
 
   const cancel = (runId: string): void => {
@@ -348,6 +417,7 @@ export const createRelayCore = ({
     message,
     offer,
     revoke,
+    steer,
   };
 };
 

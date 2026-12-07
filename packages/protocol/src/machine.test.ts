@@ -29,6 +29,8 @@ import {
   relayHelloAckSchema,
   rolesEnrollRequestSchema,
   rolesEnrollResponseSchema,
+  steerResultSchema,
+  steerSchema,
   waitRequestResponseSchema,
 } from "./machine.ts";
 
@@ -45,6 +47,8 @@ const cases: ReadonlyArray<readonly [string, z.ZodType]> = [
   ["offer", offerSchema],
   ["cancel", cancelSchema],
   ["library-changed", libraryChangedSchema],
+  ["steer", steerSchema],
+  ["steer-result", steerResultSchema],
   ["claim-response", claimResponseSchema],
   ["events-request", eventsRequestSchema],
   ["events-response", eventsResponseSchema],
@@ -55,8 +59,14 @@ const cases: ReadonlyArray<readonly [string, z.ZodType]> = [
   ["complete-response", completeResponseSchema],
 ];
 
-const daemonFixtures = ["hello", "ping"];
-const relayFixtures = ["hello-ack", "offer", "cancel", "library-changed"];
+const daemonFixtures = ["hello", "ping", "steer-result"];
+const relayFixtures = [
+  "hello-ack",
+  "offer",
+  "cancel",
+  "library-changed",
+  "steer",
+];
 
 const fixturesDir = new URL("../fixtures/", import.meta.url);
 

@@ -21,13 +21,18 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
+
+/// How long the daemon waits for a run's session to take a steered message.
+/// The relay gives up after 5 s, so this answers first.
+const STEER_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4);
 
 struct Slot {
     run: String,
     cancel: CancellationToken,
     changes: mpsc::UnboundedSender<Vec<String>>,
+    steers: mpsc::UnboundedSender<crate::claude::Steer>,
 }
 #[derive(Default)]
 struct State {
@@ -47,6 +52,9 @@ struct Host {
     /// Whether the installed Claude Code takes `--autocompact`. Set once in
     /// `prerequisites`, so runs never read the version.
     autocompact: Arc<AtomicBool>,
+    /// Whether the installed Claude Code can be steered (`supports_steer`).
+    /// Set once in `prerequisites`, with `autocompact`.
+    steer: Arc<AtomicBool>,
 }
 struct AgentHost {
     instance: String,
@@ -76,6 +84,7 @@ pub fn role(paths: &Paths, name: &str, config: &Config) -> Arc<dyn Role> {
             state: Arc::new(Mutex::new(State::default())),
             idle: Arc::new(Notify::new()),
             autocompact: Arc::new(AtomicBool::new(false)),
+            steer: Arc::new(AtomicBool::new(false)),
         },
         load_error,
         claude_version: Mutex::new("unknown".into()),
@@ -109,12 +118,14 @@ impl Host {
         };
         let cancel = CancellationToken::new();
         let (changes, receiver) = mpsc::unbounded_channel();
+        let (steers, steer_receiver) = mpsc::unbounded_channel();
         state.active.insert(
             slot.clone(),
             Slot {
                 run: run.clone(),
                 cancel: cancel.clone(),
                 changes,
+                steers,
             },
         );
         drop(state);
@@ -144,7 +155,8 @@ impl Host {
                         secrets.insert("machine_credential".into(), json!(host.credential));
                         secrets.insert("run_token".into(), claim["runToken"].clone());
                         api.http.masker = Masker::new(&Value::Object(secrets));
-                        executor::execute(&host, &claim, api, cancel, receiver).await;
+                        executor::execute(&host, &claim, api, cancel, receiver, steer_receiver)
+                            .await;
                     }
                 }
                 Err(error) => tracing::warn!(status = error.status, "Could not claim run"),
@@ -170,6 +182,35 @@ impl Host {
         if !state.active.values().any(|slot| slot.run == run) {
             state.known.remove(run);
         }
+    }
+    /// Hands a message to the session of a run working here. False when the
+    /// run is not working on this daemon, its session refused it, or it did
+    /// not answer in time; the server then queues the message.
+    async fn steer(&self, run: &str, operation_id: String, text: String) -> bool {
+        let sender = self
+            .state
+            .lock()
+            .unwrap()
+            .active
+            .values()
+            .find(|slot| slot.run == run)
+            .map(|slot| slot.steers.clone());
+        let Some(sender) = sender else {
+            return false;
+        };
+        let (answer, answered) = oneshot::channel();
+        let request = crate::claude::Steer {
+            operation_id,
+            text,
+            answer,
+        };
+        if sender.send(request).is_err() {
+            return false;
+        }
+        matches!(
+            tokio::time::timeout(STEER_ANSWER_TIMEOUT, answered).await,
+            Ok(Ok(true))
+        )
     }
     fn cancel_all(&self, stop: bool) {
         let mut state = self.state.lock().unwrap();
@@ -218,6 +259,9 @@ impl Role for AgentHost {
             crate::claude::supports_autocompact(&version),
             Ordering::Relaxed,
         );
+        self.host
+            .steer
+            .store(crate::claude::supports_steer(&version), Ordering::Relaxed);
         *self.claude_version.lock().unwrap() = version;
         Ok(())
     }
@@ -241,7 +285,7 @@ impl Role for AgentHost {
         ))
         .expect("encode hello")
     }
-    fn on_frame(&self, frame: Value, _: Reply) -> Result<()> {
+    fn on_frame(&self, frame: Value, reply: Reply) -> Result<()> {
         match text(&frame["type"]) {
             "offer" => {
                 if let (Some(agent), Some(run)) =
@@ -255,6 +299,22 @@ impl Role for AgentHost {
                 }
             }
             "cancel" => self.host.cancel(text(&frame["runId"])),
+            "steer" => {
+                let host = self.host.clone();
+                tokio::spawn(async move {
+                    let taken = host
+                        .steer(
+                            text(&frame["runId"]),
+                            text(&frame["operationId"]).to_owned(),
+                            text(&frame["text"]).to_owned(),
+                        )
+                        .await;
+                    let answer = json!({"type":"steer_result","id":frame["id"],"taken":taken});
+                    if reply.send(answer).await.is_err() {
+                        tracing::warn!("Steer answer not sent: its socket closed");
+                    }
+                });
+            }
             "library_changed" => {
                 let paths = frame["paths"]
                     .as_array()

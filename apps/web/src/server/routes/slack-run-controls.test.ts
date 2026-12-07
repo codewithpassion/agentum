@@ -544,7 +544,7 @@ test("another member's reply is queued as their own run, never steered into Dom'
   });
 });
 
-test("a reply in the thread of a machine run is queued, because machines do not steer yet", async () => {
+test("a reply in the thread of a machine run is queued when its daemon does not take steers", async () => {
   await installApp(machineAgentId);
   const runId = await liveRun();
 

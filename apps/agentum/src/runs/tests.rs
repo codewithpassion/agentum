@@ -327,6 +327,7 @@ fn host(url: &str, temp: &std::path::Path) -> Host {
         state: Arc::new(Mutex::new(State::default())),
         idle: Arc::new(Notify::new()),
         autocompact: Arc::default(),
+        steer: Arc::default(),
     }
 }
 async fn wait_calls(server: &Server, suffix: &str, count: usize) {
@@ -577,6 +578,10 @@ fn typescript_helper_parity() {
     assert!(crate::claude::supports_autocompact("2.2.0"));
     assert!(!crate::claude::supports_autocompact("2.1.326"));
     assert!(!crate::claude::supports_autocompact("not a version"));
+    assert!(crate::claude::supports_steer("2.1.333 (Claude Code)"));
+    assert!(crate::claude::supports_steer("2.2.0"));
+    assert!(!crate::claude::supports_steer("2.1.332"));
+    assert!(!crate::claude::supports_steer("not a version"));
 }
 
 #[derive(Clone, Default)]
@@ -1781,4 +1786,28 @@ fn live_sync_marks_only_the_platform_server() {
     let mut none = json!({"mcpServers":{}});
     helpers::with_library_synced(&mut none);
     assert_eq!(none, json!({"mcpServers":{}}));
+}
+
+#[test]
+fn merge_results_joins_the_turns_of_a_steered_run() {
+    let one = json!({"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":1}});
+    assert_eq!(crate::claude::merge_results(vec![one.clone()]), Some(one));
+    assert_eq!(crate::claude::merge_results(vec![]), None);
+    let merged = crate::claude::merge_results(vec![
+        json!({"type":"result","subtype":"success","result":"first answer","session_id":"s","total_cost_usd":0.001,"usage":{"input_tokens":5,"output_tokens":7}}),
+        json!({"type":"result","subtype":"success","result":"second answer","session_id":"s","total_cost_usd":0.003,"usage":{"input_tokens":3,"output_tokens":4}}),
+    ])
+    .unwrap();
+    assert_eq!(merged["result"], "first answer\n\nsecond answer");
+    assert_eq!(merged["total_cost_usd"], 0.003);
+    assert_eq!(
+        merged["usage"],
+        json!({"input_tokens":8,"output_tokens":11})
+    );
+}
+#[tokio::test]
+async fn a_steer_for_a_run_not_working_here_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let host = host("http://127.0.0.1:9", temp.path());
+    assert!(!host.steer("absent", "op".into(), "hi".into()).await);
 }
