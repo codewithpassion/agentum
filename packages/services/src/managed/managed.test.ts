@@ -621,7 +621,7 @@ const runEvents = (runId: string) =>
 
 /** What the agent is sent for a run: the input, then the run's task folder. */
 const told = (text: string, runId: string) =>
-  `${text}\n\n${taskFolderNote("pelican", runId)}`;
+  `${text}\n\n${taskFolderNote("pelican", runId, false)}`;
 
 const start = async (
   principal: Principal,
@@ -2890,6 +2890,28 @@ describe("library transfer", () => {
     expect(runRow(runId)?.status).toBe("done");
     expect(gateway.registered[0]?.skills).toHaveLength(20);
     expect(gateway.registered[0]?.system).not.toContain("--url");
+    // Without the skill, the task folder is reached with the library tools only.
+    const [message] = gateway.sessions.get("sesn_1")?.messages ?? [];
+    expect(message).toContain("reached with the library tools");
+    expect(message).not.toContain("/library/agents");
+  });
+
+  test("with the skill, one rule names the /library task folder and the push, and nothing says the folder is off the disk", async () => {
+    withHelper();
+
+    const runId = await finishRun();
+
+    const [message] = gateway.sessions.get("sesn_1")?.messages ?? [];
+    expect(message).toContain(
+      `Save files for the user in /library/agents/pelican/tasks/${runId}/, then push that folder with the library-transfer skill.`
+    );
+    expect(message).toContain(
+      "Files left only on your disk are not attached and are lost when the session ends."
+    );
+    expect(message).not.toContain("not on your disk");
+    const system = gateway.registered[0]?.system;
+    expect(system).toContain("/library/<task folder named in the message>/");
+    expect(system).not.toContain("/workspace/library");
   });
 });
 

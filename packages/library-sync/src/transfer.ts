@@ -11,6 +11,7 @@ import {
   type ManifestStore,
   type SyncRoot,
 } from "./index.ts";
+import { ensureLibraryLink } from "./transfer-link.ts";
 import { createDiskLocal, createFileManifest } from "./transfer-local.ts";
 import { createFetchRemote, type FetchRemote } from "./transfer-remote.ts";
 
@@ -18,10 +19,13 @@ export interface TransferOptions {
   argv: readonly string[];
   env: Readonly<Record<string, string | undefined>>;
   fetch?: typeof fetch;
+  /** Where `/library` is linked to the working copy. Tests set it; by default only the default working copy gets `/library`. */
+  link?: string;
   log: (line: string) => void;
 }
 
 const DEFAULT_DIR = "/workspace/library";
+const LIBRARY_LINK = "/library";
 const LIBRARY_ROUTE = "/api/session/library";
 const TRAILING_SLASHES = /\/+$/;
 const EDGE_SLASHES = /^\/+|\/+$/g;
@@ -255,6 +259,12 @@ export const runTransfer = async (
     if (typeof config === "string") {
       say(`error: ${config}`);
       return EXIT_USAGE;
+    }
+    const link =
+      options.link ?? (config.dir === DEFAULT_DIR ? LIBRARY_LINK : undefined);
+    const linkWarning = link && (await ensureLibraryLink(config.dir, link));
+    if (linkWarning) {
+      say(`warning: ${linkWarning}`);
     }
     const remote = createFetchRemote({
       base: config.base,

@@ -28,8 +28,14 @@ export const LIBRARY_SKILL_NAME = "library-transfer";
 /** The route prefix the helper talks to, under the Worker's origin. */
 export const SESSION_LIBRARY_PATH = "/api/session/library";
 
-/** Where the helper keeps the library copy in the sandbox. */
+/**
+ * Where the helper keeps the library copy in the sandbox. `/workspace` is the
+ * part of the sandbox Anthropic keeps across idle pauses.
+ */
 export const SANDBOX_LIBRARY_DIR = "/workspace/library";
+
+/** The path the agent is told: the helper links it to the copy, so `/library/...` names the same files as in the other runtimes. */
+export const SANDBOX_LIBRARY_PATH = "/library";
 
 const HELPER_PATH = "scripts/library.js";
 const HELPER_COMMAND = `bun /workspace/skills/${LIBRARY_SKILL_NAME}/${HELPER_PATH}`;
@@ -45,7 +51,7 @@ description: Copy files between the workspace library and this sandbox's disk, f
 
 # Library transfer
 
-The workspace library is not on your disk. The library tools read and write text well. Use this skill when you need to move whole files: a library folder you want python, bun or grep to work on, or a file you made here (a PDF, an image, a large CSV) that must reach the library.
+The workspace library is not on your disk until you pull it. The library tools read and write text well. Use this skill when you need to move whole files: a library folder you want python, bun or grep to work on, or a file you made here (a PDF, an image, a large CSV) that must reach the library.
 
 Run the helper with bun. The platform address is in your instructions as the \`--url\` value.
 
@@ -54,9 +60,9 @@ ${HELPER_COMMAND} pull <library path>... --url <address>
 ${HELPER_COMMAND} push [<library path>...] --url <address>
 \`\`\`
 
-\`pull\` copies each library file or folder into ${SANDBOX_LIBRARY_DIR}/<library path>. A file you edited here and did not push is kept, not overwritten.
+\`pull\` copies each library file or folder into ${SANDBOX_LIBRARY_PATH}/<library path>. A file you edited here and did not push is kept, not overwritten.
 
-\`push\` sends your changes under the given library paths back: new and changed files are written, and a file you deleted here is deleted in the library. With no path, it sends everything under ${SANDBOX_LIBRARY_DIR}. A file the library changed meanwhile is not overwritten. Your copy is saved next to it as <path>.conflict-<run>, and the helper says so.
+\`push\` sends your changes under the given library paths back: new and changed files are written, and a file you deleted here is deleted in the library. With no path, it sends everything under ${SANDBOX_LIBRARY_PATH}. A file the library changed meanwhile is not overwritten. Your copy is saved next to it as <path>.conflict-<run>, and the helper says so.
 
 The helper prints what it moved, skipped or could not move, and exits with 1 when any file failed. Files over 10 MB are skipped. Never print or write down $${LIBRARY_TOKEN_ENV}.
 `;
@@ -72,9 +78,9 @@ export const libraryTransferGuidance = ({
   const url = base.replace(TRAILING_SLASHES, "");
   return `# Moving files between the library and your disk
 
-Your sandbox disk is separate from the workspace library. For a file the library tools cannot carry well, use the ${LIBRARY_SKILL_NAME} skill:
-- Before you work on library files with python, bun or grep over many files, run \`${HELPER_COMMAND} pull agents/${slug} --url ${url}\` (or the folder you need). The files appear under ${SANDBOX_LIBRARY_DIR}/.
-- Before you finish a run that made files on your disk for the user, put them in the task folder named in the message, under ${SANDBOX_LIBRARY_DIR}/<that folder>/, and run \`${HELPER_COMMAND} push <that folder> --url ${url}\`. A file left only on your disk is lost.
+The workspace library is on your disk at ${SANDBOX_LIBRARY_PATH} once you pull it, and ${SANDBOX_LIBRARY_PATH}/<path> is how to write a library path there. The ${LIBRARY_SKILL_NAME} skill moves files each way:
+- Before you work on library files with python, bun or grep, run \`${HELPER_COMMAND} pull agents/${slug} --url ${url}\` (or the folder you need). The files appear under ${SANDBOX_LIBRARY_PATH}/, such as ${SANDBOX_LIBRARY_PATH}/agents/${slug}/.
+- Before you finish a run that made files for the user, save them in ${SANDBOX_LIBRARY_PATH}/<task folder named in the message>/ and run \`${HELPER_COMMAND} push <that folder> --url ${url}\`. Files left only on your disk are not attached and are lost when the session ends.
 Small text files are simpler to read and write with the library tools. The helper authenticates with $${LIBRARY_TOKEN_ENV}, which is already set.`;
 };
 
