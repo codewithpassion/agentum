@@ -1,392 +1,442 @@
 # Parallel runs for one agent
 
-Status: design, not built. Written 8 Dec 2026 on branch `parallel-runs` (base `13f06020`).
+Status: design, not built. Written 8 Dec 2026 on branch `parallel-runs` (base `13f06020`). Revised the same day after two reviews (`gpt-6.2-sol`, `gemini-4-neon`). The review notes at the end list what changed and which points I did not take.
 
 ## Why
 
-Today an agent runs one top-level run at a time. On 7 Dec 2026 in production, the CCAU "Admin Chief of Staff" agent got about 11 Slack mentions across 4 threads in 20 minutes. It is a cloud agent with `environment: linux-vm` and an attached computer. Each mention became a run, and each run waited behind the others. Runs take 5 to 11 minutes, so replies came 20 or more minutes late. A follow-up in the same thread steers the live run (HM.4). A mention in a different thread opens a new session, and that session queues behind every other session of the agent.
+Today a cloud agent runs one top-level run at a time. On 7 Dec 2026 in production, the CCAU "Admin Chief of Staff" agent got about 11 Slack mentions across 4 threads in 20 minutes. It is a cloud agent with `environment: linux-vm` and an attached computer. Each mention became a run, and each run waited behind the others. Runs take 5 to 11 minutes, so replies came 20 or more minutes late. A follow-up in the same thread steers the live run (HM.4). A mention in a different thread opens a new session, and that session queues behind every other session of the agent.
 
 Goal: several runs of one agent at once, one per conversation, while each conversation stays in order.
 
+## Scope of the first version
+
+In:
+
+- Cloud agents only, isolate and linux-vm, behind a per-agent limit that defaults to 1.
+- A claim that is exactly today's at limit 1, and a defined admission order above 1.
+- Refill: queued runs start as soon as a slot frees, not at the 60 s sweep.
+- Per-run scratch in the shared VM, and runs that need their own egress run alone.
+- Routines that don't overlap themselves.
+- A desktop lease per run on the attached computer, so runs take turns on the desktop.
+- Several agents may share one computer, with the same lease.
+- The roster, Now panel and settings field for several live runs.
+
+Out, and recorded under "Deferred" with the reviewers' requirements:
+
+- Machine runtime (Rust client). `agents.update` refuses a limit above 1 for `runtime = 'machine'`.
+- Managed runtime. Its session-only claim stays as it is.
+- A display and a browser profile per run on the computer (old phase 2).
+- Browser Run sessions per conversation.
+
 ## The owner's hypothesis, tested
 
-The hypothesis: parallel runs do not need a VM per run. Claude Code runs many sessions in one machine and one file system without trouble. The real shared bottleneck is the browser, so each run gets its own X display and its own browser, and runs share the VM, its files and the library.
+The hypothesis: parallel runs do not need a VM per run. Claude Code runs many sessions in one machine and one file system without trouble. The shared bottleneck is the browser, so each run gets its own X display and browser, and runs share the VM, its files and the library.
 
 What the code says:
 
-1. **The file system part holds.** Shared files are already the design in two places. `durable-vm.ts:14-23` names the VM by agent and says sessions of one agent share it. `vm-port.ts:126-135` and `vm-library-sync.ts:270-313` already make the library syncs of several sessions take turns through a lease. Memory writes are etag-checked and retried (`memory/service.ts:480-514`). The state that really breaks is small and listed in "What conflicts" below. None of it needs a VM per run.
-2. **The browser part holds for the attached computer, with one large catch.** The computer's desktop is one Xvfb per machine (`apps/agentum/src/desktop.rs:387-423`), and every desktop op runs with that one `DISPLAY` (`desktop.rs:275`). A display per run is a small change in the client, because `Desktop` already carries its display number. The catch is the Chromium profile. The wrapper uses one profile per desktop (`packaging/desktop/chromium:8-12`), and that profile holds the logins. Chromium locks a profile to one process, so a browser per run means a profile per run. A fresh profile is logged out, and a copied one loses whatever logins the run itself makes. This is the riskiest part of the design. See "The browser profile".
-3. **The cloud VM has no display at all.** The VM image installs headless Playwright Chromium only, for skills that render pages (`apps/web/container/Dockerfile`, Playwright block). Nothing under `apps/web/src/server/linux-vm/` starts Xvfb or a browser. Headless Chromium started by a command gets a fresh temporary profile each time, so parallel runs in the VM need no display work. The VM's real limits are its size, `standard-1` = 1/2 vCPU, 4 GiB and 8 GB disk (`vm-session.ts:12`; Cloudflare containers limits page), and one shared egress setting (below).
-4. **The cloud "browser" tool is a third browser.** It is Cloudflare Browser Run, one session per agent: `browser_sessions.agent_id` is the primary key (`packages/db/src/schema/agents.ts:83-96`). Two runs would drive one page. It needs a key per session, not a display.
+1. **Sharing the file system holds, with per-run scratch.** `durable-vm.ts:14-23` names the VM by agent, and its comment already says sessions of one agent share it. The library sync lease (`vm-core.ts:721-742`, `withLibraryLock` in `vm-library-sync.ts:278-313`) was written for several sessions. Memory writes are etag-checked and retried (`memory/service.ts:480-514`, from a code survey). What breaks is a short list of shared paths and one shared egress setting (section 4 and 5 below).
+2. **The cloud VM has no display.** The image installs headless Playwright Chromium for skills that render pages (`apps/web/container/Dockerfile`). Nothing in `apps/web/src/server/linux-vm/` starts Xvfb or a browser. A headless Chromium started by a command gets a temporary profile, so it needs no display work.
+3. **The display is on the attached computer, and the hard part there is the profile.** The computer runs one Xvfb per machine (`apps/agentum/src/desktop.rs:387-423`, from a code survey), and every desktop op runs with its `DISPLAY`. The Chromium wrapper `apps/agentum/packaging/desktop/chromium:8-12` uses one profile, which holds the logins, and Chromium locks a profile to one process. A browser per run means a profile per run, which starts logged out or loses the logins the run makes. That is why the first version keeps one desktop and one profile, and lets runs take turns on it.
+4. **The cloud browser tool is a third browser.** It is Cloudflare Browser Run, one session per agent (`browser_sessions`, `packages/db/src/schema/agents.ts:83-96`). Deferred.
 
-So the hypothesis holds, with two corrections. The hard part of the browser is the login state in the profile, not the display. And a display per run only applies to the attached computer, because the VM has none. I have not checked which browser the incident agent's runs actually used. Its config allows the computer desktop, Browser Run and headless Chromium in the VM, and staging should look at its run events before phase 2.
+I have not checked which browser the incident agent's runs used. Its config allows the computer desktop, `computer_exec` (which the prompt tells to start Chromium, see below), Browser Run and headless Chromium in the VM. The staging trial reads its run events first.
 
 ## How runs execute today
 
-### The three claim queries
-
-The one-run rule lives in three claim queries, and they differ.
+### The claim queries
 
 | Runtime | Claim | Agent lane | Session lane | What holds a lane |
 |---|---|---|---|---|
-| Cloud (Pi, isolate or linux-vm) | `claimRun`, `packages/services/src/runs.ts:1601-1715` | yes | yes | `running` or `waiting` (`LIVE`, `runs.ts:266`) |
-| Machine (Rust client) | `claimForMachine`, `packages/services/src/runs/machine-claim.ts:251-300` | yes | yes | `running`, or `waiting` with a lease. A run parked on a question holds neither lane (NV.4, `:265-271`) |
-| Managed (Anthropic Managed Agents) | `claim`, `packages/services/src/managed/service.ts:415-478` | **no** | yes | `running` or `waiting` |
+| Cloud (Pi, isolate or linux-vm) | `claimRun`, `packages/services/src/runs.ts:1601-1715` | yes, with `hasComputer` | yes | `running` or `waiting` (`LIVE`, `runs.ts:266`) |
+| Machine (Rust client) | `claimForMachine`, `packages/services/src/runs/machine-claim.ts:251-300` | yes, no `hasComputer` | yes | `running`, or `waiting` with a lease (NV.4, `:265-271`) |
+| Managed | `claim`, `packages/services/src/managed/service.ts:415-478` | **no** | yes | `running` or `waiting` |
 
-Each cloud and machine claim has two `notExists` clauses:
+The cloud claim is one conditional `UPDATE` with these guards:
 
-- **Sibling** (`runs.ts:1644-1667`, "One running run per agent; a waiting run still holds its agent"): no live run in the same session, and no live top-level run of the same agent.
-- **Older** (`runs.ts:1668-1700`): no older `queued` or `offered` run in the same session, or of the same agent, that a pause does not hold. This makes runs start in creation order across all the agent's sessions.
+- `currentGuestRun(nowIso())` (`runs.ts:1640`)
+- status `queued` or `offered`
+- `pending_files IS NULL`
+- `notHeldByPause(db)`. Wakes, answers and subagents are exempt (`runs/pause-hold.ts:29-57`).
+- **Sibling** (`runs.ts:1644-1667`): no live run in the same session, and no live run of the same agent at `subagent_level = 0`. With `hasComputer` (`runs.ts:1610-1625`: `computer_machine_id` set, or cloud with `environment = 'linux-vm'`), the agent lane covers subagents too.
+- **Older** (`runs.ts:1668-1700`): no older `queued` or `offered` run, not held by pause, in the same session or the same agent lane.
 
-`hasComputer` (`runs.ts:1610-1625`) is true when the agent has `computer_machine_id`, or is a cloud agent with `runtime_config.environment = 'linux-vm'`. For those agents the agent lane covers subagents too, and `subagentUnavailable` refuses to start subagents at all ("they share one computer", `runs.ts:~3605-3612`).
+Sessions can hold runs of several agents. Artifact sessions are unique by `(workspace, external_key)` with no agent (`packages/db/src/schema/sessions.ts:45-47`), and `runs/queries.ts:64-66` finds them without the agent. So the session lane can block a run of agent A behind a run of agent B.
 
-The brief says managed runs follow the same rule. They don't. The managed claim checks the session only (header `managed/service.ts:6-8`, clauses `:434-462`). Managed agents already run several sessions at once, and `managed.test.ts:1404` tests two concurrent sessions of one agent. A managed agent with an attached computer (`attachComputer` allows `cloud` and `managed`, `packages/services/src/machines.ts:969`) can therefore drive one desktop from two runs today. That is an existing bug, and phase 1 below fixes it.
+The brief says managed runs follow the one-run rule. They don't. Managed agents already run several sessions at once (`managed.test.ts:1404`). A managed agent may also have a computer (`attachComputer`, `packages/services/src/machines.ts:969`), so two managed sessions can drive one desktop today. The desktop lease task fixes that.
 
-Other code that assumes one live run per agent:
+Code around the claim that assumes one live run:
 
-- `offerNextWaiting` (`runs.ts:3182-3233`): when a run ends, it offers the oldest waiting run of the agent and the oldest of the session. That is two runs at most.
-- `offerAgainIfFree` (`runs.ts:3241-3256`): offers again only when the agent has no live run.
-- `expireUnclaimedRuns` (`runs.ts:3352-3385`): spares a queued run while any run of its agent is live or ended within the window.
-- The Rust client queues per agent. `offer` uses the agent id as the slot key, and `pump` starts nothing while that slot is busy (`apps/agentum/src/runs.rs:94-118`). Subagents get `subagent:<runId>` slots.
+- `offerNextWaiting` (`runs.ts:3182-3233`): when a run ends, it offers the oldest queued run of the agent or the session, and the oldest of the session.
+- `offerAgainIfFree` (`runs.ts:3241-3256`): offers again when nothing live exists in the agent or the session.
+- `expireUnclaimedRuns` (`runs.ts:3352-3385`): spares a queued run while any run of its agent or session is live or ended in the window.
+- Offers are advisory. A start that loses the claim is dropped. In Pi this happens in `pi-run-start.ts:141-146`, and in the Rust client in `apps/agentum/src/runs.rs:146`, from a review. A run that nobody re-offers waits for the sweep (`STALE_QUEUE_MS = 60_000`, `runs.ts:153`).
 
-There is no unique index or trigger that enforces the rule in D1. `runs_agent_status_idx` is a plain index (`packages/db/src/schema/runs.ts:107`).
+D1 has no unique index or trigger for the rule. `runs_agent_status_idx` is a plain index (`packages/db/src/schema/runs.ts:107`).
 
-### Cloud, isolate (no VM)
+### Cloud, isolate
 
-- One `PiRun` Durable Object per session, addressed by `cloudRunnerName(sessionId)` (`apps/web/src/server/pi-run-port.ts:15-16`). The Pi transcript lives in that object's storage. Two sessions are two objects, so they don't share harness state.
-- `PiRun` keeps "newest run" keys (`RUN_KEY`, `TASK_FOLDER_KEY`, `SKILLS_KEY`, `COMPUTER_KEY`, `NETWORK_KEY` and others, `pi-run.ts:116-142`). They are safe because the session lane allows one live run per session, and that lane stays.
-- Files: Pi's file tools act on the library (R2 plus D1) through `createLibraryEnv`, with cwd `/library/agents/<slug>` (`pi-run.ts:793-815`). The agent home is per agent. The task folder `agents/<slug>/tasks/<runId>` is per run (`packages/db/src/shared.ts:281`), and since `13f06020` input files are copied to `<task folder>/inputs/`.
-- Pi's `write` is an unconditional `writeFile` (`library-env/library-env.ts:807-815`), so the last writer wins. `appendTo` is etag-checked and retried.
+- One `PiRun` Durable Object per session (`pi-run-port.ts:15-16`). The Pi transcript lives there. Its "newest run" keys (`pi-run.ts:116-142`) are safe because a session has one live run.
+- Files go to the library through `createLibraryEnv`, cwd `/library/agents/<slug>` (`pi-run.ts:793-815`). The task folder `agents/<slug>/tasks/<runId>` is per run (`packages/db/src/shared.ts:281`). Since `13f06020`, input files are also copied to `<task folder>/inputs/`.
+- Pi's `write` is last-writer-wins (`library-env.ts:807-815`, from a code survey).
 
 ### Cloud, linux-vm
 
-- The VM is a Cloudflare Sandbox container in the `VmSession` Durable Object, named by **agent id** (`durable-vm.ts:14-23`, `vm-session.ts:38-50`). Every session of the agent reaches the same VM and disk. Pi still runs in the per-session `PiRun`. The VM only runs commands and holds files.
-- Layout (`vm-port.ts:13-32`):
-  - `/workspace/home`: per agent. It is the default cwd and the only folder that is snapshotted.
-  - `/workspace/skills`: per agent. Each run stages into `skills.<runId>` and swaps it in by rename (`vm-workdir.ts:78-112`), which is already written for concurrent sessions.
-  - `/workspace/input`: per agent. Input files land here by name (`vm-workdir.ts:122-140`). Names are made unique within one message only.
-  - `/library` plus `/library.manifest.json`: one working copy and one manifest per VM. Syncs take turns through `lockLibrary` (`vm-core.ts:721-742`; `withLibraryLock`, `vm-library-sync.ts:278-313`). Conflicts become `<path>.conflict-<runId>` copies (W.7).
-- Calls into the VM interleave. `inTurn` serialises only start, checkpoint and sleep (`vm-core.ts:288-293, 450-470`), so two runs' commands run at the same time already.
-- State held once per VM:
-  - `RUN_KEY`: the run a restore or idle snapshot is reported on (`vm-core.ts:47-48, 744-745`). Cosmetic.
-  - `EGRESS_KEY`: the one egress setting (`vm-core.ts:58-59, 586-591`). It is the run that last called `setEgress`. `PiRun.#routeVmEgress` says so (`pi-run.ts:1004-1029`). See "Egress".
-  - The library lease.
-- Snapshots: `checkpoint` at each run's end (`pi-run.ts:1035`, `vm-core.ts:689-712`), and an idle snapshot after `LINUX_VM_IDLE_SECONDS` (default 180 s, `vm-session.ts:11`).
+- The VM is a Sandbox container in `VmSession`, named by **agent id** (`durable-vm.ts:14-23`, `vm-session.ts:38-50`), instance `standard-1` = 1/2 vCPU, 4 GiB, 8 GB disk (`vm-session.ts:12`; Cloudflare containers limits page). Pi runs in each session's `PiRun`. The VM runs commands and holds files.
+- Paths (`vm-port.ts:13-32`):
+  - `/workspace/home`: per agent, the default cwd of commands, the only folder that is snapshotted.
+  - `/workspace/skills`: per agent. `placeSkills` (`vm-workdir.ts:149-179`) stages into `skills.<runId>` and swaps it in. `swapIn` (`vm-workdir.ts:99-135`) renames the old folder aside first, so `/workspace/skills` is missing between the two renames.
+  - `/workspace/input`: per agent. `placeInputFiles` (`vm-workdir.ts:187-199`) writes by name, and names are unique within one message only.
+  - `/tmp`: `createVmEnv` hardcodes `TMP_DIR = "/tmp"` (`vm-env.ts:51`).
+  - Skill scripts: `vmSkillSandbox` writes the skill's files into `/workspace/skills/<skill>` unstaged and runs them with cwd `/workspace/home` (`vm-skill-sandbox.ts:47-59`). It calls `vm.exec` directly, so env set in `createVmEnv` does not reach it.
+  - `/library` and `/library.manifest.json`: one copy and one manifest per VM, synced under the lease. Conflicts become `<path>.conflict-<runId>` (W.7).
+- Library push: every live `PiRun` pushes on each heartbeat, every `HEARTBEAT_MS = 20_000` (`pi-run-core.ts:170, 736-781`, `pi-run.ts:775`). It also pushes at the run's end. A push scans all the run's roots, and the agent root `agents/<slug>` contains every run's task folder (`vm-library-sync.ts:476-499`). So run B pushes run A's half-written task files under B's principal.
+- Calls interleave. `inTurn` serialises start, checkpoint and sleep (`vm-core.ts:288-293`), and every call first awaits `inTurn(start)` (`vm-core.ts:450-458`). A run-end `checkpoint` (`vm-core.ts:689-712`) therefore pauses other runs' new calls, while their running commands keep writing into home.
+- Egress: one setting per VM. `setEgress` stores the run and calls `applyEgress` (`vm-core.ts:586-591`). `applyEgress` only adds intercepts and returns early when the host list is empty (`vm-core.ts:405-415`). `PiRun.#routeVmEgress` calls `setEgress` only when the run has proxy hosts (`pi-run.ts:1004-1029`). So intercepts set for an earlier run stay on a warm VM, still carrying that run's props. `SecretsOutbound` (`apps/web/src/server/secrets-outbound.ts`) resolves secrets through `proxyFor(workspace, agent, host, runId)`, which filters by the run's effective access scope (`secrets.ts:707-733`, `runs/access-scope.ts:24-60`). Access scopes are written on subagent runs (`runs.ts:1251`) and inherited down the parent chain.
 
 ### The attached computer
 
-- A machine enrolled with the computer role runs one desktop per instance. `Desktop::launch` starts Xvfb on `:<n>`, where `n` is the configured display, 90 or the first free number from 90 up (`apps/agentum/src/instance.rs:668-690`). It also starts openbox, a D-Bus session, tint2 and xterm (`desktop.rs:434-511`). A supervisor restarts dead children (`desktop.rs:512-587`).
-- Chromium: the wrapper `packaging/desktop/chromium` uses `<desktop dir>/chromium-profile` with `--password-store=basic`. That is one profile per machine, and it keeps logins across sessions and restarts. Agents start Chromium themselves through `exec` or the desktop. There is no CDP port, VNC or noVNC anywhere.
-- Cloud runs reach the computer through the `MachineRelay` Durable Object, one per machine. The MCP computer tools (`apps/web/src/server/mcp/computer-ports.ts:168-490`) call `relay.computerExec`, `desktopInput`, `desktopScreenshot`, `desktopApp` and file ops. Pi gets `desktop_screenshot` and `request_human_takeover` (`pi-run-computer.ts`). People watch through `/api/machines/:id/desktop/stream` (`routes/desktop.ts`), fed by `viewer-hub.ts`.
-- Desktop lease (`apps/web/src/server/computer-relay-core.ts:74-270`): one lease per machine. Its holder is `{kind: "agent", agentId}` or `{kind: "human", userId}`. `holdsControl` compares agent ids only (`:168-178`), so two runs of one agent both "hold" it. Agent hold idle timeout: 10 min (`AGENT_LEASE_IDLE_MS`, `:79`).
-- Computer frames carry no run id (`packages/protocol/src/computer.ts:129-137, 285-300`). The client's `exec` runs up to `max_concurrent` (default 4) commands in the machine-wide work folder (`computer.rs:105-192`).
-- One agent per computer: `agents_computer_machine_unique` (`agents.ts:77-79`).
+- One desktop per machine, display from 90 up (`apps/agentum/src/instance.rs:668-690`, from a code survey). The prompt for cloud runs says "display :99" (`packages/protocol/src/attachments.ts:212`). Whether every computer actually uses :99 is open question 7.
+- openbox is started through the `apps/agentum/packaging/desktop/openbox` wrapper, and `desktop-session` starts tint2 and xterm. `desktop.rs` does not start them directly.
+- The cloud prompt tells agents to start graphical apps through `computer_exec`, for example `chromium https://example.com &`, and then call `desktop_screenshot` (`packages/protocol/src/attachments.ts:205-215`). So the browser is reached through `exec` as much as through the desktop ops.
+- The desktop lease (`apps/web/src/server/computer-relay-core.ts:74-270`): one lease per machine, in the `MachineRelay` Durable Object. The holder is `{kind: "agent", agentId}` or `{kind: "human", userId}`.
+  - `sameAgent` (`:162-165`) treats a missing agent id on either side as a match.
+  - `decideForAgent` (`:189-228`) sends every non-desktop op, `exec` included, without looking at the agent hold. A human hold refuses everything except `cancel`.
+  - The agent hold has a 10-minute idle timeout (`:79`). After a human hand-back, the lease clears the clipboard (`CLEAR_CLIPBOARD`, `:87-94`).
+- Screenshot callers:
+  - MCP computer ports: `computer-ports.ts:490`, with the agent principal.
+  - Cloud Pi: `pi-run.ts:527-531` passes `{agentId, kind}`.
+  - Managed: `compose.ts:1248-1251` passes `{kind: "agent"}`, with no agent and no run.
+- One agent per computer:
+  - The unique index `agents_computer_machine_unique` (migration `0020_burly_master_mold.sql:23`, schema `agents.ts:77-79`).
+  - `attachComputer` maps the unique violation to `computerTaken` ("That computer already serves another agent", `machines.ts:211-212, 1029-1030`).
+  - I found no filter in the web app. `computerChoices` (`apps/web/src/components/agent/profile/profile-logic.ts:348-368`) lists every computer, and the server error is the only block.
+- Takeover:
+  - `requests.ts:712-727` allows one pending takeover per agent.
+  - `takeover.ts` takes and releases the lease by machine id only (`lease.take(machineId, userId)`, `lease.release(machineId)`).
 
-### Machine runtime (Rust client runs Claude Code)
+### Per agent or per run, today (cloud)
 
-- Claude Code is started per run with stream-json, `--setting-sources=project` and `--strict-mcp-config` (`apps/agentum/src/claude.rs:342-436`). It resumes with `--resume <runtimeRef>` when the session last ran on this machine.
-- Working folder per agent: `<work_root>/<workspace>/<agent>/work` for top-level runs, and `.../subagents/<session>/work` for subagents (`runs/executor.rs:117-126`).
-- At each start it deletes and recreates `.claude`, `inbox` and `tmp`, removes `.mcp.json` and purges private memory files (`executor.rs:129-135`). A second concurrent run would wipe the first run's inbox, tmp and skills.
-- Library copy `<work>/library` with `<work>/library.manifest.json`, read when `Sync` is made and written back (`library.rs:243, 299-322`). Two runs syncing one copy would lose manifest updates.
-- Secrets, the env allowlist, masking and the run token are per run already (`claude.rs:358-430`, `machine-claim.ts:322-372`).
-- No machine-runtime agent has a display.
+| State | Isolate | linux-vm |
+|---|---|---|
+| Harness and transcript | per session (PiRun) | per session (PiRun) |
+| Working folder | library home, per agent | `/workspace/home`, per agent |
+| Task folder | per run | per run in the library, but pushed by every run's sync |
+| Input files | task folder, per run | `/workspace/input`, **per agent** |
+| Temp files | none | `/tmp`, **per agent** |
+| Skills and skill scripts | per session | `/workspace/skills`, **per agent**, with a gap in the swap and unstaged script runs |
+| Library copy and manifest | none (live) | per agent, lease for syncs |
+| Snapshot | none | home, per agent, taken while other commands write |
+| Egress for proxy secrets | per script call | **one per VM, intercepts only added** |
+| Desktop on the attached computer | one per machine, lease per agent | same |
+| Browser Run | one per agent | one per agent |
+| Memory writes | etag plus retry | same |
+| Run token, secrets, masking | per run | per run |
 
-### Managed runtime
+## The design
 
-- One `ManagedPoller` Durable Object per run (`managed/runtime.ts:33-47`). One Anthropic session and its sandbox per Agentum session (`managed_sessions`, `packages/db/src/schema/managed.ts:99-118`). One Anthropic agent per Agentum agent, and one environment per workspace.
-- The library is copied in at start and pushed at the end, with conflict copies (`managed/library-transfer.ts`).
-- Already parallel across sessions, as above.
+### 1. The field
 
-### Per agent or per run, today
+- New column `agents.live_run_limit INTEGER NOT NULL DEFAULT 1`. Migration `00xx_live_run_limit.sql`. It doesn't touch `events`.
+- `MAX_LIVE_RUN_LIMIT = 4` in `packages/db/src/shared.ts`, next to `MAX_LIVE_SUBAGENTS`. Four because of the VM size and the spend overshoot. Raise it after staging.
+- Validation in `agents.update` (`packages/services/src/agents.ts:954`). Each refusal says why:
+  - The limit is 1 to 4.
+  - Above 1 only for `runtime = 'cloud'`. Changing the runtime away from cloud resets it to 1.
+  - Above 1 on a linux-vm agent with a `proxy`-mode secret granted (`secrets.mode`, `packages/db/src/schema/secrets.ts:31`) is refused: every run of that agent needs run-attributed proxy credentials (section 4). Granting a proxy secret to such an agent resets the limit to 1 and says so.
+- Raising the limit triggers a refill (section 3).
 
-| State | Cloud isolate | Cloud linux-vm | Computer | Machine | Managed |
-|---|---|---|---|---|---|
-| Harness and transcript | per session (PiRun) | per session (PiRun) | n/a | per session (Claude `--resume`), stored under the agent's shared cwd | per session |
-| Working folder | library home, per agent | `/workspace/home`, per agent | machine-wide `policy.work` | `work/`, per agent | sandbox, per session |
-| Task folder `agents/<slug>/tasks/<runId>` | per run | per run | n/a | per run (library-live clients) | per run |
-| Input files | per run (task folder) | `/workspace/input`, **per agent** | n/a | `inbox/`, **per agent, wiped at start** | per session |
-| Skills | per session | `/workspace/skills`, per agent, swapped atomically | n/a | `.claude/skills`, **per agent, wiped at start** | per Anthropic agent |
-| Library copy and manifest | none (live) | per agent, with a lease | n/a | per agent, **no lock** | per session |
-| Snapshot | none | home, per agent | n/a | none | n/a |
-| Display and browser | Browser Run, **per agent** | headless Chromium per command, plus Browser Run, **per agent** | **one Xvfb and one profile per machine** | none | none |
-| Memory writes | etag plus retry | same | n/a | same | same |
-| Run token, secrets, masking | per run | per run | n/a | per run | per session token |
-| Proxy egress | per script call (`SecretsOutbound` props) | **one per VM, last setter wins** | n/a | per run | per session |
+### 2. The claim
 
-## What conflicts, and the minimal fix for each
+**At limit 1 the old query runs unchanged.** `claimRun` reads `agents.live_run_limit` first. At 1 it runs today's `UPDATE`, byte for byte, as `claimSerial`. That is the simplest way to guarantee identical decisions, including artifact sessions and every guard. A race with a limit change is harmless: a claim that read 1 is at least as strict as today, and a claim that read 2 checks the limit again inside its `UPDATE`.
 
-### 1. The desktop of the attached computer
+**Above 1, `claimParallel`** keeps every guard of today's query (`currentGuestRun`, status, `pending_files`, `notHeldByPause`, both session clauses) and replaces the two agent-lane clauses with the rules below. Subagent runs of an agent without `hasComputer` skip the agent lane, as today.
 
-There are two steps. The first ships without a client release.
+Definitions, for agent `A` with limit `L`:
 
-**Phase 1: the desktop lease is held per run, so runs take turns on the desktop.** Everything else runs in parallel.
+1. **Session head.** A run `x` is its session's head when `x.status IN ('queued','offered')` and no older `queued` or `offered` run in `x.session_id` is free of a pause hold, from any agent. This is today's session FIFO clause.
+2. **Eligible.** `x` is eligible when all of these hold:
+   - It is a session head.
+   - Its session has no live run of any agent.
+   - `x.pending_files IS NULL`.
+   - `notHeldByPause(x)` and `currentGuestRun(x)` hold.
+   - It is in `A`'s lane: `x.agent_id = A` and (`x.subagent_level = 0` or `hasComputer`).
+3. **Live.** `live(A)` is the number of `A`'s lane runs in `running` or `waiting`. A cloud run waiting on a question keeps its slot, as today.
+4. **Exclusive.** A run is exclusive when `A` is a linux-vm agent and the run or an ancestor has an access scope. That covers subagents (`runs.ts:1251`), which are refused on such agents today. The validation in section 1 keeps proxy-secret agents at limit 1, so this rule is the backstop.
+5. **Rank.** `rank(R)` is the number of eligible runs of `A` older than `R`, by `(created_at, id)`.
 
-- The lease holder becomes `{kind: "agent", agentId, runId}`, and `holdsControl` compares `runId` (`computer-relay-core.ts:168-178`). `computer-ports.ts` already has `principal.runId` (`:207`), so it passes it down.
-- An op from another run of the same agent gets `AGENT_BUSY_MESSAGE` with the wording "Another task of this agent is using the desktop. Try again in a minute." The tool result tells the model to wait and retry.
-- The lease ends when its run ends. `completeRun` and the reaper call a new `relay.releaseDesktop(machineId, runId)`. The idle backstop drops from 10 min to 2 min for agent holds. That idle timeout is open question 3.
-- `exec` stays outside the lease, as today: `decideForAgent` sends any non-desktop op without checking the agent hold (`computer-relay-core.ts:189-228`). Commands of two runs run side by side in the machine's work folder. They also inherit the desktop's `DISPLAY` (`computer/runner.rs:189`), so a command can open Chromium on the shared desktop around the lease. Phase 1 accepts that gap. The computer tool descriptions tell the agent to use the desktop ops for anything on screen. Phase 2 closes it by giving `exec` the run's own display.
-
-This fixes the managed bug above, and it may be enough for the incident, if most Slack mentions need no browser. Measure that on staging before phase 2 (rollout step 3).
-
-**Phase 2: one display and one browser per run, in the Rust client.**
-
-- **Allocation.** A `DesktopPool` holds the base desktop (today's display, for people and the logged-in profile) and up to `run_displays` run desktops. A run desktop is made on the first desktop op that names a run id, not at claim, because most runs never touch the desktop. Its display number is the first free one from `base + 10` (for example `:100`, `:101`), using the same lock-file checks as `instance::free_display` (`instance.rs:668-690`).
-- **Processes.** Each run desktop runs Xvfb at 1280x800x24 with its own Xauthority cookie, plus openbox. No tint2 and no xterm. Its state goes in `<state>/desktop/runs/<runId>/`: `Xauthority`, `chromium-profile/` and `pids.json`.
-- **Ports.** None. The client drives the desktop with xdotool and screenshots through `DISPLAY`, and nothing uses CDP. If CDP is added later, the port is `9222 + (display - 100)`, bound to loopback.
-- **Profile.** See the next section.
-- **Protocol.** Every desktop op and `exec` request gets an optional `run_id` (`packages/protocol/src/computer.ts`; `apps/agentum/src/wire.rs`). The client routes an op with a `run_id` to that run's desktop, and gives `exec` that desktop's `DISPLAY` and `XAUTHORITY`. The computer hello gets a capability `run_displays: number` (0 or absent means phase 1 behaviour). The server sends `run_id` only to clients that announce it.
-- **Lease.** Phase 2 needs no agent lease. A run holds its own desktop. A human takeover holds that one run's desktop, so the lease is keyed by display.
-- **Viewer.** `/api/machines/:id/desktop/stream?run=<runId>` streams that run's display. Without `run`, it streams the base desktop. The takeover card in the Now panel links to the run's stream.
-- **Cleanup.**
-  - The relay sends `{op: "run_ended", run_id}` when a run reaches a final state. The client sends TERM, then KILL after 5 s, and deletes the folder.
-  - Backstop: a run desktop with no op for 15 min is stopped.
-  - At startup the client sweeps `<state>/desktop/runs/*`. It kills recorded pids whose start time still matches, which is the same check as `computer/runner.rs:103-121`, then deletes the folders.
-- **Crash handling.** Children get `PR_SET_PDEATHSIG` as today (`desktop.rs:336-343`). The supervisor restarts a dead Xvfb or openbox of a run desktop with the same backoff. When the client restarts, the sweep runs and the next op makes a new run desktop. The run sees a fresh, empty desktop, and the tool result says so.
-- **Cap.** `run_displays` defaults to 3. It is set at enrol and in the service config, and capped at 6. When the pool is full, an op returns `desktop_busy`: "All 3 run desktops are in use. Try again shortly." The cap is the owner's machine budget. Chromium takes very roughly 300 MB to 1 GB per instance. That number is not measured here, and staging should measure it.
-
-### 2. The browser profile (the riskiest part)
-
-Chromium locks a user data dir to one process, so two browsers cannot share the logged-in profile. The options:
-
-| Option | Logins at start | Logins made during the run | Risk |
-|---|---|---|---|
-| A. Copy the base profile into the run desktop at first use, and throw it away at the end | yes | lost | The copy must not run while a browser writes the base profile. With `--password-store=basic` the cookie key is the same, so a copy can be read. |
-| B. Copy at start, copy cookies and Login Data back at the end | yes | kept, last run to end wins | Two runs that both refresh a session token overwrite each other. A torn SQLite copy if not done carefully. |
-| C. A fresh empty profile per run | no | lost | Every site needs a login: useless for this agent. |
-| D. One browser, a window per run, one display | yes | kept | Screenshots and input cross runs. Rejected. |
-
-Proposal: **A, plus an explicit promote.**
-
-- The base profile belongs to the base desktop. People log in there through a takeover of the base desktop, as they do today.
-- A run desktop starts with a copy of the base profile. The client copies only while no Chromium has the base profile open; it checks with `pgrep` on `--user-data-dir`, as the wrapper does. It leaves out `Singleton*`, `Cache`, `Code Cache` and `GPUCache`.
-- When a person logs in during a run takeover, the takeover end asks "Keep this login for future tasks?". Yes copies `Cookies`, `Login Data` and `Local Storage` back into the base profile, with the base browser closed.
-- Session cookies that a site refreshes during a run are lost when the run ends. Sites with short sessions will ask for logins more often. This must be tested on staging with the real CCAU sites before phase 2 ships to production. If it fails, the fallback is phase 1, where the base desktop and profile are shared and runs take turns.
-
-### 3. Browser Run (cloud browser tool)
-
-`browser_sessions` is keyed by `agent_id`, so two runs drive one page. Key it by session instead:
-
-- Primary key `(agent_id, session_id)`.
-- Migration: recreate the table, then copy existing rows with the session of each agent's newest run, or drop them, since a stale row is normal (`agents.ts:83-86`).
-- `packages/services/src/browser/service.ts` looks the row up by the run's session.
-
-Browser Run allows 200 concurrent browsers per account on Workers Paid (Cloudflare limits page, Aug 2026). A cap of 4 runs per agent fits under that.
-
-### 4. Working folders
-
-The owner's Claude Code model holds. Runs share the agent's home folder and see each other's files, as two Claude Code sessions in one repo do. Only the per-run scratch must split.
-
-- **Cloud linux-vm:**
-  - Input files go to `/workspace/input/<runId>/` (`vm-workdir.ts:122-140`). The message note names that folder.
-  - Commands get `TMPDIR=/workspace/tmp/<runId>`, which is removed at run end.
-  - Home stays shared.
-- **Machine:**
-  - `inbox/<runId>/` and `tmp/<runId>/`. A run removes its own folders at its end, and the start step removes only folders of runs that are no longer live, which the claim response can list.
-  - `.claude/skills` is written by staging plus rename, like the VM.
-  - `.mcp.json` removal stays.
-  - Claude Code's own session store is per cwd and handles several sessions, which is the owner's point.
-- **Isolate:** nothing to change. The task folder is per run already.
-
-### 5. The library copy and the snapshot with two writers
-
-- **VM:** no change. The lease (`withLibraryLock`) already serialises syncs, W.7 makes conflict copies, and the manifest is per working copy. W.7's log notes that the lease was never contended live (`docs/tasks/W.7-library-sync-vm.md`, log 2026-10-18). Add a contended test (below).
-- **VM snapshot:** `checkpoint` at one run's end snapshots home while another run may be writing. The snapshot is best effort today and is taken again at idle, so a torn file in one snapshot is fixed by the next. Note it in the prompt as "other tasks of yours may be writing here". There is a cost: `checkpoint` runs inside `inTurn`, and every VM call first awaits `inTurn(start)` (`vm-core.ts:450-458`), so each run-end snapshot pauses the other runs' VM calls for as long as it takes. The `ms` on `workspace.snapshot` events measures it. If it is long, PR.5 lets calls on a running, prepared VM skip the turn.
-- **Machine:** add a per-agent async mutex in the client around every sync in and out. Read the manifest inside the lock, not once in `Sync::new`. That is the same rule as the VM lease, inside one process. With it, the `library_changed` fan-out to every active slot (`runs.rs:318-328`) is harmless.
-- **Isolate:** Pi's `write` is last-writer-wins. That is the same as two people editing one file, and the task folders keep most writes apart. No change in this spec. Making Pi's `edit` send the etag is a separate fix.
-
-### 6. Memory
-
-No change. Runs can't write under `agents/<slug>/memory/` with file tools (`library.ts:166-172`). The memory service writes with etags and retries 3 times (`memory/service.ts:480-514`). A run sees memory as it was at launch, so parallel runs don't see each other's new notes until their next run. That is acceptable, and it says so in the prompt line above.
-
-### 7. Egress in the VM: keep scoped runs serial
-
-The VM has one egress setting. `setEgress` intercepts the proxied hosts with `SecretsOutbound` props for one run (`vm-session.ts:96-104`). `proxyFor` filters secrets by that run's access scope through `effectiveRunScope` (`secrets.ts:707-733`, `runs/access-scope.ts:24`). With two live runs of different scopes, one run's requests carry the other run's scope, and the audit names the wrong run. That could fail closed or fail open.
-
-Today only subagent runs get an access scope (`runs.ts:1251`), and subagents are refused on linux-vm agents, so this rule changes nothing for Slack mentions. It guards the day subagents are allowed there.
-
-Minimal rule: on a linux-vm agent, a run with an access scope (`runs.access_scope` not null on it or an ancestor) never shares the VM. It starts only when no other agent-lane run is live, and no other run starts while it is live. Runs without a scope all resolve to the same agent grants, so sharing the egress is safe for them. The only wrong part left is the audit's run id, which is open question 5.
-
-The claim rule reads the column, so it also covers any later writer of `access_scope`.
-
-### 8. VM size
-
-Four runs share 1/2 vCPU and 4 GiB on `standard-1`. `instance` is a `container.start()` argument (`vm-session.ts:67-72`), so it can come from the agent. Proposal: an agent with a limit above 1 starts its VM as `standard-2` (1 vCPU, 6 GiB). That only takes effect on the next cold start of the VM. See open question 4.
-
-## The scheduling change
-
-### The field
-
-- New column `agents.live_run_limit INTEGER NOT NULL DEFAULT 1`, plus migration `00xx_live_run_limit.sql`.
-- Allowed values: 1 to `MAX_LIVE_RUN_LIMIT = 4`, in `packages/db/src/shared.ts` next to `MAX_LIVE_SUBAGENTS`.
-- Why 4: the VM size, the spend overshoot below, and the computer cap of 3 run desktops plus the base desktop. Raise it once staging numbers are in.
-- With the default of 1, every claim decides exactly as today (the reduction is proved below, and a test checks it).
-- The managed claim does not read the field in this spec. Managed agents stay as they are today, parallel by session. Open question 1.
-
-Validation in `agents.update` (`packages/services/src/agents.ts:954`), with the reason shown to the user:
-
-- Machine runtime: a value above 1 needs a client that announces `X-Daemon-Features: parallel-runs`.
-- An attached computer: allowed in phase 1, since runs take turns on the desktop.
-- `attachComputer` (`machines.ts:969`) and changing the runtime keep the value and re-run these checks.
-
-### The claim conditions
-
-Below, `R` is the run being claimed, `A` its agent, and `lane(x)` means `x.agent_id = R.agent_id AND (x.subagent_level = 0 AND R.subagent_level = 0 OR hasComputer)`, which is today's agent-lane predicate. `LIVE_FOR_RUNTIME` is `status IN ('running','waiting')` for cloud. For machine it is `status = 'running' OR (status = 'waiting' AND lease_until IS NOT NULL)`, unchanged.
-
-Cloud `claimRun` and `claimForMachine` become:
+Claim `R` above limit 1 when `R` is eligible and all of these hold:
 
 ```sql
-UPDATE runs SET status='running', ... WHERE id = :R
-  AND status IN ('queued','offered') AND pending_files IS NULL AND notHeldByPause(R)
-  -- 1. session lane: unchanged
-  AND NOT EXISTS (SELECT 1 FROM runs s WHERE s.session_id = R.session_id AND LIVE_FOR_RUNTIME(s))
-  AND NOT EXISTS (SELECT 1 FROM runs o WHERE o.session_id = R.session_id
-                  AND o.status IN ('queued','offered') AND notHeldByPause(o)
-                  AND (o.created_at, o.id) < (R.created_at, R.id))
-  -- 2. agent lane: a count against the limit, replacing the agent half of both notExists
-  AND ( NOT lane_applies(R)            -- a subagent of an agent without a computer: no agent lane, as today
-        OR
-        (SELECT count(*) FROM runs l WHERE lane(l) AND LIVE_FOR_RUNTIME(l))
-      + (SELECT count(DISTINCT o.session_id) FROM runs o
-          WHERE lane(o) AND o.status IN ('queued','offered') AND notHeldByPause(o)
-            AND o.session_id <> R.session_id
-            AND (o.created_at, o.id) < (R.created_at, R.id)
-            AND NOT EXISTS (SELECT 1 FROM runs b WHERE b.session_id = o.session_id AND LIVE_FOR_RUNTIME(b))
-            AND NOT heldByRoutine(o))      -- a routine fire that part 4 holds back takes no slot
-      < (SELECT live_run_limit FROM agents WHERE id = R.agent_id) )
-  -- 3. a scoped run on a linux-vm agent runs alone (cloud claim only)
-  AND NOT ( isLinuxVm(A) AND EXISTS (SELECT 1 FROM runs l WHERE lane(l) AND LIVE_FOR_RUNTIME(l)
-                                     AND (l.access_scope IS NOT NULL OR R.access_scope IS NOT NULL)) )
-  -- 4. a routine never overlaps itself
-  AND NOT heldByRoutine(R)
-
--- heldByRoutine(x): x was started by a routine or dream trigger, and another run of that trigger is live
---   x.actor_kind = 'trigger'
---   AND EXISTS (SELECT 1 FROM triggers g WHERE g.id = x.actor_id AND g.kind IN ('routine','dream'))
---   AND EXISTS (SELECT 1 FROM runs t WHERE t.actor_kind = 'trigger' AND t.actor_id = x.actor_id
---               AND t.id <> x.id AND LIVE_FOR_RUNTIME(t))
+-- no exclusive run of A is live
+NOT EXISTS (SELECT 1 FROM runs l WHERE lane(l) AND l.status IN ('running','waiting') AND exclusive(l))
+-- no older eligible exclusive run of A is waiting: younger runs stop so it can drain the lane
+AND NOT EXISTS (SELECT 1 FROM runs o WHERE eligible(o) AND exclusive(o) AND (o.created_at, o.id) < (R.created_at, R.id))
+-- an exclusive run starts only on an empty lane, at the front
+AND (NOT exclusive(R) OR (live(A) = 0 AND rank(R) = 0))
+-- the oldest eligible runs fill the free slots
+AND live(A) + rank(R) < (SELECT live_run_limit FROM agents WHERE id = R.agent_id)
 ```
 
-What each part does:
+`eligible`, `exclusive` and `lane` are one SQL builder in a new `packages/services/src/runs/claim-eligibility.ts`, shared with the offers.
 
-- **Part 1** keeps one live run per session and FIFO inside a session. A same-thread Slack follow-up still steers a cloud run (`steerSessionRun`, `runs.ts:2809-2850`) or queues behind it on other runtimes, as HM.4 decided.
-- **Part 2** counts live runs plus the queued runs ahead of `R` that could start now. "Could start now" means the run is in another session, that session has no live run, and no pause holds it. Each such session counts once. Older runs whose own session is busy don't block `R`, which removes the head-of-line blocking that caused the incident. A run waiting on pending Slack files still counts as ahead, as today. Files land in seconds.
-- **Part 3** is the egress rule. A queued scoped run counts as ahead, so younger runs keep their place behind it and it gets its turn when the lane drains to zero. That is slower, but scoped runs on VM agents can't occur yet (section 7).
-- **Part 4** is new. A routine whose fire is still running doesn't start a second copy. `routines.ts:575-603` starts each fire in a new session, so without part 4 a slow routine on a parallel agent would overlap itself. It applies to `routine` and `dream` triggers only (`packages/db/src/schema/triggers.ts:18-48`). HTTP triggers also start runs with actor kind `trigger` (`triggers.ts:643-662`), and they stay parallel, because a webhook may fire many times for separate items. Held routine fires don't count as ahead, so three queued fires of one routine can't block a Slack mention. Check that `runs.actor_kind` is `trigger` for routine runs; the routine passes a `trigger` principal (`routines.ts:575-580`) and `startRun` copies the actor kind (`runs.ts:1255`), but I did not run it.
+What this does:
 
-Reduction at limit 1: part 2 needs `live = 0 AND ahead = 0`. With no live lane run, no session of a lane run has a live run, so the session exclusion inside `ahead` is empty. `count(DISTINCT ...) = 0` is the same as `NOT EXISTS`. The `o.session_id <> R.session_id` rows are covered by part 1. Part 3 only blocks when a lane run is live, and at limit 1 part 2 already blocks then. Part 4 is the same: a trigger belongs to one agent, so a live run of the same trigger is a live lane run of this agent, which part 2 already counts. So at limit 1 the whole condition equals today's. `runs-parallel.test.ts` checks this against the old query.
+- Runs start oldest eligible first, in a window of `L - live(A)` slots. An older run that can't start now, such as a follow-up behind a busy session, a download, a pause hold or another agent's run in an artifact session, takes no slot and doesn't block younger runs. That removes the head-of-line blocking from the incident. It is a deliberate change from today's strict agent FIFO, and it only applies above limit 1.
+- A run that needs the VM alone is never passed. Once it is the oldest eligible run of the lane, nothing younger starts, the lane drains, and it starts.
+- D1 runs one `UPDATE` as one write, so the counts and the claim can't race, the same property today's `notExists` relies on.
 
-The proof assumes a session holds runs of one agent. `sessions.agent_id` (`packages/db/src/schema/sessions.ts:20`) makes that true. The oracle test still includes subagent sessions and a team-room session.
+### 3. Offers and refill
 
-D1 runs a single `UPDATE` as one write, so the count and the update can't race (the same property the current `notExists` relies on).
+Both offer functions use the claim's eligibility, so they never offer a run that the claim would refuse.
 
-`hasComputer` stays as the definition of `lane` for subagents. On computer and VM agents, subagents count toward the limit. `subagentUnavailable` (`runs.ts:~3605`) still refuses subagents on those agents in this spec. Lifting it is a follow-up once phase 2 lands.
+- `offerNextWaiting(run)` (`runs.ts:3182`):
+  - If the agent's limit is 1, keep today's code.
+  - Above 1, select up to `L - live(A)` eligible runs of `A`, oldest first, through `claim-eligibility.ts`, and offer each.
+  - Also offer the head of the ended run's session if it is eligible. That head can belong to another agent in an artifact session, and that agent's own limit applies when it claims.
+- `offerAgainIfFree(run)` (`runs.ts:3241`): above limit 1, the test is "the run's session has no live run **and** `live(A) < L`". At limit 1 keep today's OR test, which is what it does now.
+- Call `offerNextWaiting` after each of these:
+  - a terminal state (existing)
+  - `parkRun` (`runs.ts:2242`)
+  - pending files resolved (`runs.ts:~3154`, existing path through `offerAgainIfFree`)
+  - spend resume (`spend.ts:434`)
+  - an agent's limit raised in `agents.update`
+- `expireUnclaimedRuns` (`runs.ts:3352`): above limit 1, spare a queued run only while its session has a live run or `live(A) >= L`. Otherwise an unclaimable run would be spared forever while the agent stays busy. At limit 1 keep today's clause.
 
-### Code that must change with the claim
+### 4. Egress: runs that need their own egress run alone, and `setEgress` replaces
 
-- `offerNextWaiting` (`runs.ts:3182`): offer up to `limit - live` session heads, oldest first, plus the session's own head. Today it offers one agent head.
-- `offerAgainIfFree` (`runs.ts:3241`): "free" means the agent's live lane count is below the limit, or the session has no live run.
-- `expireUnclaimedRuns` (`runs.ts:3352`): leave as is. It spares more runs than needed when the agent is below its limit, which only delays the expiry of a run that is stuck for another reason.
-- The Rust client (`runs.rs:94-118`): the offer frame gets `slots` (the agent's limit). The client runs up to `slots` top-level runs per agent. An older client ignores the field and stays serial, which is safe.
-- `subject.ts:46-67` ("That agent is busy with a run that is waiting on this one"): refuse only when the target agent is at its limit.
+The VM has one egress setting, and its intercepts carry one run's props. Two rules follow.
 
-### What stays the same
+- **Who shares.** Runs of an agent with no proxy secret, and with no access scope, resolve to the same grants, so they can share the VM. Proxy-secret agents stay at limit 1 (section 1). Scoped runs are exclusive (section 2), and the drain barrier gives them the VM to themselves.
+- **`setEgress` replaces.** Today `applyEgress` only adds, and an empty host list is skipped. Change `setEgress` and `applyEgress` (`vm-core.ts:405-415, 586-591`) so that the stored egress replaces the old one. Intercepts for hosts that are no longer listed are removed, and an empty list clears them all. `#routeVmEgress` (`pi-run.ts:1004-1029`) calls `setEgress` even when the run has no proxy hosts.
+  - If the Sandbox container has no call that removes an intercept, the VM must restart before an exclusive run that needs other grants starts. That is a container destroy after a checkpoint. Check the `@cloudflare/sandbox` API in the task.
+- A run's commands can outlive the run. Commands time out at `MAX_EXEC_TIMEOUT_MS = 600_000` (`vm-env.ts:46`). So the drain barrier waits until the VM has no command in flight (`busy === 0` in `vm-core.ts`) before the exclusive run changes egress. `VmSession` gets `idle(): Promise<void>` for that.
 
-- Subagent cap: `MAX_LIVE_SUBAGENTS = 5` per parent run (`shared.ts:101`, `runs.ts:1157-1183`). An agent at limit 4 could have 20 live subagents. Accept that for now. A per-agent subagent cap is open question 6.
-- Pause holds: `notHeldByPause` stays in every clause. `refuseIfPaused` and `refuseIfWorkspaceOver` stay at start (`runs.ts:862-898`).
-- Lease reaping: per run (`runs.ts:3471-3512`). No change.
-- Spend caps are checked at the end of a run only (`enforceCap`, `spend.ts:294`). With N parallel runs, an agent can overshoot its weekly cap by up to N runs' cost instead of one. This spec accepts that and says it in the setting's help text. A mid-run check is open question 2.
+### 5. VM isolation per run
 
-## Slack, Stop, Needs you and the desk
+The shared home stays shared, as in the owner's Claude Code model. Two runs can edit one file in home, and the last write wins, as two Claude Code sessions in one repo would. Only per-run scratch moves:
 
-Already per run or per session, so no change is needed:
+- **Input files:** `/workspace/input/<runId>/` in `placeInputFiles` (`vm-workdir.ts:187-199`), and the note in the first message names that folder.
+- **Temp files:** `TMPDIR=/workspace/tmp/<runId>` for every command.
+  - Set it in `createVmEnv` (`vm-env.ts:51`) and in `vmSkillSandbox` (`vm-skill-sandbox.ts:47-59`), which calls `vm.exec` directly.
+  - `mkdir` the folder before the first command.
+  - Remove it and the input folder on every terminal state, from the same events listener as the desktop release (section 6).
+  - `/workspace/tmp` is outside home, so a VM restart loses it, as today's scratch.
+- **Skill scripts:** `vmSkillSandbox` stages the skill's files under `/workspace/tmp/<runId>/skill-run/<skill>/` and runs them from there. It no longer writes into `/workspace/skills/<skill>`.
+- **Skills folder:** no gap in the swap. `placeSkills` writes `/workspace/skills.<runId>` and then points a symlink at it, `ln -sfn skills.<runId> /workspace/skills.next && mv -T /workspace/skills.next /workspace/skills`. `mv -T` of a symlink is one `rename(2)`. A folder that no live run points at is removed at the end of a run. This needs `/workspace/skills` to become a symlink once, on the first new-style start. The task handles the old real folder.
+- **Library push:** `syncLibraryOut` (`vm-library-sync.ts`) leaves out `agents/<slug>/tasks/<otherRunId>/` for every run id but its own. So a run publishes only its own task folder, plus shared paths in home.
+- **Lost lease:** `withLibraryLock` renews with `.catch(() => undefined)` (`vm-library-sync.ts:299-301`). If a renewal answers false, the sync stops before its next remote write and the run logs it.
+- **Checkpoint:** `checkpoint` waits while `busy > 0`, up to a bound, then snapshots. A run-end snapshot then doesn't catch a half-written file from another run's command. While it waits it holds no turn, so other calls go on. If the bound passes, it skips. The idle snapshot takes over, and the skip is reported on the `workspace.snapshot` event.
+- **Prompt:** the VM prompt says "Other tasks of yours may run in this VM at the same time. Keep scratch in `$TMPDIR` and your task folder."
 
-- Slack thread status and the Stop button are stored on the run (`runs.slack_status_*`, `runs.slack_stop_message`; `slack/status.ts`, `slack/run-stop.ts`). Each thread gets its own status line and its own Stop.
-- Steer or queue is decided by session (`runningRunOf(session)`, `runs.ts:2783-2800`; Slack passes `steer`, `slack.ts:586-596`).
+### 6. The desktop lease per run
+
+Runs take turns on the one desktop. A human hold blocks every run, and every agent, on that computer, as today.
+
+- **Principal.** `ComputerPrincipal` of kind `agent` gets `runId`. All three screenshot callers pass `{kind: "agent", agentId, runId}`:
+  - `computer-ports.ts:490`, which has `principal.runId` (`:207`)
+  - `pi-run.ts:527-531`, from the stored run
+  - managed `desktopScreenshot` (`managed/service.ts:182, 1266`, `compose.ts:1248-1251`), which gets the run passed in
+- **Matching.** `holdsControl` stops treating a missing id as a match.
+  - A holder with `runId` matches only the same `agentId` and `runId`.
+  - An asker without `runId` never matches a holder that has one.
+- **Old leases.** `StoredLeaseSchema` (`computer-relay-core.ts:124-138`) keeps `runId` optional, so a lease stored before the change still loads. A stored holder without `runId` matches by `agentId`, as today, until it ends or idles out.
+- **`computer_exec`.** It counts as a desktop op while another run, or another agent, holds the desktop: it is refused with the busy message. When the desktop is free, `exec` runs without taking the lease, as today. That leaves a gap: a command can start Chromium while the desktop is free, and another run can then take the lease. Open question 3 asks whether `exec` should take the lease on computers with a desktop. File ops (`file_get`, `file_put`) stay outside the lease.
+- **Busy message.** "Another task is using this computer's desktop. Try again in a minute." The tool result says to wait and retry.
+- **Release.** One `events.onAppend` listener in `compose.ts`, next to `takeover.onEvent` (`compose.ts:1199`). On `run.finished`, `run.failed`, `run.cancelled`, `run.interrupted`, `run.limit_reached` and `run.repeat_stopped` for a run of an agent with a computer, it calls a new `relay.releaseDesktop(machineId, {agentId, runId})`. That releases only when the stored holder matches exactly. This covers Stop, `cancelOwnedRun` (`runs.ts:3026`), the reaper, repeat stops and managed runs, without giving `runs.ts` a relay dependency.
+- **Idle backstop.** The agent hold idles out after 2 minutes instead of 10 (`AGENT_LEASE_IDLE_MS`).
+
+What carries from one holder to the next:
+
+- The desktop itself: open windows, Chromium tabs and the page each tab is on, form contents, the open-files state of any app.
+- The Chromium profile: cookies, logins, history and downloads.
+- The clipboard. It is cleared only after a person hands back (`CLEAR_CLIPBOARD`), not between agent runs.
+
+The prompt tells the agent this. The next run may find the previous run's windows open, and it should not trust a page it didn't open. Whether to clear the clipboard between agent holders is open question 4.
+
+### 7. Several agents on one computer
+
+With the lease per run, agents take turns on the desktop exactly as runs do. So the one-agent rule can go.
+
+- **Migration:** `DROP INDEX agents_computer_machine_unique`, and remove it from `agents.ts:77-79`. A plain index on `computer_machine_id` stays for lookups.
+- **Service:** `attachComputer` (`machines.ts:969-1030`) drops the unique-violation mapping and `computerTaken`. The permission check stays as it is: `authorize(user, "machines.attach", agent)` (`machines.ts:95, 974-979`). It checks the agent and not the machine, so any member allowed to attach can put an agent on a computer another agent already uses. Open question 8 asks whether the machine's owner should also have to agree.
+- **Web app:** I found no UI filter. `computerChoices` lists every computer, and the only block was the server error. The computer card says "Shared with N other agents" when others use it. The machines page lists every agent on a computer, not one. Search `computerMachineId` in `apps/web/src/components` for the spots that assume one agent (the map editor, the agent room Now panel).
+- **Logins are shared.** Agents on one computer share its Chromium profile, so its cookies and logins, its downloads and its open windows. The attach dialog says so: "Agents on this computer share its browser and its logins."
+- **Takeover requests.**
+  - The pending takeover check moves from per agent to per computer (`requests.ts:712-727`): one pending takeover per machine. A person can only take one desktop at a time, and a second request on the same machine would point at the same screen.
+  - A second request while one is pending gets "A person is already being asked to take over this computer. Wait for that to finish." The run retries after the hand-back.
+  - `takeover.ts` stays keyed by machine. The hand-back releases the human hold, and the next agent run takes the desktop through the lease.
+  - Needs you shows one takeover item per machine.
+
+### 8. Routines don't overlap themselves
+
+Prevent it at fire time in `routines.ts`, not in the claim SQL. Dreams write `dream_runs`, not `runs` (`dream/run.ts:627`), so they need nothing.
+
+- In the routine fire path (`routines.ts:~562-603`), before `startRun`, look for a run of this routine (`actor_kind = 'trigger'`, `actor_id = routine id`) in `queued`, `offered`, `running` or `waiting`.
+- If one exists and the agent's limit is above 1, skip this slot the way a paused agent's slot is skipped (`advance({})`, `result.skipped`).
+- At limit 1, keep today's behaviour, where fires queue.
+- HTTP triggers (`triggers.ts:643-662`) are unchanged. A webhook may fire once per item, and parallel runs are what it wants.
+
+### 9. Slack, Stop, Needs you and the desk
+
+No change needed. These are per run or per session already (from a code survey; re-check the lines in the task):
+
+- Slack status and the Stop button live on the run (`runs.slack_status_*`, `runs.slack_stop_message`).
+- Steer or queue is decided by session (`runningRunOf`, `runs.ts:2783`; `steerSessionRun`, `runs.ts:2810`; Slack passes `steer` at `slack.ts:587-588`). A steer needs the same delegated person, and a follow-up with files queues (`runs.ts:2759`, from a review). Those rules don't change.
 - Run tokens, guest access and the library audience are per run.
-- Desk lanes, the rail's working list, the agents table and the map list runs, so they show more rows.
-- "is thinking…" goes up as soon as the Slack event arrives (`slack.ts:597-603`), even while the run is queued. Parallel runs make that more often true. No queue notice exists, and this spec adds none.
+- Desk lanes, the rail and the map list runs.
+- Each waiting run is its own Needs you item. Takeovers become one per machine (section 7).
 
 Needs a change:
 
 - **Roster card** (`packages/services/src/roster.ts`):
-  - `runFacts` (`:79`) keeps one running, one waiting and one starting run per agent. Change it to keep counts.
-  - `activityFor` (`:189`) checks the newest run's `failed` or `interrupted` status before checking for active runs. Put active first.
-  - The status line reads "Working on 3 tasks" with the newest title, and "Waiting on you (2)" when two runs wait.
-- **Agent room Now panel**: `activeRun` (`components/agent/room/now/now-logic.ts:34`) picks one run, and `use-now.ts` loads one. Show a row per live run, with its step, takeover card and a link to its own desktop stream in phase 2.
-- **Profile header**: `waitingRunOf` (`agent-profile.ts:241`, `.limit(1)`) shows one waiting run. Show the count and link the oldest.
-- **Needs you**: each waiting run is already its own item through `desk.railSources`. No change. Check that two takeover requests of one agent show as two items.
-- **Move-agent guard** (`agents.ts:1108-1124`, `assertNoLiveRun`): names one run. Name the count.
+  - `runFacts` (`:79`) keeps one run per status. Keep counts.
+  - `activityFor` (`:189`) checks a failed newest run before active runs. Put active first.
+  - The status line reads "Working on 3 tasks".
+- **Now panel:** `activeRun` (`apps/web/src/components/agent/room/now/now-logic.ts:34`) shows one run. List each live run.
+- **Profile header:** `waitingRunOf` (`agent-profile.ts:241`, `.limit(1)`) shows one waiting run. Show the count.
+- **Move guard:** `assertNoLiveRun` (`agents.ts:1108`) names one run. Name the count.
 
-## What stays serial, and why
+### 10. Kept unchanged
 
-- **One session, one live run.** A Pi conversation takes one turn at a time, and `PiRun`'s "newest run" keys assume it (`pi-run.ts:116-142`). The same goes for a Claude Code `--resume` session and an Anthropic session.
-- **A scoped run on a linux-vm agent.** The VM has one egress setting (section 7).
-- **The base desktop and its profile.** One person or one run at a time, as today. In phase 1 that is every desktop use. In phase 2 it is only the base desktop and promoting logins.
-- **VM start, checkpoint and idle sleep** (`inTurn`, `vm-core.ts:288`). They are short and already serialised.
-- **Library syncs of one working copy.** They take turns through the lease (VM) or the new mutex (machine).
-- **Routines against themselves** (part 4).
-- **Subagents of computer and VM agents.** They stay refused for now.
+- `refuseBusyAncestor` (`runs/subject.ts:46-67`). Relaxing it deadlocks. Two runs of A hand off synchronously to B, B hands back to A, and A's slots fill with runs that wait on A's queued children. It also runs outside the claim, so it reserves nothing.
+- The subagent cap per parent run (`MAX_LIVE_SUBAGENTS = 5`). Subagents stay refused on computer and VM agents (`subagentUnavailable`, `runs.ts:~3605`).
+- Pause holds and their exemptions for wakes, answers and subagents.
+- Lease reaping per run (`reapExpiredLeases`, `runs.ts:3472`).
+- Spend caps, checked at the end of a run. With N live runs an agent can pass its weekly cap by up to N runs, and a workspace by the sum of its agents' limits. The setting's help text says so. The cap is a soft pause.
 
-## Migration and rollout
+## What stays serial
 
-1. **Migration:** add `agents.live_run_limit` with default 1, and rebuild `browser_sessions` with its new key. Neither touches `events`, so the trigger rules in CLAUDE.md don't apply. Run `bun run generate` and commit `migrations/meta/`.
-2. **Ship with every agent at 1.** Nothing changes in behaviour. Deploy to staging, then production.
-3. **Staging:**
-   - Make a staging copy of the CCAU agent: cloud, linux-vm, a computer on a staging machine, and a Slack app.
-   - Set its limit to 3.
-   - Send 4 mentions in 4 threads, plus a follow-up in one thread. Check that 3 start at once, the fourth starts when one ends, and the follow-up steers.
-   - Record how many of the runs touch the desktop. That decides whether phase 2 is needed.
-   - Measure VM CPU and memory with `standard-1` and `standard-2`.
-4. **Production:** turn the limit on for the CCAU agent only, through the agent's settings. There is no global flag, because the field is the flag. Watch for a week: Slack reply latency, `library.conflict` events, desktop busy errors and spend.
-5. **Phase 2:** release the client with `run_displays`, enable it on the CCAU computer, and test the profile copy against the real sites before it handles live work.
+- One live run per session. Pi, Claude Code and Anthropic sessions take one turn at a time, and `PiRun`'s "newest run" keys assume it.
+- Exclusive runs (scoped runs) on a linux-vm agent, and every run of a linux-vm agent with proxy secrets.
+- The desktop of a computer: one run of one agent at a time, or one person.
+- VM start, checkpoint and idle sleep.
+- Library syncs of one working copy, under the lease.
+- A routine against itself, above limit 1.
+- The machine and managed runtimes, unchanged in this version.
 
-## Tests
+## Deferred, with the reviewers' requirements
 
-| File | What it checks |
-|---|---|
-| `packages/services/src/runs-parallel.test.ts` (new) | For a table of states, the new claim at limit 1 decides like a copy of today's query kept in the test as an oracle. Limit 3: 3 sessions start, the 4th waits and starts when one ends. A queued follow-up in a busy session doesn't block another session. Pause holds. A waiting cloud run holds a slot. A scoped run on a linux-vm agent runs alone. A routine never overlaps itself. Subagents of a computer agent count toward the limit. |
-| `packages/services/src/runs/machine-claim.test.ts` | The same, for the machine claim, including that a lease-less waiting run frees its slot (NV.4). |
-| `packages/services/src/runs.test.ts` | `offerNextWaiting` offers up to the free slots. `offerAgainIfFree` fires below the limit. |
-| `packages/services/src/agents.test.ts` | `live_run_limit` validation: range, the machine client feature, `attachComputer` re-check. |
-| `packages/services/src/routines.test.ts` | Two fires of a slow routine on a limit-3 agent: the second waits. |
-| `packages/services/src/runs/subject.test.ts` | The busy-ancestor refusal only applies at the limit. |
-| `packages/services/src/roster.test.ts` | Counts. Active before failed. |
-| `apps/web/src/components/agent/room/now/now-logic.test.ts` | Several live runs listed. |
-| `apps/web/src/server/computer-relay-core.test.ts` | The lease is per run. A second run of the same agent gets busy. Run end releases. Idle backstop. |
-| `packages/services/src/browser/service.test.ts` | Two sessions of one agent get two Browser Run sessions. |
-| `apps/web/src/server/linux-vm/vm-workdir.test.ts` | Input files of two runs with the same name don't collide. |
-| `apps/web/src/server/linux-vm/vm-library-sync.test.ts` | Two syncs contend for the lease. The second waits, then reads the manifest the first wrote. |
-| `apps/agentum/src/runs/tests.rs` | `slots` = 2 runs two runs of one agent at once. No `slots` stays serial. Per-run `inbox` and `tmp` survive another run's start. |
-| `apps/agentum/src/library.rs` tests | Two syncs of one copy under the mutex lose no manifest entry. |
-| `apps/agentum/src/desktop.rs` tests (phase 2) | The pool allocates `:100` and `:101`, refuses past the cap, cleans up on `run_ended`, and the startup sweep kills stale pids. Profile copy leaves out lock and cache files. |
+### Machine runtime (old PR.7)
 
-## Task breakdown
+`agents.update` refuses a limit above 1 for machine agents until this lands. Requirements:
 
-Each task is sized for one dispatcher round in this repo (S, M, L as in `docs/tasks/`). The order is the dependency order. 3, 4 and 5 can run in parallel after 1.
+- Announce the capability in `DaemonHello` and store it in `machines.capabilities` (`apps/agentum/src/wire.rs:47`). A per-call `X-Daemon-Features` header is not enough. Enforce it at hello, at reconnect replay (`machines.ts:1044`) and at claim.
+- Re-check the limit when `machineId` changes (`agents.ts:940-942`).
+- The client's per-agent slot (`runs.rs:94-118`) takes the agent's limit from the offer.
+- `inbox`, `tmp` and `.claude/skills` are wiped at every start (`runs/executor.rs:129-135`). They need per-run paths.
+  - `Disk` has no rename (`apps/agentum/src/files.rs:41-117`), and the agent-user sudo rules have no `mv` (`privilege/agent.rs:124-169`).
+  - The prompt's tmp text (`runs/helpers.rs:129`) changes too.
+- Library:
+  - Syncs of one copy need a mutex and a manifest read inside it.
+  - Sync-out skips other runs' task folders.
+  - One watcher per agent instead of one per run (`executor.rs:155-171, 250-254`).
+  - Stop writing when a lease is lost.
+- `purge_private` removes the whole copy when it can't walk it (`library.rs:218-226`), which a second run would feel.
+- Define the drain when a limit is lowered or a client downgrades.
+- The machine claim has no `hasComputer` in its lane, so `claim-eligibility.ts` needs a machine variant.
 
-| Id | Title | Size | Depends on |
+### Managed runtime
+
+It already runs sessions in parallel. Applying `live_run_limit` to it would serialise managed agents at the default of 1. It stays session-only. The desktop lease task covers its one real hazard.
+
+### A display and a profile per run (old phase 2)
+
+Only after the staging trial shows the shared desktop is the bottleneck. Requirements:
+
+- **Allocation.** The client owns it, with a run generation. The run id goes through request, viewer, input, clipboard, takeover and release. That means `routes/desktop.ts`, `machines/lease.ts`, `takeover.ts` and the pending-takeover rule in `requests.ts:712-727`.
+- **Display env.** A request's env must not override the run display's `DISPLAY` and `XAUTHORITY`. Today the desktop env is applied first (`computer/runner.rs:188-189`).
+- **Desktop processes.**
+  - A D-Bus session per display, with short socket paths. Agent apps use D-Bus (`desktop.rs:281-296, 472-511`), and Unix socket paths have a length limit near 100 bytes.
+  - Start openbox directly. The `packaging/desktop/openbox` wrapper starts tint2 and xterm.
+- **Cleanup.** `exec` children run in their own `setsid` session (`runner.rs:200`). Killing Xvfb and openbox leaves Chromium running, so kill by `--user-data-dir`.
+- **Profiles.**
+  - Keep one persistent profile as the default.
+  - Per-run copies need the base browser closed, not a `pgrep` check, which races.
+  - The copy includes `Default/Network/Cookies` with its WAL file, IndexedDB and Session Storage.
+  - Promoting logins back clobbers unrelated logins, so defer it.
+- **Isolation.** All displays run under one executor identity. Separate displays give routing, not isolation.
+- **Capacity.** Measure Chromium memory per instance before picking the cap.
+
+### Browser Run per conversation
+
+`browser_sessions.session_id` already holds the Cloudflare Browser Run session id (`agents.ts:87-96`, `browser/service.ts:114, 149`). So the key change is:
+
+- Rename the column to `browser_session_id`, and add `conversation_session_id` with a foreign key to `sessions`.
+- Move the table out of `agents.ts`. Referencing `sessions` from there would be a circular import.
+- Drop old rows.
+- Serial agents (limit 1) keep the per-agent row, and parallel agents get clean sessions.
+- Serialise attach-launch-upsert per key, and fence URL updates by browser id.
+- Plan the account quota: 200 concurrent browsers on Workers Paid, per the Browser Run limits page.
+
+## Rollout
+
+1. Ship the migration (`live_run_limit` and the dropped computer index) and the code with every agent at 1. Nothing changes at 1: the claim runs the old query, and the other changes are either per run (scratch paths, lease ids) or only active above 1.
+2. Staging:
+   - Read the CCAU agent's production run events first, to see which browser surface its runs use: desktop ops, `computer.exec`, Browser Run or none.
+   - Make a staging copy of it with a computer.
+   - Set the limit to 2.
+   - Send 4 mentions in 4 threads, plus a follow-up in one thread. Check that 2 start, the rest refill at once, and the follow-up steers.
+   - Measure queue delay, reply latency, VM CPU and memory, disk, `library.conflict` events, desktop busy refusals and spend.
+   - Then try 3.
+3. Production: set the limit on the CCAU agent only. The field is the flag.
+
+## Tasks
+
+Each task is small enough for one dispatcher round. 1 comes first; after it, 2, 3, 4, 5 and 6 can run in parallel; 7 needs 1, and 8 needs all.
+
+| Id | Title | Size | Tests |
 |---|---|---|---|
-| PR.1 | `agents.live_run_limit`, the cloud and machine claim conditions, `offerNextWaiting`, `offerAgainIfFree`, the scoped-VM and routine rules, `runs-parallel.test.ts` with the limit-1 oracle | L | |
-| PR.2 | The setting: `agents.update` validation, tRPC, MCP `update_agent` (`packages/mcp/src/tools/admin.ts`), the agent settings field with the spend warning, and the `subject.ts` refusal | M | PR.1 |
-| PR.3 | Desktop lease per run in `computer-relay-core.ts`, release at run end, 2-min idle backstop. Fixes managed agents with a computer today | M | |
-| PR.4 | Browser Run session per session: table rebuild and service lookup | M | |
-| PR.5 | VM per-run input folder and `TMPDIR`, the prompt line about other tasks, the contended lease test | S | |
-| PR.6 | Roster card, Now panel, profile header and move guard for several live runs | M | PR.1 |
-| PR.7 | Rust client: `slots` per agent, `parallel-runs` feature header, per-run `inbox` and `tmp`, staged skills, library sync mutex | L | PR.1 |
-| PR.8 | Staging trial with the CCAU copy (rollout step 3), and the go or no-go for phase 2 | S | PR.1-PR.6 |
-| PR.9 | Rust client phase 2: `DesktopPool`, `run_id` on computer frames, `run_displays` capability, profile copy and promote, per-run viewer stream | L | PR.3, PR.8 |
-| PR.10 | VM instance size from the agent's limit | S | PR.8 |
+| PR.1 | `live_run_limit` column, `claimSerial` (today's query, untouched) and `claimParallel` with `claim-eligibility.ts` | M | `packages/services/src/runs-parallel-claim.test.ts` (new). Limit 1: a table of states, including an artifact session with two agents, subagent sessions, pause-exempt wakes, guest runs and pending files, gives the same decision as a frozen copy of today's query. Limit 2 and 3: oldest eligible first, a busy-session follow-up doesn't block, a pending-files run takes no slot, an artifact session head of another agent takes no slot, an exclusive run is never passed and starts on an empty lane, a live exclusive run blocks others, concurrent claims through the D1-compatible entry point never exceed the limit. |
+| PR.2 | Offers and refill: `offerNextWaiting`, `offerAgainIfFree` (AND), `expireUnclaimedRuns`, refill after park, files, resume and limit raise | M | `packages/services/src/runs.test.ts`: two runs finish at once and both slots refill; a lost offer is re-offered by the next refill; ineligible heads are skipped; at limit 1 the old behaviour holds. `packages/services/src/spend.test.ts`: resume refills. |
+| PR.3 | Routine overlap at fire time | S | `packages/services/src/routines.test.ts`: above limit 1 a fire skips while the last run is queued, running or waiting; at limit 1 fires queue as today; HTTP triggers unchanged (`packages/services/src/triggers.test.ts`). |
+| PR.4 | Egress: exclusive runs, the proxy-secret validation, `setEgress` replaces and clears, drain on `idle()` | M | `apps/web/src/server/linux-vm/vm-core-egress.test.ts`: replace removes old hosts, an empty list clears, a restart re-applies the stored egress. `packages/services/src/agents.test.ts`: proxy secret keeps limit 1, granting one resets it. `runs-parallel-claim.test.ts` covers the barrier. |
+| PR.5 | VM isolation: per-run input and `TMPDIR` in both exec paths, staged skill scripts, symlink skills swap, sync-out skips other task folders, lost-lease stop, deferred checkpoint, prompt line | M | `apps/web/src/server/linux-vm/vm-workdir.test.ts`: same-name inputs of two runs; concurrent `placeSkills` never shows a missing folder. `vm-skill-sandbox.test.ts`: two runs of one skill don't share files; `TMPDIR` is set. `vm-env.test.ts`: `TMPDIR`. `vm-library-sync.test.ts`: another run's task folder is not pushed; a lost renewal stops writes; two syncs contend. `vm-core.test.ts`: checkpoint waits for `busy` and skips after the bound. |
+| PR.6 | Desktop lease per run: `runId` on all three screenshot paths and the ports, exact matching, old stored leases, `exec` refused while another holds, release listener, 2-min idle | M | `apps/web/src/server/computer-relay-core.test.ts`: a second run is refused for desktop ops and `exec`; a missing `runId` never matches; a stored lease without `runId` loads; release only for the exact holder. `apps/web/src/server/compose` listener test (new `desktop-release.test.ts`): each terminal event releases, including cancel and repeat stop. `packages/services/src/managed/managed.test.ts`: the screenshot carries the run. |
+| PR.7 | Several agents per computer: drop the index, `attachComputer`, one pending takeover per machine, computer card text, the "shared logins" note | M | `packages/services/src/machines.test.ts`: two agents attach one computer. `packages/services/src/requests.test.ts`: a second takeover on the same machine is refused, on another machine it is allowed. `packages/services/src/takeover.test.ts`: hand-back frees the desktop for the other agent. `apps/web/src/components/agent/profile/profile-logic.test.ts`: the shared note. |
+| PR.8 | Setting and UI: `agents.update` validation and refill, tRPC, MCP `update_agent` (`packages/mcp/src/tools/admin.ts`), the settings field with the spend note, roster, Now panel, profile header, move guard | M | `packages/services/src/agents.test.ts`: range, cloud only, runtime change resets. `packages/mcp/src/tools/admin.test.ts`. `packages/services/src/roster.test.ts`: counts, active before failed. `apps/web/src/components/agent/room/now/now-logic.test.ts`: several runs. |
+| PR.9 | Staging trial (rollout step 2), go or no-go for production and for the deferred display work | S | Written up in the task log. |
 
 ## Open questions and risks
 
-1. **Managed agents.** Apply `live_run_limit` to the managed claim too? Then the default would have to be "no limit" for managed agents, or the migration would serialise them. This spec leaves managed alone, and PR.3 fixes the one real hazard (a shared desktop).
-2. **Spend overshoot.** Up to N runs past the weekly cap. Is that acceptable at N = 4, or does PR.1 need a mid-run spend check?
-3. **The desktop idle backstop in phase 1.** At 2 minutes, a run that pauses to think may lose the desktop between two clicks. At 10 minutes, one run can block the others for 10 minutes. Staging decides.
-4. **VM size.** Is `standard-2` enough for 3 or 4 runs that each run Playwright Chromium? Cost goes up for every awake minute.
-5. **Egress audit.** Unscoped runs share the egress, so credential audits name the last run that set it, not the run that made the request. Per-request attribution would need a per-run proxy inside the VM. Out of scope.
-6. **Subagents.** An agent at limit 4 can have 20 live subagents. Add a per-agent cap?
-7. **Profile freshness (risk).** Option A drops cookies a site refreshes during a run. Sites with short sessions may log the agent out more often. This is the assumption most likely to fail.
-8. **Cloud waiting runs hold a slot.** A cloud run parked on a question keeps its slot, unlike the machine runtime after NV.4. Do the same for cloud? Not in this spec, because it changes behaviour at limit 1.
-9. **Prompt effects.** Two runs that edit the same file in home don't know about each other. The prompt line helps. Whether models handle it well is unproven.
-10. **Snapshot stalls.** Each run-end checkpoint pauses every other run's VM calls (section 5). With 3 or 4 runs, that happens often.
-11. **Unverified here:** whether Pi's `edit` sends an etag, Chromium memory per instance, and which browser the incident agent used. Citations I took from code surveys and did not re-read myself: the memory service and `library-env`, `desktop.rs` and `claude.rs` beyond the lines quoted, `roster.ts`, the Now panel and the Slack status files. Re-check those line numbers when a task starts.
+1. **VM size.** Four runs on 1/2 vCPU and 4 GiB. `instance` is a `container.start()` argument (`vm-session.ts:67-72`), so a parallel agent could start `standard-2`. Decide after staging.
+2. **Spend overshoot.** Up to N runs past the cap per agent, and the sum of limits per workspace. Accept it at N = 4, or add a mid-run check?
+3. **`exec` and the lease.** A command can start Chromium while the desktop is free, and another run can then take the lease. Should `exec` take the lease on computers with a desktop? That makes all computer work serial across runs.
+4. **Clipboard between agent holders.** It is cleared after a person, not after an agent. Clear it at every hand-over?
+5. **Removing intercepts.** If the Sandbox container can't remove an HTTPS intercept, PR.4 needs a VM restart before a run with other grants. That restart takes a checkpoint and a cold start.
+6. **Shared home writes.** Two runs editing one file in home: last write wins. The prompt line helps. Whether models cope is unproven.
+7. **Display number.** The prompt says `:99` (`attachments.ts:212`). The client picks from 90 up. Check that they agree on real computers.
+8. **Who may share a computer.** Attaching checks the agent only. Sharing a computer shares its logins, so should attaching to a computer that already serves another agent also need that agent's owner or an admin?
+9. **Unverified here:** whether Pi's `edit` sends an etag, the Chromium memory per instance, and the line numbers marked "from a code survey" or "from a review". Re-check them when a task starts.
+
+## Review notes
+
+What changed from the first draft:
+
+- The scope is cloud only. Machine, managed, per-run displays and Browser Run moved to "Deferred".
+- At limit 1 the old query runs unchanged. Above 1 the claim is defined as head, eligibility, then rank, with a drain barrier for exclusive runs.
+- `currentGuestRun` and every guard are kept.
+- Offers share the claim's eligibility, `offerAgainIfFree` uses AND, and refill covers park, files, resume and limit raise.
+- `refuseBusyAncestor` is kept.
+- Routine overlap moved to fire time in `routines.ts`. The dream clause is gone, because dreams don't use `runs`.
+- Egress: proxy-secret agents stay at 1, `setEgress` replaces and clears, and the drain waits for in-flight commands.
+- VM isolation now covers both exec paths, the skill sandbox, the skills swap gap, other runs' task folders in sync-out, the lost lease and checkpoint deferral.
+- The desktop lease now covers all three screenshot callers, has no wildcard match, loads old stored leases, releases through an events listener, gates `exec`, and states what carries across holders.
+- New section: several agents per computer.
+- Factual fixes:
+  - Sessions can span agents.
+  - The machine claim has no `hasComputer`.
+  - The prompt tells agents to start Chromium through `computer_exec`.
+  - tint2 and xterm come from the openbox wrapper.
+  - The wrapper path is `apps/agentum/packaging/desktop/chromium`.
+  - `vm-workdir.ts` line numbers are corrected.
+  - `browser_sessions.session_id` is the Browser Run id.
+  - One pending takeover per agent.
+
+Points I did not take, and why:
+
+- **gpt #7, per-run writable copies of the library published with etag checks.** That is a new sync model. The owner's model is a shared home, like Claude Code sessions in one repo. I kept the shared home and closed the concrete leak instead: sync-out skips other runs' task folders, and a lost lease stops writes. Two runs editing the same home file is accepted as last-write-wins, with conflict copies against the remote (open question 6).
+- **gpt #1, bind each VM request to a run identity.** That needs a per-run proxy inside the VM. I made the runs that need distinct grants run alone instead, which is enough for unscoped, proxy-free agents like the pilot.
+- **gpt #2, keep parallel computer use off until it works with managed runs.** PR.6 threads the run through the managed screenshot path too. With that, the lease is correct for managed runs, so it doesn't need to wait.
+- **gpt #8, a separate `HOME` per run.** Commands share `HOME=/root` and the default cwd. Installs and caches there are meant to persist across runs (`vm-core.ts` `INSTALL_PREFIX`). Per-run scratch covers the real collisions.
+- **gpt #5, choose strict FIFO.** I chose oldest-eligible-first above limit 1, because strict FIFO is exactly the head-of-line blocking of the incident. Strict FIFO stays at limit 1.
+- **gemini 1.3, put routine runs in the claim with FIFO.** Replaced by the fire-time skip, as the coordinator asked. It is simpler and can't strand a Slack run.
+- **gemini 2.4, clean temp and input folders on every terminal state.** Taken, through the release listener. Restarts lose them anyway, since `/workspace/tmp` is outside home.
