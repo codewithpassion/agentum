@@ -10,10 +10,11 @@ import type {
 } from "@repo/protocol/computer";
 
 /**
- * Who a computer request acts for. An agent with no `agentId` matches any
- * agent, because one computer serves one agent. The Worker sets it from the
- * run or the signed-in user, never from anything a client sent, because the
- * desktop lease is decided on it.
+ * Who a computer request acts for. An agent names its run, so runs of one
+ * agent, and of agents sharing the computer, take turns on the desktop; an
+ * agent with no `agentId` or `runId` matches no holder that has one. The
+ * Worker sets it from the run or the signed-in user, never from anything a
+ * client sent, because the desktop lease is decided on it.
  */
 export type ComputerPrincipal =
   | { kind: "agent"; agentId?: string; runId?: string }

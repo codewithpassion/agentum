@@ -54,7 +54,7 @@ import { ulid } from "ulidx";
 import { z } from "zod";
 import { authorize, ForbiddenError } from "./authz.ts";
 import { hashedToken, hashToken, toBase64Url } from "./crypto.ts";
-import { isUniqueViolation, ServiceError } from "./errors.ts";
+import { ServiceError } from "./errors.ts";
 import type { EventsService } from "./events.ts";
 import { requireUser } from "./guards.ts";
 import type {
@@ -125,6 +125,8 @@ export type AuthenticateRole = MachineRole;
 /** A machine row as the services hand it out. Never carries the credential hash. */
 export interface MachineRecord {
   capabilities: Record<string, unknown>;
+  /** How many agents use this machine as their computer. They share its desktop and its logins. */
+  computerAgentCount: number;
   /** What the computer client sent in its hello. Null before it first connects. */
   computerCapabilities: Record<string, unknown> | null;
   computerLastSeenAt: string | null;
@@ -184,8 +186,12 @@ const rolesOf = (row: MachineRow): MachineRole[] => [
   ...(row.computerStatus === null ? [] : (["computer"] as const)),
 ];
 
-const toRecord = (row: MachineRow): MachineRecord => ({
+const toRecord = (
+  row: MachineRow,
+  computerAgentCount: number
+): MachineRecord => ({
   capabilities: capabilitiesSchema.parse(JSON.parse(row.capabilities)),
+  computerAgentCount,
   computerCapabilities:
     row.computerCapabilities === null
       ? null
@@ -207,9 +213,6 @@ const toRecord = (row: MachineRow): MachineRecord => ({
   status: row.status,
   workspaceId: row.workspaceId,
 });
-
-const computerTaken = () =>
-  new ServiceError("conflict", "That computer already serves another agent");
 
 const requireMachine = (
   principal: Principal,
@@ -665,12 +668,28 @@ export const createMachinesService = ({
       kind: MACHINE_KIND,
       workspaceId: principal.workspaceId,
     });
-    const rows = await db
-      .select()
-      .from(machines)
-      .where(eq(machines.workspaceId, principal.workspaceId))
-      .orderBy(asc(machines.name), asc(machines.id));
-    return rows.map(toRecord);
+    const [rows, users] = await Promise.all([
+      db
+        .select()
+        .from(machines)
+        .where(eq(machines.workspaceId, principal.workspaceId))
+        .orderBy(asc(machines.name), asc(machines.id)),
+      db
+        .select({
+          agents: sql<number>`count(*)`,
+          machineId: agents.computerMachineId,
+        })
+        .from(agents)
+        .where(
+          and(
+            eq(agents.workspaceId, principal.workspaceId),
+            isNotNull(agents.computerMachineId)
+          )
+        )
+        .groupBy(agents.computerMachineId),
+    ]);
+    const counts = new Map(users.map((row) => [row.machineId, row.agents]));
+    return rows.map((row) => toRecord(row, counts.get(row.id) ?? 0));
   };
 
   /**
@@ -964,7 +983,8 @@ export const createMachinesService = ({
   /**
    * Gives a cloud or managed agent a computer to drive, or takes it away with
    * `null`. The computer is a machine of this workspace that has the computer
-   * role, and it serves one agent at a time.
+   * role. Several agents may share one; their runs take turns on its desktop,
+   * and they share its browser and its logins.
    */
   const attachComputer = async (
     principal: Principal,
@@ -1020,17 +1040,10 @@ export const createMachinesService = ({
     if (agent.computerMachineId === machineId) {
       return;
     }
-    try {
-      await db
-        .update(agents)
-        .set({ computerMachineId: machineId })
-        .where(agentScope);
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw computerTaken();
-      }
-      throw error;
-    }
+    await db
+      .update(agents)
+      .set({ computerMachineId: machineId })
+      .where(agentScope);
     await events.append({
       actor: { id: user.userId, kind: "user" },
       agentId,

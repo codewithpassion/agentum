@@ -1229,20 +1229,36 @@ test("attachComputer detaches a computer from an agent that is no longer cloud o
   expect(computerOf(agent.id)).toBeNull();
 });
 
-test("attachComputer gives a computer to one agent at a time", async () => {
+test("attachComputer lets two agents share one computer", async () => {
   seedMachine("m-computer", { computerStatus: "offline" });
   const first = await createAgent("cloud", "First");
   const second = await createAgent("managed", "Second");
 
   await service.attachComputer(user, first.id, "m-computer");
-  await expect(
-    service.attachComputer(user, second.id, "m-computer")
-  ).rejects.toMatchObject({ code: "conflict" });
-  expect(computerOf(second.id)).toBeNull();
+  await service.attachComputer(user, second.id, "m-computer");
+  expect(computerOf(first.id)).toBe("m-computer");
+  expect(computerOf(second.id)).toBe("m-computer");
 
   await service.attachComputer(user, first.id, null);
-  await service.attachComputer(user, second.id, "m-computer");
+  expect(computerOf(first.id)).toBeNull();
   expect(computerOf(second.id)).toBe("m-computer");
+});
+
+test("list counts the agents that use each computer", async () => {
+  seedMachine("m-computer", { computerStatus: "offline" });
+  seedMachine("m-spare", { computerStatus: "offline" });
+  const first = await createAgent("cloud", "First");
+  const second = await createAgent("cloud", "Second");
+  await service.attachComputer(user, first.id, "m-computer");
+  await service.attachComputer(user, second.id, "m-computer");
+
+  const listed = await service.list(user);
+  expect(
+    listed.map(({ computerAgentCount, id }) => ({ computerAgentCount, id }))
+  ).toEqual([
+    { computerAgentCount: 2, id: "m-computer" },
+    { computerAgentCount: 0, id: "m-spare" },
+  ]);
 });
 
 test("the desktop reads need a live computer of the caller's workspace", async () => {

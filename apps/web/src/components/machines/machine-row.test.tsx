@@ -7,6 +7,7 @@ const noop = () => undefined;
 
 const machineWith = (doctorProblems: MachineRecord["doctorProblems"]) => ({
   capabilities: {},
+  computerAgentCount: 0,
   computerCapabilities: null,
   computerLastSeenAt: null,
   computerStatus: null,
@@ -57,6 +58,7 @@ test("a machine row with a clean doctor shows no warning", () => {
 test("a computer-only Rust machine displays its update command", () => {
   const machine: MachineRecord = {
     capabilities: {},
+    computerAgentCount: 0,
     computerCapabilities: { clientVersion: "agentum-rs@0.1.0+old" },
     computerLastSeenAt: null,
     computerStatus: "offline",

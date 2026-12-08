@@ -582,7 +582,7 @@ test("a computer credential refuses an unknown machine, and its hash is unique",
   ).toThrow("UNIQUE constraint failed");
 });
 
-test("a computer serves at most one agent, and null does not collide", () => {
+test("a computer must exist, and several agents may share one", () => {
   const db = migrated();
   db.insert(workspaces).values(workspace("w1")).run();
   db.insert(machines).values(machine("m1", "w1")).run();
@@ -597,12 +597,12 @@ test("a computer serves at most one agent, and null does not collide", () => {
   db.insert(agents)
     .values({ ...agent("a3", "w1"), computerMachineId: "m1" })
     .run();
-  expect(() =>
-    db
-      .insert(agents)
-      .values({ ...agent("a4", "w1"), computerMachineId: "m1" })
-      .run()
-  ).toThrow("UNIQUE constraint failed");
+  db.insert(agents)
+    .values({ ...agent("a4", "w1"), computerMachineId: "m1" })
+    .run();
+  expect(
+    db.select().from(agents).where(eq(agents.computerMachineId, "m1")).all()
+  ).toHaveLength(2);
 });
 
 test("a browser session belongs to an agent and goes with it", () => {

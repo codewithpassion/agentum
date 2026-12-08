@@ -336,10 +336,18 @@ export interface ComputerChoice {
   /** "Desktop", "Headless" or "Not connected yet". */
   kind: string;
   name: string;
+  /** Says how many other agents use the computer and that they share its logins. Null when none do. */
+  sharedNote: string | null;
   /** "Online", "Offline" or "Revoked" for the computer role. */
   status: string;
   tone: "good" | "muted" | "bad";
 }
+
+/** The note for a computer `others` other agents use, or null when it is this agent's alone. */
+const sharedNoteOf = (others: number): string | null =>
+  others > 0
+    ? `Shared with ${others} other ${others === 1 ? "agent" : "agents"}. Agents on this computer share its browser and its logins.`
+    : null;
 
 /**
  * The computers an agent can attach to, the attached one marked. A revoked
@@ -357,11 +365,15 @@ export const computerChoices = (
     )
     .map((machine) => {
       const row = roleRows(machine).find((item) => item.role === "computer");
+      const attached = machine.id === attachedId;
       return {
-        attached: machine.id === attachedId,
+        attached,
         id: machine.id,
         kind: computerKind(machine) ?? "Not connected yet",
         name: machine.name,
+        sharedNote: sharedNoteOf(
+          machine.computerAgentCount - (attached ? 1 : 0)
+        ),
         status: row?.status ?? "Offline",
         tone: row?.tone ?? "muted",
       };

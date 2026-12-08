@@ -42,6 +42,11 @@ export function ComputerChoiceRow({
           </span>
         ) : null}
       </div>
+      {choice.sharedNote === null ? null : (
+        <p className="mt-1 text-muted-foreground text-xs">
+          {choice.sharedNote}
+        </p>
+      )}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
         <p className="text-muted-foreground text-xs">{choice.kind}</p>
         <Button

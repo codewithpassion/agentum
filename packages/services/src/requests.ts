@@ -710,7 +710,8 @@ export const createRequestsService = ({
         .returning();
     }
     // Test exclusivity in the insert statement so concurrent runtimes cannot
-    // both open a takeover. The refinement defines exclusivity per agent.
+    // both open a takeover. One is pending per computer, whichever agent asks:
+    // several agents may share a computer, and a person takes one screen.
     const keys = Object.keys(
       getTableColumns(runRequests)
     ) as (keyof RequestRow)[];
@@ -720,7 +721,7 @@ export const createRequestsService = ({
         keys.map((key) => sql`${row[key]}`),
         sql`, `
       )}
-      where not exists (select 1 from ${runRequests} where ${runRequests.agentId} = ${row.agentId} and ${runRequests.kind} = 'takeover' and ${runRequests.status} = 'pending')`)
+      where not exists (select 1 from ${runRequests} where ${runRequests.workspaceId} = ${row.workspaceId} and ${runRequests.kind} = 'takeover' and ${runRequests.status} = 'pending' and json_extract(${runRequests.display}, '$.machineId') = json_extract(${row.display}, '$.machineId'))`)
       .onConflictDoNothing({
         target: [runRequests.runId, runRequests.toolUseId],
       })
@@ -729,7 +730,10 @@ export const createRequestsService = ({
   const pendingConflict = (run: RunRecord) =>
     run.scopeArtifactId
       ? guestUnavailable()
-      : new ServiceError("conflict", "A takeover is already pending");
+      : new ServiceError(
+          "conflict",
+          "A person is already being asked to take over this computer. Wait for that to finish."
+        );
 
   /** A question from a run a peer set going lapses sooner than a member's, so a peer cannot hold the agent for a day. */
   const ttlOf = async (

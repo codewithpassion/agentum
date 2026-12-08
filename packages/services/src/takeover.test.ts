@@ -275,6 +275,99 @@ test("concurrent opens for the same computer admit only one", async () => {
   });
 });
 
+const PENDING_ON_COMPUTER =
+  "A person is already being asked to take over this computer. Wait for that to finish.";
+
+/** A second cloud agent on computer `machineId`, seeding that machine when it is new. */
+const agentOn = async (machineId: string, name: string) => {
+  const [machine] = await db
+    .select()
+    .from(machines)
+    .where(eq(machines.id, machineId));
+  if (!machine) {
+    await db.insert(machines).values({
+      capabilities: "{}",
+      createdAt: new Date(now).toISOString(),
+      credentialHash: `hash-${machineId}`,
+      enrolledBy: "u1",
+      id: machineId,
+      name: machineId,
+      singleUser: false,
+      status: "online",
+      workspaceId: "w1",
+    });
+  }
+  const agent = await createAgentsService({ db, events }).create(user, {
+    model: "m",
+    name,
+    runtime: "cloud",
+  });
+  await db
+    .update(agentRows)
+    .set({ computerMachineId: machineId })
+    .where(eq(agentRows.id, agent.id));
+  return agent.id;
+};
+
+/** Starts and claims a run of `forAgent`. */
+const startOf = async (forAgent: string) => {
+  const run = await runs.startRun(user, {
+    agentId: forAgent,
+    input: { text: "go" },
+    session: { origin: "ui" },
+  });
+  await runs.claimRun(system, run.runId);
+  return run.runId;
+};
+
+test("a second takeover on the same computer is refused, from another agent too", async () => {
+  await attachComputer();
+  await open(await start());
+  const other = await agentOn("computer", "Other");
+
+  await expect(open(await startOf(other))).rejects.toMatchObject({
+    code: "conflict",
+    message: PENDING_ON_COMPUTER,
+  });
+});
+
+test("a takeover on another computer is allowed while one is pending", async () => {
+  await attachComputer();
+  await open(await start());
+  const other = await agentOn("computer-2", "Other");
+
+  const request = await open(await startOf(other));
+  expect(request.display).toMatchObject({ machineId: "computer-2" });
+});
+
+test("a hand-back frees the desktop for another agent on the same computer", async () => {
+  await attachComputer();
+  const first = await open(await start());
+  const other = await agentOn("computer", "Other");
+  const calls: unknown[][] = [];
+  const takeover = service({
+    release: (machineId) => {
+      calls.push(["release", machineId]);
+      return Promise.resolve();
+    },
+    take: (machineId, userId) => {
+      calls.push(["take", machineId, userId]);
+      return Promise.resolve();
+    },
+  });
+  await takeover.take(user, first.id);
+  await takeover.handBack(user, first.id, "done");
+
+  const second = await open(await startOf(other));
+  await takeover.take(user, second.id);
+
+  expect(calls).toEqual([
+    ["take", "computer", "u1"],
+    ["release", "computer"],
+    ["take", "computer", "u1"],
+  ]);
+});
+
 test("a refused take logs no computer.taken event", async () => {
   await attachComputer();
   const request = await open(await start());
