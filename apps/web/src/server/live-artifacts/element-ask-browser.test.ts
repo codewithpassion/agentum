@@ -182,6 +182,16 @@ test("mounted page/dashboard UI: actual sandbox bridge -> HTTP tRPC -> authorize
       const frame = page.frameLocator(
         'iframe[title="Sales"], iframe[title="Dashboard"]'
       );
+      // The box starts closed and its close button hides it again.
+      await browserExpect(
+        frame.getByRole("button", { name: "Select element to ask agent" })
+      ).toBeHidden();
+      await frame.getByRole("button", { name: "Ask the agent" }).click();
+      await frame.getByRole("button", { name: "Close ask the agent" }).click();
+      await browserExpect(
+        frame.getByRole("button", { name: "Select element to ask agent" })
+      ).toBeHidden();
+      await frame.getByRole("button", { name: "Ask the agent" }).click();
       await frame
         .getByRole("button", { name: "Select element to ask agent" })
         .click();

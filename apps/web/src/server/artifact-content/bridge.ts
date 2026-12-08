@@ -253,24 +253,37 @@ export const BRIDGE_JS = `(function () {
     }
     var host = document.createElement("div");
     host.setAttribute("data-hm-element-ask", "");
-    host.style.cssText = "position:fixed;bottom:16px;right:16px;z-index:2147483647";
+    host.style.cssText = "position:fixed;bottom:12px;right:12px;z-index:2147483647";
     var root = host.attachShadow({ mode: "open" });
+    // Closed until asked for, so it never sits on top of the page by default.
+    var launcher = document.createElement("button");
+    launcher.textContent = "Ask the agent";
+    launcher.setAttribute("aria-expanded", "false");
+    launcher.style.cssText = "background:white;color:#111;border:1px solid #aaa;border-radius:999px;padding:6px 12px;font:13px system-ui;box-shadow:0 2px 8px #0003;cursor:pointer";
     var box = document.createElement("div");
-    box.style.cssText = "background:white;color:#111;border:1px solid #aaa;border-radius:8px;padding:12px;max-width:320px;font:14px system-ui;box-shadow:0 2px 12px #0003";
+    box.hidden = true;
+    box.style.cssText = "background:white;color:#111;border:1px solid #aaa;border-radius:8px;padding:12px;width:320px;max-width:calc(100vw - 24px);box-sizing:border-box;font:14px system-ui;box-shadow:0 2px 12px #0003";
+    var header = document.createElement("div");
+    header.style.cssText = "display:flex;gap:8px;align-items:flex-start;justify-content:space-between";
     var pick = document.createElement("button");
     pick.textContent = "Select element to ask agent";
+    var close = document.createElement("button");
+    close.textContent = "\u00d7";
+    close.setAttribute("aria-label", "Close ask the agent");
+    close.style.cssText = "border:none;background:none;font:20px/1 system-ui;cursor:pointer;padding:0 4px";
+    header.append(pick, close);
     var label = document.createElement("p");
     label.setAttribute("role", "status");
     var question = document.createElement("textarea");
     question.setAttribute("aria-label", "Question about selected element");
     question.placeholder = "Ask about the selected element";
     question.maxLength = 8000;
-    question.style.cssText = "display:block;width:280px;min-height:64px;margin:8px 0";
+    question.style.cssText = "display:block;width:100%;box-sizing:border-box;min-height:64px;margin:8px 0";
     var send = document.createElement("button");
     send.textContent = "Ask agent";
     send.disabled = true;
-    box.append(pick, label, question, send);
-    root.append(box);
+    box.append(header, label, question, send);
+    root.append(launcher, box);
     document.body.append(host);
     var picking = false;
     var selected = null;
@@ -312,6 +325,21 @@ export const BRIDGE_JS = `(function () {
         text: (element.textContent || "").slice(0, 2048),
       };
     }
+    function show(expanded) {
+      box.hidden = !expanded;
+      launcher.hidden = expanded;
+      launcher.setAttribute("aria-expanded", expanded ? "true" : "false");
+    }
+    launcher.addEventListener("click", function () { show(true); });
+    close.addEventListener("click", function () {
+      if (busy) { return; }
+      picking = false;
+      clear();
+      question.style.display = "block";
+      send.hidden = false;
+      label.textContent = "";
+      show(false);
+    });
     pick.addEventListener("click", function () {
       if (busy) { return; }
       clear();
