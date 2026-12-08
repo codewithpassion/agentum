@@ -180,7 +180,14 @@ const limitOf = (db: Database, agentId: AnyColumn | SQL) =>
  * the oldest startable runs of the lane fill the free slots, and an exclusive
  * run starts alone, at the front of an empty lane, and is never passed.
  */
-export const parallelClaimable = (db: Database, runId: string, at: string) => {
+export const parallelClaimable = (db: Database, runId: string, at: string) =>
+  and(eq(runs.id, runId), parallelStartable(db, at));
+
+/**
+ * Whether a row of `runs` would be claimed now above limit 1. The offers
+ * select with it, so they name exactly the runs the claim takes.
+ */
+export const parallelStartable = (db: Database, at: string) => {
   const { agentId } = runs;
   const exclusiveLive = alias(runs, "x_live");
   const exclusiveWaiting = alias(runs, "x_wait");
@@ -197,7 +204,6 @@ export const parallelClaimable = (db: Database, runId: string, at: string) => {
       )
     )})`;
   return and(
-    eq(runs.id, runId),
     startable(db, runs, at, "claim"),
     or(
       // A subagent of an agent without a computer is outside the lane.

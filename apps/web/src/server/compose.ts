@@ -1090,6 +1090,8 @@ export const composeWith = ({
     atomic: infra.atomic,
     clock: infra.clock,
     db,
+    // `runs` is built below, so a resume reaches it lazily.
+    onResume: (agentId) => runs.refillAgent(SYSTEM_PRINCIPAL, agentId),
   });
   const runs = createRunsService({
     adapters,

@@ -17,6 +17,7 @@ import { runs } from "@repo/db/schema/runs";
 import { sessions } from "@repo/db/schema/sessions";
 import {
   type AgentRuntime,
+  MAX_LIVE_RUN_LIMIT,
   MAX_LIVE_SUBAGENTS,
   taskFolderPath,
 } from "@repo/db/shared";
@@ -82,7 +83,13 @@ import {
 } from "./run-tokens.ts";
 import { validateSubagentAccess } from "./runs/access-scope.ts";
 import { authorizeArtifactRun } from "./runs/artifact-access.ts";
-import { parallelClaimable } from "./runs/claim-eligibility.ts";
+import {
+  inLane,
+  liveInLane,
+  parallelClaimable,
+  parallelStartable,
+  startable,
+} from "./runs/claim-eligibility.ts";
 import { runDefersQuestions } from "./runs/deferral.ts";
 import {
   createFakeRuntime,
@@ -1728,6 +1735,27 @@ export const createRunsService = ({
     return row?.limit ?? 1;
   };
 
+  /** An agent's live-run limit; 1 when the agent is not found. */
+  const liveRunLimitOfAgent = async (agentId: string): Promise<number> => {
+    const [row] = await db
+      .select({ limit: agentRows.liveRunLimit })
+      .from(agentRows)
+      .where(eq(agentRows.id, agentId))
+      .limit(1);
+    return row?.limit ?? 1;
+  };
+
+  /** How many runs of the agent's lane are running or waiting. */
+  const liveLaneCount = async (agentId: string): Promise<number> => {
+    const [row] = await db
+      .select({ n: sql<number>`count(*)` })
+      .from(runs)
+      .where(
+        and(inLane(db, runs, sql`${agentId}`), inArray(runs.status, LIVE))
+      );
+    return Number(row?.n ?? 0);
+  };
+
   const claimRun = async (
     principal: Principal,
     runId: string,
@@ -3216,6 +3244,53 @@ export const createRunsService = ({
   };
 
   /**
+   * At limit 1, today's offer: the oldest waiting run of the agent or the
+   * session, and the oldest of the session. Its claim refuses the run while
+   * another run of the agent still runs.
+   */
+  const offerQueueHeads = async (run: RunRecord): Promise<void> => {
+    const oldest = (sessionOnly: boolean) =>
+      db
+        .select({ id: runs.id, pendingFiles: runs.pendingFiles })
+        .from(runs)
+        .where(
+          and(
+            sessionOnly
+              ? eq(runs.sessionId, run.sessionId)
+              : or(
+                  eq(runs.agentId, run.agentId),
+                  eq(runs.sessionId, run.sessionId)
+                ),
+            eq(runs.workspaceId, run.workspaceId),
+            inArray(runs.status, STARTING)
+          )
+        )
+        .orderBy(asc(runs.createdAt), asc(runs.id))
+        .limit(1);
+    const [agentQueue, sessionQueue] = await Promise.all([
+      oldest(false),
+      oldest(true),
+    ]);
+    const offered = new Set<string>();
+    for (const next of [agentQueue[0], sessionQueue[0]]) {
+      // A run still downloading holds its queue's order.
+      if (!next || next.pendingFiles || offered.has(next.id)) {
+        continue;
+      }
+      offered.add(next.id);
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: offer each queue head once
+        const waiting = await loadRun(db, next.id);
+        if (waiting) {
+          await offerRun(waiting);
+        }
+      } catch (error) {
+        console.error(`Offering run ${next.id} failed:`, error);
+      }
+    }
+  };
+
+  /**
    * Offers the agent's oldest waiting run as soon as one of its runs ends, for
    * a runtime that sets `offerNextOnEnd`. Its claim refuses the run while
    * another run of the agent still runs. The sweep is the backstop, so a
@@ -3227,49 +3302,99 @@ export const createRunsService = ({
       if (!adapter?.offerNextOnEnd) {
         return;
       }
-      const oldest = (sessionOnly: boolean) =>
-        db
-          .select({ id: runs.id, pendingFiles: runs.pendingFiles })
-          .from(runs)
-          .where(
-            and(
-              sessionOnly
-                ? eq(runs.sessionId, run.sessionId)
-                : or(
-                    eq(runs.agentId, run.agentId),
-                    eq(runs.sessionId, run.sessionId)
-                  ),
-              eq(runs.workspaceId, run.workspaceId),
-              inArray(runs.status, STARTING)
-            )
-          )
-          .orderBy(asc(runs.createdAt), asc(runs.id))
-          .limit(1);
-      const [agentQueue, sessionQueue] = await Promise.all([
-        oldest(false),
-        oldest(true),
-      ]);
-      const offered = new Set<string>();
-      for (const next of [agentQueue[0], sessionQueue[0]]) {
-        // A run still downloading holds its queue's order.
-        if (!next || next.pendingFiles || offered.has(next.id)) {
-          continue;
-        }
-        offered.add(next.id);
-        try {
-          // biome-ignore lint/performance/noAwaitInLoops: offer each queue head once
-          const waiting = await loadRun(db, next.id);
-          if (waiting) {
-            await offerRun(waiting);
-          }
-        } catch (error) {
-          console.error(`Offering run ${next.id} failed:`, error);
-        }
-      }
+      await ((await liveRunLimitOfAgent(run.agentId)) > 1
+        ? offerParallel(run.agentId, run.workspaceId, run.sessionId)
+        : offerQueueHeads(run));
     } catch (error) {
       console.error(
         `Offering the next run of agent ${run.agentId} failed: ${error instanceof Error ? error.message : String(error)}`
       );
+    }
+  };
+
+  /**
+   * Above limit 1: offers every run of the agent that the claim would take
+   * now, which is the oldest startable runs up to the free slots, and the head
+   * of `sessionId` when it can start. That head may be another agent's run in
+   * an artifact session; its own agent's limit applies when it claims. Each
+   * offer is logged on failure and never thrown.
+   */
+  const offerParallel = async (
+    agentId: string,
+    workspaceId: string,
+    sessionId?: string
+  ): Promise<void> => {
+    const at = nowIso();
+    const lane = await db
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.agentId, agentId),
+          eq(runs.workspaceId, workspaceId),
+          parallelStartable(db, at)
+        )
+      )
+      .orderBy(asc(runs.createdAt), asc(runs.id))
+      .limit(MAX_LIVE_RUN_LIMIT + MAX_LIVE_SUBAGENTS);
+    const head = sessionId
+      ? await db
+          .select({ id: runs.id })
+          .from(runs)
+          .where(
+            and(
+              eq(runs.sessionId, sessionId),
+              eq(runs.workspaceId, workspaceId),
+              startable(db, runs, at, "head")
+            )
+          )
+          .orderBy(asc(runs.createdAt), asc(runs.id))
+          .limit(1)
+      : [];
+    const ids = new Set([...lane, ...head].map((row) => row.id));
+    for (const id of ids) {
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: offer each run once, in order
+        const waiting = await loadRun(db, id);
+        if (waiting) {
+          await offerRun(waiting);
+        }
+      } catch (error) {
+        console.error(`Offering run ${id} failed:`, error);
+      }
+    }
+  };
+
+  /**
+   * Offers the runs an agent can start now, after something freed its slots
+   * without a run ending: its limit was raised or it was resumed. Above limit
+   * 1 only; at 1 the sweep starts the next run, as before.
+   */
+  const refillAgent = async (
+    principal: Principal,
+    agentId: string
+  ): Promise<void> => {
+    requireSystem(principal, "runs.refill");
+    const [agent] = await db
+      .select({
+        limit: agentRows.liveRunLimit,
+        runtime: agentRows.runtime,
+        workspaceId: agentRows.workspaceId,
+      })
+      .from(agentRows)
+      .where(eq(agentRows.id, agentId))
+      .limit(1);
+    if (
+      !agent ||
+      agent.limit <= 1 ||
+      !adapterByKind.get(agent.runtime)?.offerNextOnEnd
+    ) {
+      return;
+    }
+    try {
+      await offerParallel(agentId, agent.workspaceId);
+    } catch (error) {
+      console.error(`Refilling agent ${agentId} failed:`, error);
     }
   };
 
@@ -3281,6 +3406,27 @@ export const createRunsService = ({
    * sweep.
    */
   const offerAgainIfFree = async (run: RunRecord): Promise<void> => {
+    const limit = await liveRunLimitOfAgent(run.agentId);
+    if (limit > 1) {
+      // Above limit 1 the claim needs a free session and a free slot.
+      const [sessionLive] = await db
+        .select({ id: runs.id })
+        .from(runs)
+        .where(
+          and(eq(runs.sessionId, run.sessionId), inArray(runs.status, LIVE))
+        )
+        .limit(1);
+      const current = await loadRun(db, run.id);
+      if (
+        !sessionLive &&
+        (await liveLaneCount(run.agentId)) < limit &&
+        current &&
+        STARTING.includes(current.status)
+      ) {
+        await offerNextWaiting(current);
+      }
+      return;
+    }
     const [live] = await db
       .select({ id: runs.id })
       .from(runs)
@@ -3396,6 +3542,9 @@ export const createRunsService = ({
     result: SweepResult
   ) => {
     const busy = alias(runs, "busy");
+    const sessionBusy = alias(runs, "session_busy");
+    const laneEnded = alias(runs, "lane_ended");
+    const limit = sql<number>`(select ${agentRows.liveRunLimit} from ${agentRows} where ${agentRows.id} = ${runs.agentId})`;
     const expired = await db
       .select()
       .from(runs)
@@ -3403,23 +3552,63 @@ export const createRunsService = ({
         and(
           inArray(runs.status, STARTING),
           lt(runs.createdAt, expiryCutoff),
-          notExists(
-            db
-              .select({ id: busy.id })
-              .from(busy)
-              .where(
-                and(
-                  or(
-                    eq(busy.agentId, runs.agentId),
-                    eq(busy.sessionId, runs.sessionId)
-                  ),
-                  isNotNull(busy.startedAt),
-                  or(
-                    inArray(busy.status, LIVE),
-                    gte(busy.finishedAt, expiryCutoff)
+          // Above limit 1 a run is spared while its session is busy, while
+          // the agent's slots are all taken, or while its session or lane
+          // ended a run in the window. A free slot with no recent end means
+          // nobody is taking the run.
+          or(
+            and(
+              sql`${limit} > 1`,
+              notExists(
+                db
+                  .select({ id: sessionBusy.id })
+                  .from(sessionBusy)
+                  .where(
+                    and(
+                      eq(sessionBusy.sessionId, runs.sessionId),
+                      isNotNull(sessionBusy.startedAt),
+                      or(
+                        inArray(sessionBusy.status, LIVE),
+                        gte(sessionBusy.finishedAt, expiryCutoff)
+                      )
+                    )
                   )
-                )
+              ),
+              sql`${liveInLane(db, runs.agentId)} < ${limit}`,
+              notExists(
+                db
+                  .select({ id: laneEnded.id })
+                  .from(laneEnded)
+                  .where(
+                    and(
+                      inLane(db, laneEnded, runs.agentId),
+                      isNotNull(laneEnded.startedAt),
+                      gte(laneEnded.finishedAt, expiryCutoff)
+                    )
+                  )
               )
+            ),
+            and(
+              sql`${limit} <= 1`,
+              notExists(
+                db
+                  .select({ id: busy.id })
+                  .from(busy)
+                  .where(
+                    and(
+                      or(
+                        eq(busy.agentId, runs.agentId),
+                        eq(busy.sessionId, runs.sessionId)
+                      ),
+                      isNotNull(busy.startedAt),
+                      or(
+                        inArray(busy.status, LIVE),
+                        gte(busy.finishedAt, expiryCutoff)
+                      )
+                    )
+                  )
+              )
+            )
           )
         )
       )
@@ -4127,6 +4316,7 @@ export const createRunsService = ({
     },
     reapExpiredLeases,
     recordDryRunSkip,
+    refillAgent,
     releaseRun,
     replyInSubThread,
     resumeRequest,

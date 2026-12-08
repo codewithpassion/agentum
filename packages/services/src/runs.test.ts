@@ -4854,3 +4854,262 @@ describe("a message sent while a run works", () => {
     expect(outcome).toBeInstanceOf(ServiceError);
   });
 });
+
+describe("parallel runs: offers and refill", () => {
+  let offered: string[];
+
+  /** A cloud runtime that offers the next run when one ends and records offers. */
+  const cloudSpy = (): RuntimeAdapter => ({
+    cancel: () => Promise.resolve(),
+    dispatch: (_db, run) => {
+      offered.push(run.id);
+      return Promise.resolve();
+    },
+    kind: "cloud",
+    offerNextOnEnd: true,
+  });
+
+  const minutesAgo = (minutes: number) =>
+    new Date(nowMs - minutes * 60 * SECOND).toISOString();
+
+  const insertCloudAgent = (id: string, limit: number) =>
+    db
+      .insert(agentRows)
+      .values({
+        createdAt: START,
+        createdBy: "u1",
+        id,
+        instructions: "",
+        liveRunLimit: limit,
+        model: "m",
+        name: id,
+        runtime: "cloud",
+        runtimeConfig: JSON.stringify({ environment: "isolate" }),
+        slug: id,
+        status: "active",
+        workspaceId: WORKSPACE,
+      })
+      .run();
+
+  const insertSession = (id: string, agentId: string) =>
+    db
+      .insert(sessionRows)
+      .values({
+        actorId: "u1",
+        actorKind: "user",
+        agentId,
+        createdAt: START,
+        id,
+        origin: "ui",
+        workspaceId: WORKSPACE,
+      })
+      .run();
+
+  /** A run of `agentId` in its own session `s-<id>` unless `session` is given. */
+  const insertRun = (
+    id: string,
+    agentId: string,
+    options: {
+      created?: string;
+      pendingFiles?: boolean;
+      session?: string;
+      status?: "queued" | "running" | "waiting";
+    } = {}
+  ) => {
+    const session = options.session ?? `s-${id}`;
+    if (!options.session) {
+      insertSession(session, agentId);
+    }
+    const live = options.status === "running" || options.status === "waiting";
+    db.insert(runRows)
+      .values({
+        actorId: "u1",
+        actorKind: "user",
+        agentId,
+        claimedBy: live ? "system" : null,
+        createdAt: options.created ?? new Date(nowMs).toISOString(),
+        id,
+        inputText: "hi",
+        leaseUntil: live ? new Date(nowMs + 90 * SECOND).toISOString() : null,
+        pendingFiles: options.pendingFiles ? '[{"id":"F1"}]' : null,
+        reply: options.pendingFiles ? JSON.stringify(SLACK_REPLY) : null,
+        sessionId: session,
+        startedAt: live ? new Date(nowMs).toISOString() : null,
+        status: options.status ?? "queued",
+        workspaceId: WORKSPACE,
+      })
+      .run();
+    advance(SECOND);
+  };
+
+  const finish = (runId: string) =>
+    runs.completeRun(SYSTEM_PRINCIPAL, runId, { status: "done", text: "ok" });
+
+  beforeEach(() => {
+    offered = [];
+    runs = buildRuns({ adapters: [cloudSpy()] });
+  });
+
+  test("two runs finish at once and both slots refill", async () => {
+    insertCloudAgent("par", 2);
+    insertRun("r1", "par", { status: "running" });
+    insertRun("r2", "par", { status: "running" });
+    insertRun("q1", "par");
+    insertRun("q2", "par");
+    insertRun("q3", "par");
+
+    await Promise.all([finish("r1"), finish("r2")]);
+
+    expect(new Set(offered)).toEqual(new Set(["q1", "q2"]));
+    await runs.claimRun(SYSTEM_PRINCIPAL, "q1");
+    await runs.claimRun(SYSTEM_PRINCIPAL, "q2");
+    expect(runRow("q3")?.status).toBe("queued");
+  });
+
+  test("a lost offer is re-offered by the next refill", async () => {
+    insertCloudAgent("par", 2);
+    insertRun("r1", "par", { status: "running" });
+    insertRun("r2", "par", { status: "running" });
+    insertRun("q1", "par");
+    insertRun("q2", "par");
+
+    await finish("r1");
+    expect(offered).toEqual(["q1"]);
+    // The start of q1 was lost: nobody claimed it.
+    offered = [];
+    await finish("r2");
+    expect(new Set(offered)).toEqual(new Set(["q1", "q2"]));
+  });
+
+  test("ineligible heads are skipped", async () => {
+    insertCloudAgent("par", 2);
+    insertRun("x", "par", { status: "running" });
+    insertRun("y", "par", { status: "running" });
+    // A follow-up behind the busy session of x, and a run still downloading.
+    insertRun("f", "par", { session: "s-x" });
+    insertRun("d", "par", { pendingFiles: true });
+    insertRun("r", "par");
+
+    await finish("y");
+
+    expect(offered).toEqual(["r"]);
+  });
+
+  test("at limit 1 the oldest run of the agent is offered, as before", async () => {
+    insertCloudAgent("one", 1);
+    insertRun("x", "one", { status: "running" });
+    insertRun("y", "one", { status: "waiting" });
+    insertRun("q1", "one");
+    insertRun("q2", "one");
+
+    await finish("x");
+
+    expect(offered).toEqual(["q1"]);
+  });
+
+  test("a download that lands while a slot is free offers the agent's next runs", async () => {
+    runs = buildRuns({
+      adapters: [cloudSpy()],
+      gateways: [slackGateway(() => Promise.resolve(["file_1"]))],
+    });
+    insertCloudAgent("par", 2);
+    insertRun("x", "par", { status: "running" });
+    insertRun("q", "par");
+    insertRun("d", "par", { pendingFiles: true });
+
+    expect(await runs.fetchPendingFiles(SYSTEM_PRINCIPAL, "d")).toBe(
+      "downloaded"
+    );
+
+    expect(offered).toContain("q");
+  });
+
+  test("raising the limit refills the free slots", async () => {
+    insertCloudAgent("par", 1);
+    insertRun("x", "par", { status: "running" });
+    insertRun("q1", "par");
+    insertRun("q2", "par");
+    insertRun("q3", "par");
+    db.update(agentRows)
+      .set({ liveRunLimit: 3 })
+      .where(eq(agentRows.id, "par"))
+      .run();
+
+    await runs.refillAgent(SYSTEM_PRINCIPAL, "par");
+
+    expect(offered).toEqual(["q1", "q2"]);
+    expect(await failure(runs.refillAgent(user, "par"))).toBeInstanceOf(
+      ForbiddenError
+    );
+  });
+
+  test("a refill at limit 1 offers nothing new", async () => {
+    insertCloudAgent("one", 1);
+    insertRun("q1", "one");
+
+    await runs.refillAgent(SYSTEM_PRINCIPAL, "one");
+
+    expect(offered).toEqual([]);
+  });
+
+  describe("the hour without a claim", () => {
+    test("above limit 1 a run is spared only while the agent's slots are full", async () => {
+      insertCloudAgent("par", 2);
+      insertRun("x", "par", { created: minutesAgo(120), status: "running" });
+      insertRun("y", "par", { created: minutesAgo(120), status: "running" });
+      insertRun("q", "par", { created: minutesAgo(90) });
+
+      await runs.sweepQueuedRuns(SYSTEM_PRINCIPAL);
+      expect(runRow("q")?.status).toBe("queued");
+
+      // One slot is free and q still has not been claimed.
+      db.update(runRows)
+        .set({ status: "done" })
+        .where(eq(runRows.id, "y"))
+        .run();
+      db.update(runRows)
+        .set({ finishedAt: minutesAgo(80) })
+        .where(eq(runRows.id, "y"))
+        .run();
+      await runs.sweepQueuedRuns(SYSTEM_PRINCIPAL);
+      expect(runRow("q")?.status).toBe("failed");
+    });
+
+    test("above limit 1 a backlog is spared while the agent ended a run in the hour", async () => {
+      insertCloudAgent("par", 2);
+      insertRun("x", "par", { created: minutesAgo(120), status: "running" });
+      insertRun("z", "par", { created: minutesAgo(120), status: "running" });
+      insertRun("q1", "par", { created: minutesAgo(90) });
+      insertRun("q2", "par", { created: minutesAgo(90) });
+      db.update(runRows)
+        .set({ finishedAt: minutesAgo(1), status: "done" })
+        .where(eq(runRows.id, "z"))
+        .run();
+
+      await runs.sweepQueuedRuns(SYSTEM_PRINCIPAL);
+
+      expect(runRow("q1")?.status).toBe("queued");
+      expect(runRow("q2")?.status).toBe("queued");
+    });
+
+    test("above limit 1 a run behind a busy session is spared", async () => {
+      insertCloudAgent("par", 2);
+      insertRun("x", "par", { created: minutesAgo(120), status: "running" });
+      insertRun("f", "par", { created: minutesAgo(90), session: "s-x" });
+
+      await runs.sweepQueuedRuns(SYSTEM_PRINCIPAL);
+
+      expect(runRow("f")?.status).toBe("queued");
+    });
+
+    test("at limit 1 a run is spared while any run of its agent is live", async () => {
+      insertCloudAgent("one", 1);
+      insertRun("x", "one", { created: minutesAgo(120), status: "running" });
+      insertRun("q", "one", { created: minutesAgo(90) });
+
+      await runs.sweepQueuedRuns(SYSTEM_PRINCIPAL);
+
+      expect(runRow("q")?.status).toBe("queued");
+    });
+  });
+});

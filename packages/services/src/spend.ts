@@ -82,6 +82,12 @@ export interface SpendDeps {
   atomic: Atomic;
   clock: Clock;
   db: Database;
+  /**
+   * Called after an agent is resumed, so its queued runs start at once (the
+   * runs service's `refillAgent`). The runs service is built after this one,
+   * so the caller passes a function that reaches it lazily. A throw is logged.
+   */
+  onResume?: (agentId: string) => Promise<void>;
 }
 
 const spendResource = (workspaceId: string, id?: string) => ({
@@ -91,7 +97,7 @@ const spendResource = (workspaceId: string, id?: string) => ({
 });
 
 /** Workspace reads and internal cap accounting share the same daily rollups. */
-export const createSpendService = ({ db, clock }: SpendDeps) => {
+export const createSpendService = ({ db, clock, onResume }: SpendDeps) => {
   const read = async (
     workspaceId: string,
     range: SpendRangeInput,
@@ -445,6 +451,14 @@ export const createSpendService = ({ db, clock }: SpendDeps) => {
       .update(agents)
       .set({ pausedAt: null, pausedReason: null, weeklyCapCents })
       .where(eq(agents.id, input.agentId));
+    try {
+      await onResume?.(input.agentId);
+    } catch (error) {
+      console.error(
+        `Refilling agent ${input.agentId} after resume failed:`,
+        error
+      );
+    }
     return { pausedAt: null, pausedReason: null, weeklyCapCents };
   };
 

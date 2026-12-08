@@ -716,3 +716,37 @@ test("the tick keeps a cap pause while the agent is still over its cap", async (
   await liftAt(START);
   expect(agentRow(aId)?.pausedAt).toBeNull();
 });
+
+test("resume asks for a refill of the agent's free slots", async () => {
+  const refilled: string[] = [];
+  const hooked = createSpendService({
+    atomic: sqliteAtomic(db),
+    clock: { now: () => new Date(START), sleep: () => Promise.resolve() },
+    db,
+    onResume: (agentId) => {
+      refilled.push(agentId);
+      return Promise.resolve();
+    },
+  });
+  setCap(aId, CAP_CENTS);
+  await spendOn(aId, 2);
+
+  await hooked.resume(owner, { agentId: aId });
+
+  expect(refilled).toEqual([aId]);
+});
+
+test("a failed refill does not fail the resume", async () => {
+  const hooked = createSpendService({
+    atomic: sqliteAtomic(db),
+    clock: { now: () => new Date(START), sleep: () => Promise.resolve() },
+    db,
+    onResume: () => Promise.reject(new Error("offer failed")),
+  });
+  setCap(aId, CAP_CENTS);
+  await spendOn(aId, 2);
+
+  expect(await hooked.resume(owner, { agentId: aId })).toMatchObject({
+    pausedAt: null,
+  });
+});
