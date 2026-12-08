@@ -19,7 +19,7 @@ What the code says:
 3. **The cloud VM has no display at all.** The VM image installs headless Playwright Chromium only, for skills that render pages (`apps/web/container/Dockerfile`, Playwright block). Nothing under `apps/web/src/server/linux-vm/` starts Xvfb or a browser. Headless Chromium started by a command gets a fresh temporary profile each time, so parallel runs in the VM need no display work. The VM's real limits are its size, `standard-1` = 1/2 vCPU, 4 GiB and 8 GB disk (`vm-session.ts:12`; Cloudflare containers limits page), and one shared egress setting (below).
 4. **The cloud "browser" tool is a third browser.** It is Cloudflare Browser Run, one session per agent: `browser_sessions.agent_id` is the primary key (`packages/db/src/schema/agents.ts:83-96`). Two runs would drive one page. It needs a key per session, not a display.
 
-So the hypothesis holds, with two corrections. The hard part of the browser is the login state in the profile, not the display. And the incident agent's browser work goes through the attached computer and Browser Run, not through a display in the VM.
+So the hypothesis holds, with two corrections. The hard part of the browser is the login state in the profile, not the display. And a display per run only applies to the attached computer, because the VM has none. I have not checked which browser the incident agent's runs actually used. Its config allows the computer desktop, Browser Run and headless Chromium in the VM, and staging should look at its run events before phase 2.
 
 ## How runs execute today
 
@@ -124,7 +124,7 @@ There are two steps. The first ships without a client release.
 - The lease holder becomes `{kind: "agent", agentId, runId}`, and `holdsControl` compares `runId` (`computer-relay-core.ts:168-178`). `computer-ports.ts` already has `principal.runId` (`:207`), so it passes it down.
 - An op from another run of the same agent gets `AGENT_BUSY_MESSAGE` with the wording "Another task of this agent is using the desktop. Try again in a minute." The tool result tells the model to wait and retry.
 - The lease ends when its run ends. `completeRun` and the reaper call a new `relay.releaseDesktop(machineId, runId)`. The idle backstop drops from 10 min to 2 min for agent holds. That idle timeout is open question 3.
-- `exec` stays outside the lease, as today. Commands of two runs run side by side in the machine's work folder.
+- `exec` stays outside the lease, as today: `decideForAgent` sends any non-desktop op without checking the agent hold (`computer-relay-core.ts:189-228`). Commands of two runs run side by side in the machine's work folder. They also inherit the desktop's `DISPLAY` (`computer/runner.rs:189`), so a command can open Chromium on the shared desktop around the lease. Phase 1 accepts that gap. The computer tool descriptions tell the agent to use the desktop ops for anything on screen. Phase 2 closes it by giving `exec` the run's own display.
 
 This fixes the managed bug above, and it may be enough for the incident, if most Slack mentions need no browser. Measure that on staging before phase 2 (rollout step 3).
 
@@ -190,7 +190,7 @@ The owner's Claude Code model holds. Runs share the agent's home folder and see 
 ### 5. The library copy and the snapshot with two writers
 
 - **VM:** no change. The lease (`withLibraryLock`) already serialises syncs, W.7 makes conflict copies, and the manifest is per working copy. W.7's log notes that the lease was never contended live (`docs/tasks/W.7-library-sync-vm.md`, log 2026-10-18). Add a contended test (below).
-- **VM snapshot:** `checkpoint` at one run's end snapshots home while another run may be writing. The snapshot is best effort today and is taken again at idle, so a torn file in one snapshot is fixed by the next. No change. Note it in the prompt as "other tasks of yours may be writing here".
+- **VM snapshot:** `checkpoint` at one run's end snapshots home while another run may be writing. The snapshot is best effort today and is taken again at idle, so a torn file in one snapshot is fixed by the next. Note it in the prompt as "other tasks of yours may be writing here". There is a cost: `checkpoint` runs inside `inTurn`, and every VM call first awaits `inTurn(start)` (`vm-core.ts:450-458`), so each run-end snapshot pauses the other runs' VM calls for as long as it takes. The `ms` on `workspace.snapshot` events measures it. If it is long, PR.5 lets calls on a running, prepared VM skip the turn.
 - **Machine:** add a per-agent async mutex in the client around every sync in and out. Read the manifest inside the lock, not once in `Sync::new`. That is the same rule as the VM lease, inside one process. With it, the `library_changed` fan-out to every active slot (`runs.rs:318-328`) is harmless.
 - **Isolate:** Pi's `write` is last-writer-wins. That is the same as two people editing one file, and the task folders keep most writes apart. No change in this spec. Making Pi's `edit` send the etag is a separate fix.
 
@@ -202,9 +202,11 @@ No change. Runs can't write under `agents/<slug>/memory/` with file tools (`libr
 
 The VM has one egress setting. `setEgress` intercepts the proxied hosts with `SecretsOutbound` props for one run (`vm-session.ts:96-104`). `proxyFor` filters secrets by that run's access scope through `effectiveRunScope` (`secrets.ts:707-733`, `runs/access-scope.ts:24`). With two live runs of different scopes, one run's requests carry the other run's scope, and the audit names the wrong run. That could fail closed or fail open.
 
+Today only subagent runs get an access scope (`runs.ts:1251`), and subagents are refused on linux-vm agents, so this rule changes nothing for Slack mentions. It guards the day subagents are allowed there.
+
 Minimal rule: on a linux-vm agent, a run with an access scope (`runs.access_scope` not null on it or an ancestor) never shares the VM. It starts only when no other agent-lane run is live, and no other run starts while it is live. Runs without a scope all resolve to the same agent grants, so sharing the egress is safe for them. The only wrong part left is the audit's run id, which is open question 5.
 
-I did not trace every path that sets `access_scope` (guest runs, artifact scopes). The claim rule reads the column, so it covers them whatever sets it.
+The claim rule reads the column, so it also covers any later writer of `access_scope`.
 
 ### 8. VM size
 
@@ -248,25 +250,32 @@ UPDATE runs SET status='running', ... WHERE id = :R
           WHERE lane(o) AND o.status IN ('queued','offered') AND notHeldByPause(o)
             AND o.session_id <> R.session_id
             AND (o.created_at, o.id) < (R.created_at, R.id)
-            AND NOT EXISTS (SELECT 1 FROM runs b WHERE b.session_id = o.session_id AND LIVE_FOR_RUNTIME(b)))
+            AND NOT EXISTS (SELECT 1 FROM runs b WHERE b.session_id = o.session_id AND LIVE_FOR_RUNTIME(b))
+            AND NOT heldByRoutine(o))      -- a routine fire that part 4 holds back takes no slot
       < (SELECT live_run_limit FROM agents WHERE id = R.agent_id) )
   -- 3. a scoped run on a linux-vm agent runs alone (cloud claim only)
   AND NOT ( isLinuxVm(A) AND EXISTS (SELECT 1 FROM runs l WHERE lane(l) AND LIVE_FOR_RUNTIME(l)
                                      AND (l.access_scope IS NOT NULL OR R.access_scope IS NOT NULL)) )
   -- 4. a routine never overlaps itself
-  AND NOT ( R.actor_kind = 'trigger' AND EXISTS (SELECT 1 FROM runs t
-            WHERE t.actor_kind = 'trigger' AND t.actor_id = R.actor_id AND t.id <> R.id
-              AND LIVE_FOR_RUNTIME(t)) )
+  AND NOT heldByRoutine(R)
+
+-- heldByRoutine(x): x was started by a routine or dream trigger, and another run of that trigger is live
+--   x.actor_kind = 'trigger'
+--   AND EXISTS (SELECT 1 FROM triggers g WHERE g.id = x.actor_id AND g.kind IN ('routine','dream'))
+--   AND EXISTS (SELECT 1 FROM runs t WHERE t.actor_kind = 'trigger' AND t.actor_id = x.actor_id
+--               AND t.id <> x.id AND LIVE_FOR_RUNTIME(t))
 ```
 
 What each part does:
 
 - **Part 1** keeps one live run per session and FIFO inside a session. A same-thread Slack follow-up still steers a cloud run (`steerSessionRun`, `runs.ts:2809-2850`) or queues behind it on other runtimes, as HM.4 decided.
 - **Part 2** counts live runs plus the queued runs ahead of `R` that could start now. "Could start now" means the run is in another session, that session has no live run, and no pause holds it. Each such session counts once. Older runs whose own session is busy don't block `R`, which removes the head-of-line blocking that caused the incident. A run waiting on pending Slack files still counts as ahead, as today. Files land in seconds.
-- **Part 3** is the egress rule.
-- **Part 4** is new. A routine whose fire is still running doesn't start a second copy. `routines.ts:575-603` starts each fire in a new session, so without part 4 a slow routine on a parallel agent would overlap itself. A trigger that fires while its last run is live queues behind it, as it does today.
+- **Part 3** is the egress rule. A queued scoped run counts as ahead, so younger runs keep their place behind it and it gets its turn when the lane drains to zero. That is slower, but scoped runs on VM agents can't occur yet (section 7).
+- **Part 4** is new. A routine whose fire is still running doesn't start a second copy. `routines.ts:575-603` starts each fire in a new session, so without part 4 a slow routine on a parallel agent would overlap itself. It applies to `routine` and `dream` triggers only (`packages/db/src/schema/triggers.ts:18-48`). HTTP triggers also start runs with actor kind `trigger` (`triggers.ts:643-662`), and they stay parallel, because a webhook may fire many times for separate items. Held routine fires don't count as ahead, so three queued fires of one routine can't block a Slack mention. Check that `runs.actor_kind` is `trigger` for routine runs; the routine passes a `trigger` principal (`routines.ts:575-580`) and `startRun` copies the actor kind (`runs.ts:1255`), but I did not run it.
 
 Reduction at limit 1: part 2 needs `live = 0 AND ahead = 0`. With no live lane run, no session of a lane run has a live run, so the session exclusion inside `ahead` is empty. `count(DISTINCT ...) = 0` is the same as `NOT EXISTS`. The `o.session_id <> R.session_id` rows are covered by part 1. Part 3 only blocks when a lane run is live, and at limit 1 part 2 already blocks then. Part 4 is the same: a trigger belongs to one agent, so a live run of the same trigger is a live lane run of this agent, which part 2 already counts. So at limit 1 the whole condition equals today's. `runs-parallel.test.ts` checks this against the old query.
+
+The proof assumes a session holds runs of one agent. `sessions.agent_id` (`packages/db/src/schema/sessions.ts:20`) makes that true. The oracle test still includes subagent sessions and a team-room session.
 
 D1 runs a single `UPDATE` as one write, so the count and the update can't race (the same property the current `notExists` relies on).
 
@@ -379,4 +388,5 @@ Each task is sized for one dispatcher round in this repo (S, M, L as in `docs/ta
 7. **Profile freshness (risk).** Option A drops cookies a site refreshes during a run. Sites with short sessions may log the agent out more often. This is the assumption most likely to fail.
 8. **Cloud waiting runs hold a slot.** A cloud run parked on a question keeps its slot, unlike the machine runtime after NV.4. Do the same for cloud? Not in this spec, because it changes behaviour at limit 1.
 9. **Prompt effects.** Two runs that edit the same file in home don't know about each other. The prompt line helps. Whether models handle it well is unproven.
-10. **Unverified here:** whether Pi's `edit` sends an etag, Chromium memory per instance, and every path that sets `runs.access_scope`.
+10. **Snapshot stalls.** Each run-end checkpoint pauses every other run's VM calls (section 5). With 3 or 4 runs, that happens often.
+11. **Unverified here:** whether Pi's `edit` sends an etag, Chromium memory per instance, and which browser the incident agent used. Citations I took from code surveys and did not re-read myself: the memory service and `library-env`, `desktop.rs` and `claude.rs` beyond the lines quoted, `roster.ts`, the Now panel and the Slack status files. Re-check those line numbers when a task starts.
