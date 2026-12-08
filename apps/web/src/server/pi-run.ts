@@ -49,6 +49,7 @@ import { VM_SCRIPT_TEXTS } from "./linux-vm/vm-tools.ts";
 import {
   placeInputFiles,
   placeSkills,
+  removeRunScratch,
   withPlacedPaths,
 } from "./linux-vm/vm-workdir.ts";
 import { takeDesktopScreenshot } from "./mcp/computer-ports.ts";
@@ -63,6 +64,7 @@ import {
   type RunRef,
   runsInVm,
   SERVERS_KEY,
+  sessionRunIds,
 } from "./pi-run-core.ts";
 import { workspaceKeyStore } from "./pi-run-credentials.ts";
 import { deltaPublisher, type LivePartial } from "./pi-run-deltas.ts";
@@ -746,6 +748,7 @@ export class PiRun extends DurableObject<Env> {
       ops: bindLibraryOps(library, principal),
       recordConflict: (conflict) => library.recordConflict(principal, conflict),
       runId,
+      sessionRunIds: await sessionRunIds(this.ctx.storage),
       storage: this.ctx.storage,
       vm: this.#vm,
       ...(waitMs === undefined ? {} : { waitMs }),
@@ -798,6 +801,7 @@ export class PiRun extends DurableObject<Env> {
       // The VM's commands get the agent's `env` secrets, and their output is masked.
       return createVmEnv({
         agentId,
+        ...(run ? { runId: run.runId } : {}),
         secrets: run ? this.#scriptSecrets(run) : undefined,
         vm: this.#vm,
       });
@@ -871,7 +875,7 @@ export class PiRun extends DurableObject<Env> {
   /** Where this session's skill scripts run: the Linux VM, or a Dynamic Worker. */
   #scriptSandbox(run: RunRef) {
     return this.#vm
-      ? vmSkillSandbox(this.#vm)
+      ? vmSkillSandbox(this.#vm, run.runId)
       : dynamicWorkerSandbox(this.env.LOADER, () =>
           // The isolate's requests go through here, where the rules add the credentials. Ids only: the entrypoint reads the secrets itself.
           this.ctx.exports.SecretsOutbound({ props: run })
@@ -956,7 +960,10 @@ export class PiRun extends DurableObject<Env> {
       return inLibrary;
     }
     try {
-      return withPlacedPaths(inLibrary, await placeInputFiles(vm, files));
+      return withPlacedPaths(
+        inLibrary,
+        await placeInputFiles(vm, run.runId, files)
+      );
     } catch (error) {
       console.warn(
         `PiRun: input files of run ${run.runId} not placed in the VM: ${error instanceof Error ? error.message : String(error)}`
@@ -1292,6 +1299,9 @@ export class PiRun extends DurableObject<Env> {
           await this.#syncLibraryOut(runId);
           await runs.completeRun(SYSTEM_PRINCIPAL, runId, result);
           await this.#checkpointVm(runId);
+          if (this.#vm) {
+            await removeRunScratch(this.#vm, runId);
+          }
         },
         heartbeat: (runId) =>
           runs.heartbeatRun(SYSTEM_PRINCIPAL, runId, {

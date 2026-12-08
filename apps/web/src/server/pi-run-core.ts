@@ -165,6 +165,12 @@ interface StoredRun {
 /** The newest run's MCP servers, with the run token. Tools read it on every call. */
 export const SERVERS_KEY = "mcp-servers";
 const RUNS_KEY = "runs";
+
+/** Every run this session has started, finished ones included, oldest first. */
+export const sessionRunIds = async (
+  storage: Pick<RunStorage, "get">
+): Promise<string[]> => (await storage.get<string[]>(RUNS_KEY)) ?? [];
+
 const runKey = (runId: string) => `run:${runId}`;
 
 export const HEARTBEAT_MS = 20_000;
@@ -226,7 +232,7 @@ export const createRunCore = ({
   const save = (runId: string, run: StoredRun) =>
     storage.put(runKey(runId), run);
 
-  const knownRuns = async () => (await storage.get<string[]>(RUNS_KEY)) ?? [];
+  const knownRuns = () => sessionRunIds(storage);
 
   /** The user entry of a run, from storage or, once Pi has placed the input, from Pi. */
   const entryOf = async (runId: string): Promise<string | undefined> => {

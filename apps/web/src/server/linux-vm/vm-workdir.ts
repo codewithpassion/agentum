@@ -1,14 +1,11 @@
 import { type PiInput, uniqueFileNames, withNote } from "../pi-run-files.ts";
 import type { SkillSummary, SkillsPort } from "../pi-run-skills.ts";
-import { type LinuxVm, VM_WORKDIR, VmFileError } from "./vm-port.ts";
+import { type LinuxVm, VM_WORKDIR } from "./vm-port.ts";
 
-const SKILLS_DIR = `${VM_WORKDIR}/skills`;
 const INPUT_DIR = `${VM_WORKDIR}/input`;
 const SKILL_FILE = "SKILL.md";
 const CHMOD_TIMEOUT_MS = 30_000;
 const CHMOD_OUTPUT_BYTES = 4096;
-/** Tries to put a staged skills folder in place when another run's folder lands in the same moment. */
-const SWAP_ATTEMPTS = 3;
 
 export interface InputFile {
   bytes: Uint8Array;
@@ -74,77 +71,100 @@ const markExecutable = async (
   }
 };
 
-const isCode = (error: unknown, ...codes: string[]): boolean =>
-  error instanceof VmFileError && codes.includes(error.code);
-
-/** Moves the old skills back after a failed swap. False when that failed for a reason that leaves them only in `aside`. */
-const putBack = async (vm: LinuxVm, aside: string): Promise<boolean> => {
-  try {
-    await vm.rename(aside, SKILLS_DIR);
-    return true;
-  } catch (error) {
-    // Nothing was moved aside, or a newer run's folder is in place: there is nothing to put back.
-    return isCode(error, "ENOENT", "ENOTEMPTY", "EEXIST");
-  }
-};
+const SWAP_TIMEOUT_MS = 30_000;
+const SWAP_OUTPUT_BYTES = 4096;
 
 /**
- * Replaces the skills folder with `staging`. A rename onto a folder that is not
- * empty fails, so the old folder is first renamed aside, not deleted: a call
- * that reads it is cut off for the time of two renames, not of a delete. The
- * old folder is deleted after the swap, or put back when the swap fails. A run
- * that swaps in the same moment can fill the name again between the two
- * renames, so that case tries again.
+ * The bash script that points `<workdir>/skills` at the run's folder
+ * `skills.<runId>`. The link is made under a name of the run's own and moved
+ * onto `skills` with `mv -T`, which is one rename(2), so a reader never finds
+ * `skills` missing. A real `skills` folder from before the link is moved aside
+ * once and removed. The folder the link pointed at before is removed after
+ * the swap: nothing reads it by its own name. Another run's staging folder is
+ * never touched, because a folder is a link target only once it is complete.
  */
-const swapIn = async (
+export const skillsSwapScript = (workdir: string, runId: string): string =>
+  [
+    "set -eu",
+    `cd ${shellQuote(workdir)}`,
+    `own=${shellQuote(`skills.${runId}`)}`,
+    `next=${shellQuote(`skills.next.${runId}`)}`,
+    `legacy=${shellQuote(`skills.legacy.${runId}`)}`,
+    "old=$(readlink skills 2>/dev/null || true)",
+    `ln -sfn "$own" "$next"`,
+    // Another run may move the old folder first, so a failed move here is fine; the next move fails if the folder is still there.
+    `if [ -d skills ] && [ ! -L skills ]; then mv -T skills "$legacy" 2>/dev/null || true; fi`,
+    `mv -T "$next" skills`,
+    `rm -rf "$legacy"`,
+    `case "$old" in skills.*) if [ "$old" != "$own" ]; then rm -rf -- "$old"; fi ;; esac`,
+  ].join("\n");
+
+/**
+ * The bash script that removes a run's scratch when it ends: its temp and
+ * input folders, and its skills folder unless the skills link still points at
+ * it. Running it twice changes nothing.
+ */
+export const runScratchCleanupScript = (
+  workdir: string,
+  runId: string
+): string =>
+  [
+    "set -u",
+    `cd ${shellQuote(workdir)} || exit 0`,
+    `rm -rf -- ${shellQuote(`tmp/${runId}`)} ${shellQuote(`input/${runId}`)} ${shellQuote(`skills.next.${runId}`)}`,
+    `if [ "$(readlink skills 2>/dev/null)" != ${shellQuote(`skills.${runId}`)} ]; then rm -rf -- ${shellQuote(`skills.${runId}`)}; fi`,
+  ].join("\n");
+
+/**
+ * Removes a run's scratch from the VM once the run is over. Never throws: a
+ * folder left behind is scratch, and a VM restart clears it.
+ */
+export const removeRunScratch = async (
   vm: LinuxVm,
-  staging: string,
-  aside: string
+  runId: string
 ): Promise<void> => {
-  let swapped = false;
   try {
-    for (let attempt = 1; ; attempt += 1) {
-      // biome-ignore lint/performance/noAwaitInLoops: each attempt follows the failure of the one before
-      await vm.remove(aside, { force: true, recursive: true });
-      try {
-        await vm.rename(SKILLS_DIR, aside);
-      } catch (error) {
-        if (!isCode(error, "ENOENT")) {
-          throw error;
-        }
-      }
-      try {
-        await vm.rename(staging, SKILLS_DIR);
-        swapped = true;
-        return;
-      } catch (error) {
-        if (!isCode(error, "ENOTEMPTY", "EEXIST") || attempt >= SWAP_ATTEMPTS) {
-          throw error;
-        }
-      }
+    const result = await vm.exec({
+      command: runScratchCleanupScript(VM_WORKDIR, runId),
+      maxOutputBytes: SWAP_OUTPUT_BYTES,
+      timeoutMs: SWAP_TIMEOUT_MS,
+    });
+    if (result.exitCode !== 0) {
+      console.warn(
+        `PiRun: removing the scratch of run ${runId} from the VM failed (exit ${result.exitCode}): ${result.stderr.slice(0, 500)}`
+      );
     }
-  } finally {
-    // After a failed swap the old skills go back. The aside folder stays when they cannot, so they are not lost.
-    const settled = swapped || (await putBack(vm, aside));
-    if (settled) {
-      await vm.remove(aside, { force: true, recursive: true }).catch(() => {
-        // A folder left behind is scratch, and an error here must not hide the swap's own result.
-      });
-    }
+  } catch (error) {
+    console.warn(
+      `PiRun: removing the scratch of run ${runId} from the VM failed`,
+      error instanceof Error ? error.message : String(error)
+    );
+  }
+};
+
+/** Points the skills link at the run's folder. Throws with the script's stderr when it fails. */
+const swapIn = async (vm: LinuxVm, runId: string): Promise<void> => {
+  const result = await vm.exec({
+    command: skillsSwapScript(VM_WORKDIR, runId),
+    maxOutputBytes: SWAP_OUTPUT_BYTES,
+    timeoutMs: SWAP_TIMEOUT_MS,
+  });
+  if (result.timedOut || result.exitCode !== 0) {
+    throw new Error(`Could not put the skills in place: ${result.stderr}`);
   }
 };
 
 /**
- * Puts the run's skills in `${VM_WORKDIR}/skills`. The files are first written
- * to a staging folder named for the run, `${VM_WORKDIR}/skills.${runId}`, and
- * that folder then replaces the skills folder by a rename. The VM is shared
- * by every session of an agent, so a run must not empty the folder that another
- * run's call is reading. The staging folder is what changes, and the swap
- * takes the old folder away, so a skill that was deleted does not stay.
- * Files that cannot be read are skipped. The folder is still put in place, and
- * then an error naming them is thrown. Files flagged as executable get the
+ * Puts the run's skills at `${VM_WORKDIR}/skills`. The files are written to
+ * the run's own folder, `${VM_WORKDIR}/skills.${runId}`, and the skills folder
+ * is then a link that is pointed at it in one rename (`skillsSwapScript`).
+ * The VM is shared by every session of an agent, so a run must never leave
+ * the skills folder missing or half written for another run's call. A skill
+ * that was deleted does not stay, because the run's folder starts empty.
+ * Files that cannot be read are skipped. The folder is still put in place,
+ * and then an error naming them is thrown. Files flagged as executable get the
  * executable flag in one command before the swap. If anything fails before
- * the swap, the staging folder is removed and the old skills folder stays.
+ * the swap, the run's folder is removed and the link stays as it was.
  */
 export const placeSkills = async (
   vm: LinuxVm,
@@ -166,7 +186,7 @@ export const placeSkills = async (
     if (skipped.length === 0 && executable.length > 0) {
       await markExecutable(vm, staging, executable);
     }
-    await swapIn(vm, staging, `${VM_WORKDIR}/skills.old.${runId}`);
+    await swapIn(vm, runId);
   } catch (error) {
     await vm.remove(staging, { force: true, recursive: true });
     throw error;
@@ -179,20 +199,23 @@ export const placeSkills = async (
 };
 
 /**
- * Writes the run's input files to `${VM_WORKDIR}/input` and returns their
- * absolute paths, in the order given. The folder is kept, so files of earlier
- * runs in the session stay. Names are made unique within one call only: a file
- * of a later run with the same name replaces the earlier one.
+ * Writes the run's input files to `${VM_WORKDIR}/input/<runId>` and returns
+ * their absolute paths, in the order given. Each run has its own folder, so a
+ * file of another run with the same name never replaces it. Names are made
+ * unique within the call. The folder goes when the run ends
+ * (`removeRunScratch`).
  */
 export const placeInputFiles = async (
   vm: LinuxVm,
+  runId: string,
   files: readonly InputFile[]
 ): Promise<string[]> => {
-  await vm.mkdir(INPUT_DIR, { recursive: true });
+  const folder = `${INPUT_DIR}/${runId}`;
+  await vm.mkdir(folder, { recursive: true });
   const names = uniqueFileNames(files.map((file) => file.name));
   const placed = files.map((file, index) => ({
     bytes: file.bytes,
-    path: `${INPUT_DIR}/${names[index]}`,
+    path: `${folder}/${names[index]}`,
   }));
   await Promise.all(placed.map(({ bytes, path }) => vm.writeFile(path, bytes)));
   return placed.map(({ path }) => path);

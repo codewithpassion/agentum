@@ -240,7 +240,10 @@ interface ReportedSnapshot {
 }
 
 /** `report` is passed to the core only when `options.report` is set. `reports` stays empty otherwise. */
-const setup = (probeTimeoutMs?: number, options: { report?: boolean } = {}) => {
+const setup = (
+  probeTimeoutMs?: number,
+  options: { checkpointWaitMs?: number; report?: boolean } = {}
+) => {
   const clock = { now: 1_000_000 };
   const container = createFakeContainer();
   const files = createFakeFiles();
@@ -261,6 +264,9 @@ const setup = (probeTimeoutMs?: number, options: { report?: boolean } = {}) => {
   };
   const core = createVmCore({
     ...(options.report === true ? { report } : {}),
+    ...(options.checkpointWaitMs === undefined
+      ? {}
+      : { checkpointWaitMs: options.checkpointWaitMs }),
     backups: backups.backups,
     container,
     deleteAlarm: () => {
@@ -1195,5 +1201,76 @@ describe("createVmCore: the library lock", () => {
     await core.unlockLibrary("a");
 
     expect(storage.has(LEASE_KEY)).toBe(false);
+  });
+});
+
+describe("createVmCore: a checkpoint while other commands run", () => {
+  const RUN: VmEgressRun = {
+    agentId: "agent-1",
+    runId: "run-1",
+    workspaceId: "ws-1",
+  };
+  /** A command that runs until the test lets it end, and `du` answering 10 bytes. */
+  const withLongCommand = (env: ReturnType<typeof setup>) => {
+    let finish: (code: number) => void = () => undefined;
+    const gate = new Promise<number>((resolve) => {
+      finish = resolve;
+    });
+    env.container.answer = (command) => {
+      if (command.includes("long")) {
+        return { gate };
+      }
+      return command.includes("du")
+        ? { exit: 0, stdout: [bytes("10\t/workspace/home\n")] }
+        : { exit: 0 };
+    };
+    return { finish };
+  };
+
+  test("waits for the commands in flight before it snapshots, and holds no turn while it waits", async () => {
+    const env = setup(undefined, { checkpointWaitMs: 5000, report: true });
+    const { finish } = withLongCommand(env);
+    const long = env.core.exec(input("long"));
+    await flush();
+
+    const checkpoint = env.core.checkpoint(RUN);
+    await flush();
+    // Another call goes through while the checkpoint waits.
+    await env.core.list(VM_WORKDIR);
+    expect(env.backups.calls.backup).toEqual([]);
+
+    finish(0);
+    await Promise.all([long, checkpoint]);
+
+    expect(env.backups.calls.backup).toEqual([
+      { dir: VM_HOME_DIR, name: LABEL },
+    ]);
+    expect(env.reports.at(-1)?.snapshot.ok).toBe(true);
+  });
+
+  test("skips the snapshot after the bound and reports the skip on the run", async () => {
+    quietConsole();
+    const env = setup(undefined, { checkpointWaitMs: 20, report: true });
+    const { finish } = withLongCommand(env);
+    const long = env.core.exec(input("long"));
+    await flush();
+
+    await env.core.checkpoint(RUN);
+
+    expect(env.backups.calls.backup).toEqual([]);
+    expect(env.reports).toEqual([
+      {
+        run: RUN,
+        snapshot: {
+          bytes: 0,
+          error: expect.stringContaining("still running"),
+          ms: expect.any(Number),
+          ok: false,
+          skipped: true,
+        },
+      },
+    ]);
+    finish(0);
+    await long;
   });
 });

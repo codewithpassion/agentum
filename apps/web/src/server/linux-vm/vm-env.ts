@@ -41,6 +41,7 @@ import {
   type VmExecResult,
   VmFileError,
   type VmStat,
+  vmRunTmpDir,
 } from "./vm-port.ts";
 
 export const DEFAULT_EXEC_TIMEOUT_MS = 120_000;
@@ -48,7 +49,8 @@ export const MAX_EXEC_TIMEOUT_MS = 600_000;
 export const EXEC_OUTPUT_BYTES = 1_048_576;
 
 const ENV_ID_PREFIX = "harbourmaster:vm:";
-const TMP_DIR = "/tmp";
+/** Where temp files go when the env has no run. */
+const SHARED_TMP_DIR = "/tmp";
 const ENCODER = new TextEncoder();
 const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
 
@@ -207,34 +209,44 @@ const deliver = (
   }
 };
 
+/**
+ * `runId` names the run the commands are for: each command gets the run's own
+ * temp folder as `TMPDIR`, made before it runs, and temp files go there. Runs
+ * of one agent share the VM, so they keep their scratch apart.
+ */
 export const createVmEnv = ({
   vm,
   agentId,
   cwd = VM_HOME_DIR,
+  runId,
   secrets,
 }: {
   vm: LinuxVm;
   agentId: string;
   cwd?: string;
+  runId?: string;
   secrets?: ScriptSecrets;
 }): ExecutionEnv => {
-  /** Makes `/tmp` if it is missing, then runs `task`. */
+  const tmpDir = runId === undefined ? SHARED_TMP_DIR : vmRunTmpDir(runId);
+  const runEnv = runId === undefined ? undefined : { TMPDIR: tmpDir };
+
+  /** Makes the temp folder if it is missing, then runs `task`. */
   const withTmp = async <T>(
     context: Context,
     task: () => Promise<Result<T, FileError>>
   ): Promise<Result<T, FileError>> => {
-    const aborted = abortedError(context, TMP_DIR);
+    const aborted = abortedError(context, tmpDir);
     if (aborted) {
       return err(aborted);
     }
-    const ready = await callVm(TMP_DIR, () =>
-      vm.mkdir(TMP_DIR, { recursive: true })
+    const ready = await callVm(tmpDir, () =>
+      vm.mkdir(tmpDir, { recursive: true })
     );
     return ready.ok ? task() : ready;
   };
 
   const tempPath = (prefix: string, suffix: string): string =>
-    `${TMP_DIR}/${prefix}${crypto.randomUUID()}${suffix}`;
+    `${tmpDir}/${prefix}${crypto.randomUUID()}${suffix}`;
 
   const env: ExecutionEnv = {
     absolutePath: (path, context) =>
@@ -301,10 +313,18 @@ export const createVmEnv = ({
       let granted: Awaited<ReturnType<ScriptSecrets["forRun"]>> | undefined;
       try {
         granted = await secrets?.forRun();
+        if (runEnv !== undefined) {
+          // Every time: the VM may have slept or restarted since the last command.
+          await vm.mkdir(tmpDir, { recursive: true });
+        }
+        const commandEnv =
+          granted || runEnv
+            ? { ...options?.env, ...granted?.env, ...runEnv }
+            : options?.env;
         result = await vm.exec({
           command: commandLine(command),
           cwd: options?.cwd ?? env.cwd,
-          env: granted ? { ...options?.env, ...granted.env } : options?.env,
+          env: commandEnv,
           maxOutputBytes: EXEC_OUTPUT_BYTES,
           timeoutMs,
         });

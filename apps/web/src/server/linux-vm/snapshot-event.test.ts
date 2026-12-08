@@ -90,6 +90,26 @@ describe("recordSnapshot", () => {
     });
   });
 
+  test("a skipped checkpoint is marked skipped", async () => {
+    const { appended, services } = setup();
+
+    await recordSnapshot(services, run, {
+      bytes: 0,
+      error: "Skipped: other commands were still running",
+      ms: 30_000,
+      ok: false,
+      skipped: true,
+    });
+
+    expect(appended[0]?.payload).toEqual({
+      bytes: 0,
+      error: "Skipped: other commands were still running",
+      ms: 30_000,
+      ok: false,
+      skipped: true,
+    });
+  });
+
   test("absent error and warning are not keys in the payload", async () => {
     const { appended, services } = setup();
 

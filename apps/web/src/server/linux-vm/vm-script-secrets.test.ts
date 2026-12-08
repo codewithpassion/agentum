@@ -59,6 +59,8 @@ const proxyOnlyGrant = (): ScriptSecrets => ({
     }),
 });
 
+const TMPDIR_OF_RUN = "/workspace/tmp/run-1";
+
 const extensionFor = async (
   vm: FakeVm,
   secrets: ScriptSecrets | undefined
@@ -66,7 +68,7 @@ const extensionFor = async (
   skillScriptsExtension(
     await loadSkills(port),
     port,
-    vmSkillSandbox(vm),
+    vmSkillSandbox(vm, "run-1"),
     secrets,
     undefined,
     VM_SCRIPT_TEXTS
@@ -95,7 +97,10 @@ describe("secrets in a Linux VM session", () => {
     await run(await extensionFor(vm, grant()));
 
     expect(vm.execCalls).toHaveLength(1);
-    expect(vm.execCalls[0]?.env).toEqual({ FAKE_TOKEN: SECRET_VALUE });
+    expect(vm.execCalls[0]?.env).toEqual({
+      FAKE_TOKEN: SECRET_VALUE,
+      TMPDIR: TMPDIR_OF_RUN,
+    });
   });
 
   test("a script's output that holds the secret comes back masked", async () => {
@@ -113,19 +118,19 @@ describe("secrets in a Linux VM session", () => {
     expect(resultText(result)).not.toContain(SECRET_VALUE);
   });
 
-  test("a grant with proxy and no env passes no env key", async () => {
+  test("a grant with proxy and no env passes only TMPDIR", async () => {
     const vm = createFakeVm();
     await run(await extensionFor(vm, proxyOnlyGrant()));
 
     expect(vm.execCalls).toHaveLength(1);
-    expect(vm.execCalls[0]).not.toHaveProperty("env");
+    expect(vm.execCalls[0]?.env).toEqual({ TMPDIR: TMPDIR_OF_RUN });
   });
 
-  test("an agent without a grant gets no env", async () => {
+  test("an agent without a grant gets only TMPDIR", async () => {
     const vm = createFakeVm();
     await run(await extensionFor(vm, undefined));
 
     expect(vm.execCalls).toHaveLength(1);
-    expect(vm.execCalls[0]).not.toHaveProperty("env");
+    expect(vm.execCalls[0]?.env).toEqual({ TMPDIR: TMPDIR_OF_RUN });
   });
 });

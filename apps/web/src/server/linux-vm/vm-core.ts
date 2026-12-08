@@ -37,6 +37,12 @@ const PROBE_TIMEOUT_MS = 5000;
  * minutes, so after this the restart goes ahead and ends what is still running.
  */
 export const EGRESS_DRAIN_MS = 60_000;
+/**
+ * How long a run-end checkpoint waits for other runs' calls in flight, so the
+ * snapshot does not catch a file half written. After this it skips, and the
+ * idle snapshot saves the home folder later.
+ */
+export const CHECKPOINT_WAIT_MS = 30_000;
 /** Snapshots that fail this many times in a row are given up on, so a broken bucket cannot keep a VM running. */
 export const MAX_SNAPSHOT_FAILURES = 3;
 /** After the wall time and the TERM-to-KILL wait of `timeout -k`, the command's process gets this long to end before it is aborted. */
@@ -170,6 +176,8 @@ export interface VmNetwork {
 
 export interface VmCoreDeps<TSnapshot extends VmSnapshot = VmSnapshot> {
   backups: VmBackups<TSnapshot>;
+  /** How long a checkpoint waits for the calls in flight before it skips. */
+  checkpointWaitMs?: number;
   container: VmContainer;
   deleteAlarm: () => Promise<void>;
   /** How long an egress change waits for the calls in flight before it restarts the VM anyway. */
@@ -281,6 +289,7 @@ const readCapped = (
 
 export const createVmCore = <TSnapshot extends VmSnapshot>({
   backups,
+  checkpointWaitMs = CHECKPOINT_WAIT_MS,
   container,
   deleteAlarm,
   drainMs = EGRESS_DRAIN_MS,
@@ -801,12 +810,43 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
     return snapshotFailures >= MAX_SNAPSHOT_FAILURES;
   };
 
+  /** Whether no call was in flight within `ms`. */
+  const settlesWithin = async (ms: number): Promise<boolean> => {
+    await drained(noneInFlight(), ms);
+    return inFlight === 0;
+  };
+
   /**
    * Snapshots the home folder for the end of a run and leaves the VM up. A
    * failure is logged and reported, and the next idle snapshot tries again. It
    * does not count toward MAX_SNAPSHOT_FAILURES, which only the idle path uses.
+   * Other runs may have commands writing into home, so it first waits for the
+   * calls in flight, without holding the turn, up to `checkpointWaitMs`. When
+   * they are still running then, it skips, says so on the run, and leaves the
+   * snapshot to the idle path.
    */
-  const checkpoint: LinuxVm["checkpoint"] = (run) =>
+  const checkpoint: LinuxVm["checkpoint"] = async (run) => {
+    const startedAt = now();
+    if (!(await settlesWithin(checkpointWaitMs))) {
+      console.warn(
+        `LinuxVm ${label}: checkpoint skipped, ${inFlight} call(s) still running after ${checkpointWaitMs} ms`
+      );
+      await record(
+        {
+          bytes: 0,
+          error: `Skipped: other commands were still running after ${checkpointWaitMs / 1000} s. The idle snapshot saves the home folder later.`,
+          ms: now() - startedAt,
+          ok: false,
+          skipped: true,
+        },
+        run
+      );
+      return;
+    }
+    await snapshotNow(run);
+  };
+
+  const snapshotNow = (run: VmEgressRun): Promise<void> =>
     inTurn(async () => {
       try {
         if (

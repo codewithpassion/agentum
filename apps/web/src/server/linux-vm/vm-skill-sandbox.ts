@@ -1,10 +1,11 @@
 /**
  * Runs a skill script in the session's Linux VM with bun. The script's files
- * go into the workdir's skills folder first (a refresh of what the run start
- * placed there), and the script runs in the agent's home folder, so it can read
- * and write the agent's files. Besides HOME, the CA
- * variable once the platform CA is trusted (set by the VM) and a minimal PATH,
- * the command sees only the variables in `input.env`.
+ * go into the run's own temp folder first, `<TMPDIR>/skill-run/<skill>`, so two
+ * runs of one skill never share or overwrite each other's copy, and the
+ * script runs in the agent's home folder, so it can read and write the agent's
+ * files. Besides HOME, the CA variable once the platform CA is trusted (set by
+ * the VM), a minimal PATH and the run's TMPDIR, the command sees only the
+ * variables in `input.env`.
  * `input.proxy` needs no action here: the platform routes the VM's HTTPS
  * requests through the proxy for the whole session, so the script never sees
  * a proxy secret. Output is masked by the caller, not here. A VM that fails
@@ -17,9 +18,7 @@ import {
   type SkillScriptSandbox,
   TIMEOUT_EXIT_CODE,
 } from "../skill-scripts/sandbox-port.ts";
-import { type LinuxVm, VM_HOME_DIR, VM_WORKDIR } from "./vm-port.ts";
-
-const SKILLS_FOLDER = `${VM_WORKDIR}/skills`;
+import { type LinuxVm, VM_HOME_DIR, vmRunTmpDir } from "./vm-port.ts";
 
 /** Quotes one argument for the shell. A single quote closes the quoting, adds an escaped quote, and reopens it. */
 const shellQuote = (text: string): string =>
@@ -44,16 +43,20 @@ const placeFiles = async (
 const commandFor = (input: SandboxRunInput, entryPath: string): string =>
   ["bun", shellQuote(entryPath), ...input.args.map(shellQuote)].join(" ");
 
-export const vmSkillSandbox = (vm: LinuxVm): SkillScriptSandbox => ({
+export const vmSkillSandbox = (
+  vm: LinuxVm,
+  runId: string
+): SkillScriptSandbox => ({
   run: async (input: SandboxRunInput): Promise<SandboxRunResult> => {
-    const folder = `${SKILLS_FOLDER}/${input.skill}`;
+    const tmp = vmRunTmpDir(runId);
+    const folder = `${tmp}/skill-run/${input.skill}`;
+    // Made on every call, so TMPDIR is there even after the VM slept or restarted.
+    await vm.mkdir(folder, { recursive: true });
     await placeFiles(vm, folder, input.files);
     const result = await vm.exec({
       command: commandFor(input, `${folder}/${input.entry}`),
       cwd: VM_HOME_DIR,
-      ...(input.env !== undefined && Object.keys(input.env).length > 0
-        ? { env: input.env }
-        : {}),
+      env: { ...input.env, TMPDIR: tmp },
       maxOutputBytes: input.maxOutputBytes,
       timeoutMs: input.timeoutMs,
     });

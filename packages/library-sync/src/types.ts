@@ -97,6 +97,12 @@ export interface SyncInOptions extends SyncOptions {
 }
 
 export interface SyncOutOptions extends SyncOptions {
+  /**
+   * Library files or folders inside the roots to leave alone: nothing under
+   * them is sent, and nothing under them is deleted from the library, so their
+   * manifest entries stay for the sync that owns them.
+   */
+  exclude?: readonly string[];
   /** The run that ends: a conflict copy is named for it. */
   runId: string;
 }
