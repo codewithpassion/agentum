@@ -252,6 +252,48 @@ const realSleep = (ms: number) =>
     setTimeout(resolve, ms);
   });
 
+/** What a sync's work is told about its hold on the lock. */
+export interface LibraryLease {
+  /** False once a renewal was refused: another sync may hold the lock now. */
+  held: () => boolean;
+}
+
+/** A remote write or delete after the sync lost its hold on the lock. */
+export class LibraryLeaseLostError extends Error {
+  constructor() {
+    super("The library lease was lost, so this sync writes nothing more");
+    this.name = "LibraryLeaseLostError";
+  }
+}
+
+/** The remote port, refusing every write and delete once `lease` is lost. Reads go on. */
+export const stopWhenLost = (
+  remote: RemotePort,
+  lease: LibraryLease
+): RemotePort => ({
+  ...remote,
+  delete: (path) =>
+    lease.held()
+      ? remote.delete(path)
+      : Promise.reject(new LibraryLeaseLostError()),
+  write: (path, bytes, options) =>
+    lease.held()
+      ? remote.write(path, bytes, options)
+      : Promise.reject(new LibraryLeaseLostError()),
+});
+
+/** The manifest store, refusing every save once `lease` is lost: another sync may own the manifest by then. */
+export const saveWhileHeld = (
+  manifest: ManifestStore,
+  lease: LibraryLease
+): ManifestStore => ({
+  load: () => manifest.load(),
+  save: (entries) =>
+    lease.held()
+      ? manifest.save(entries)
+      : Promise.reject(new LibraryLeaseLostError()),
+});
+
 /** Another sync held the lock for the whole wait. */
 export class LibraryBusyError extends Error {
   constructor() {
@@ -273,11 +315,13 @@ interface LockOptions {
  * agent share the VM, its working copy and its manifest, so their syncs take
  * turns through the VM's Durable Object (`lockLibrary`). Waits up to `waitMs`
  * for the holder, then throws. The hold is renewed while the work runs and expires `ttlMs` after the last renewal, and the release
- * gives back only this call's own hold.
+ * gives back only this call's own hold. A renewal that is refused means the
+ * hold ran out and another sync may have taken it: `work` is told through its
+ * lease, and the loss is logged.
  */
 export const withLibraryLock = async <T>(
   vm: LinuxVm,
-  work: () => Promise<T>,
+  work: (lease: LibraryLease) => Promise<T>,
   {
     now = Date.now,
     retryMs = LOCK_RETRY_MS,
@@ -295,12 +339,23 @@ export const withLibraryLock = async <T>(
     }
     await sleep(retryMs);
   }
-  // A long sync renews its hold, so only a sync that died loses it.
+  let lost = false;
+  // A long sync renews its hold, so only a sync that died, or one too slow to renew, loses it.
   const renewal = setInterval(() => {
-    vm.lockLibrary(owner, ttlMs).catch(() => undefined);
+    vm.lockLibrary(owner, ttlMs)
+      .then((renewed) => {
+        if (!(renewed || lost)) {
+          lost = true;
+          clearInterval(renewal);
+          console.warn(
+            "PiRun: the library lock was lost during a sync, which writes nothing more to the library"
+          );
+        }
+      })
+      .catch(() => undefined);
   }, ttlMs / RENEWALS_PER_TTL);
   try {
-    return await work();
+    return await work({ held: () => !lost });
   } finally {
     clearInterval(renewal);
     await vm.unlockLibrary(owner).catch((error: unknown) => {
@@ -394,12 +449,46 @@ const withoutPrivateMemory = (remote: RemotePort): RemotePort => ({
   },
 });
 
-const librarySyncOf = (vm: LinuxVm, ops: SyncOps) =>
+const librarySyncOf = (vm: LinuxVm, ops: SyncOps, lease: LibraryLease) =>
   createLibrarySync({
     local: vmLocalPort(vm),
-    manifest: vmManifestStore(vm),
-    remote: withoutPrivateMemory(libraryRemotePort(ops)),
+    manifest: saveWhileHeld(vmManifestStore(vm), lease),
+    remote: stopWhenLost(withoutPrivateMemory(libraryRemotePort(ops)), lease),
   });
+
+/**
+ * The task folders of the agent's runs in other sessions, in the working copy:
+ * every folder beside `taskFolder` that is not one of `sessionRunIds`. A run
+ * sends only the task folders of its own session, so it never publishes
+ * another run's half-written files, or deletes them. Earlier runs of its own
+ * session are over, and a follow-up may edit their files.
+ */
+const otherTaskFolders = async (
+  vm: LinuxVm,
+  taskFolder: string | undefined,
+  sessionRunIds: readonly string[]
+): Promise<string[]> => {
+  if (taskFolder === undefined) {
+    return [];
+  }
+  const parent = taskFolder.slice(0, taskFolder.lastIndexOf("/"));
+  let entries: Awaited<ReturnType<LinuxVm["list"]>>;
+  try {
+    entries = await vm.list(`${VM_LIBRARY_DIR}/${parent}`);
+  } catch (error) {
+    if (isMissingFile(error)) {
+      return [];
+    }
+    throw error;
+  }
+  return entries
+    .filter(
+      (entry) =>
+        entry.kind === "directory" && !sessionRunIds.includes(entry.name)
+    )
+    .map((entry) => `${parent}/${entry.name}`)
+    .filter((folder) => folder !== taskFolder);
+};
 
 /**
  * Removes every private memory folder from the working copy. It reads the disk,
@@ -487,7 +576,7 @@ export const syncLibraryIn = async (input: {
     await saved({ conflicts, ready: false });
     const result = await withLibraryLock(
       input.vm,
-      async () => {
+      async (lease) => {
         await input.vm.mkdir(`${VM_LIBRARY_DIR}/${agentHomePath(input.slug)}`, {
           recursive: true,
         });
@@ -496,7 +585,9 @@ export const syncLibraryIn = async (input: {
             recursive: true,
           });
         }
-        return await librarySyncOf(input.vm, input.ops).syncIn({ roots });
+        return await librarySyncOf(input.vm, input.ops, lease).syncIn({
+          roots,
+        });
       },
       input.waitMs === undefined ? {} : { waitMs: input.waitMs }
     );
@@ -530,9 +621,9 @@ export const syncLibraryPaths = async (input: {
     if (state === undefined || input.paths.length === 0) {
       return;
     }
-    const result = await withLibraryLock(input.vm, async () => {
+    const result = await withLibraryLock(input.vm, async (lease) => {
       await linkLibrary(input.vm);
-      return await librarySyncOf(input.vm, input.ops).syncIn({
+      return await librarySyncOf(input.vm, input.ops, lease).syncIn({
         only: input.paths,
         roots: state.roots,
       });
@@ -562,7 +653,9 @@ export const syncLibraryPaths = async (input: {
 /**
  * Sends the VM's changes back to the library and records each conflict. Never
  * throws. With `waitMs: 0` a push that finds another sync holding the lock does
- * nothing and says nothing, for a push that the next beat repeats anyway.
+ * nothing and says nothing, for a push that the next beat repeats anyway. The
+ * task folders of runs outside `sessionRunIds` are left out (see
+ * `otherTaskFolders`).
  */
 export const syncLibraryOut = async (input: {
   ops: SyncOps;
@@ -571,6 +664,8 @@ export const syncLibraryOut = async (input: {
     path: string;
   }) => Promise<void>;
   runId: string;
+  /** The runs of the session, earlier ones included. */
+  sessionRunIds?: readonly string[];
   storage: Pick<RunStorage, "get">;
   vm: LinuxVm;
   waitMs?: number;
@@ -582,10 +677,14 @@ export const syncLibraryOut = async (input: {
     }
     const result = await withLibraryLock(
       input.vm,
-      async () => {
+      async (lease) => {
         // A VM that was up across the move still has its changes in the old folder.
         await linkLibrary(input.vm);
-        return await librarySyncOf(input.vm, input.ops).syncOut({
+        return await librarySyncOf(input.vm, input.ops, lease).syncOut({
+          exclude: await otherTaskFolders(input.vm, state.taskFolder, [
+            input.runId,
+            ...(input.sessionRunIds ?? []),
+          ]),
           roots: state.roots,
           runId: input.runId,
         });

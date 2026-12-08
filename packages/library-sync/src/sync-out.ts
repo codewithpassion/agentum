@@ -30,9 +30,11 @@ export const runSyncOut = async (
   const roots = cleanRoots(options.roots);
   const max = options.maxFileBytes ?? SYNC_MAX_FILE_BYTES;
   const { entries, save } = await openManifest(ports.manifest);
-  const localFiles = (await walkLocal(local, roots)).sort((a, b) =>
-    byPath(a.path, b.path)
-  );
+  const exclude = options.exclude ?? [];
+  const excluded = (path: string): boolean => inScope(path, exclude);
+  const localFiles = (await walkLocal(local, roots))
+    .filter((file) => !excluded(file.path))
+    .sort((a, b) => byPath(a.path, b.path));
   const localPaths = new Set(localFiles.map((file) => file.path));
 
   const conflicts: SyncConflict[] = [];
@@ -134,7 +136,10 @@ export const runSyncOut = async (
 
   const localDeletes = [...entries.values()]
     .filter(
-      (entry) => inScope(entry.path, roots) && !localPaths.has(entry.path)
+      (entry) =>
+        inScope(entry.path, roots) &&
+        !excluded(entry.path) &&
+        !localPaths.has(entry.path)
     )
     .sort((a, b) => byPath(a.path, b.path));
   for (const gone of localDeletes) {

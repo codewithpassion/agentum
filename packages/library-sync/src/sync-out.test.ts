@@ -370,4 +370,26 @@ describe("read root refusals", () => {
     expect(result.written).toEqual(["agents/ada/sub/b"]);
     expect(result.refused).toEqual(["agents/ada/a", "agents/ada/sub/read/c"]);
   });
+
+  test("an excluded folder is neither sent nor deleted, and its manifest entries stay", async () => {
+    const ctx = setup();
+    const OTHER_OLD = "agents/ada/tasks/r2/old.md";
+    const OTHER_NEW = "agents/ada/tasks/r2/half.md";
+    await synced(ctx, OTHER_OLD, "kept");
+    ctx.local.remove(OTHER_OLD);
+    ctx.local.put(OTHER_NEW, "half written");
+    ctx.local.put("agents/ada/tasks/r1/out.md", "mine");
+
+    const result = await runSyncOut(ctx.ports, {
+      exclude: ["agents/ada/tasks/r2"],
+      roots: [{ mode: "write", path: ROOT }],
+      runId: "r1",
+    });
+
+    expect(result.written).toEqual(["agents/ada/tasks/r1/out.md"]);
+    expect(result.deleted).toEqual([]);
+    expect(ctx.remote.files.has(OTHER_OLD)).toBe(true);
+    expect(ctx.remote.files.has(OTHER_NEW)).toBe(false);
+    expect(ctx.manifest.saved.map((entry) => entry.path)).toContain(OTHER_OLD);
+  });
 });

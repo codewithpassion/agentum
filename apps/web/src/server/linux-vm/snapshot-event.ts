@@ -24,6 +24,9 @@ export const recordSnapshot = async (
   if (snapshot.warning !== undefined) {
     payload.warning = snapshot.warning;
   }
+  if (snapshot.skipped === true) {
+    payload.skipped = true;
+  }
   await services.events.append({
     actor: { id: "linux-vm", kind: "system" },
     agentId: run.agentId,

@@ -23,6 +23,8 @@ import { bytesOf, createFakeVm, type FakeVm, textOf } from "./fake-vm.ts";
 import {
   libraryCopyOf,
   libraryStateOf,
+  saveWhileHeld,
+  stopWhenLost,
   syncLibraryIn,
   syncLibraryOut,
   syncLibraryPaths,
@@ -1270,4 +1272,180 @@ test("when the link fails, the old copy's private memory files are purged too", 
 
   expect(vm.files.has(leftover)).toBe(false);
   warn.mockRestore();
+});
+
+/** Two runs of one agent synced into one VM, each with its own task folder. */
+const twoRunsInOneVm = async () => {
+  await service.write(user, "agents/ada/tasks/r2/old.md", bytes("old"));
+  const vm = createFakeVm();
+  const first = memoryStorage();
+  const second = memoryStorage();
+  await syncLibraryIn({
+    ops: opsFor(runAs("r1")),
+    roots: scope(),
+    slug: "ada",
+    storage: first,
+    taskFolder: "agents/ada/tasks/r1",
+    vm,
+  });
+  await syncLibraryIn({
+    ops: opsFor(runAs("r2")),
+    roots: scope(),
+    slug: "ada",
+    storage: second,
+    taskFolder: "agents/ada/tasks/r2",
+    vm,
+  });
+  return { first, second, vm };
+};
+
+test("sync out does not push another run's task folder, and does not delete its library files", async () => {
+  const { first, second, vm } = await twoRunsInOneVm();
+  await vm.writeFile(`${LIBRARY_VM}/agents/ada/tasks/r1/out.md`, bytes("mine"));
+  await vm.writeFile(
+    `${LIBRARY_VM}/agents/ada/tasks/r2/half.md`,
+    bytes("half written")
+  );
+  await vm.remove(`${LIBRARY_VM}/agents/ada/tasks/r2/old.md`);
+
+  await syncLibraryOut({
+    ops: opsFor(runAs("r1")),
+    recordConflict: () => Promise.resolve(),
+    runId: "r1",
+    storage: first,
+    vm,
+  });
+
+  expect(libraryPaths()).toContain("agents/ada/tasks/r1/out.md");
+  expect(libraryPaths()).not.toContain("agents/ada/tasks/r2/half.md");
+  expect(libraryPaths()).toContain("agents/ada/tasks/r2/old.md");
+
+  // The run that owns the folder still sends its own changes, the delete included.
+  await syncLibraryOut({
+    ops: opsFor(runAs("r2")),
+    recordConflict: () => Promise.resolve(),
+    runId: "r2",
+    storage: second,
+    vm,
+  });
+  expect(libraryPaths()).toContain("agents/ada/tasks/r2/half.md");
+  expect(libraryPaths()).not.toContain("agents/ada/tasks/r2/old.md");
+});
+
+test("two syncs out of one VM take turns, and both land", async () => {
+  const { first, second, vm } = await twoRunsInOneVm();
+  await vm.writeFile(`${LIBRARY_VM}/agents/ada/tasks/r1/a.md`, bytes("a"));
+  await vm.writeFile(`${LIBRARY_VM}/agents/ada/tasks/r2/b.md`, bytes("b"));
+
+  await Promise.all([
+    syncLibraryOut({
+      ops: opsFor(runAs("r1")),
+      recordConflict: () => Promise.resolve(),
+      runId: "r1",
+      storage: first,
+      vm,
+    }),
+    syncLibraryOut({
+      ops: opsFor(runAs("r2")),
+      recordConflict: () => Promise.resolve(),
+      runId: "r2",
+      storage: second,
+      vm,
+    }),
+  ]);
+
+  expect(libraryPaths()).toContain("agents/ada/tasks/r1/a.md");
+  expect(libraryPaths()).toContain("agents/ada/tasks/r2/b.md");
+  expect(vm.libraryLockOwner).toBeNull();
+});
+
+test("a renewal that answers false marks the lease lost, and the work is told", async () => {
+  const vm = createFakeVm();
+  let calls = 0;
+  const { lockLibrary } = vm;
+  vm.lockLibrary = (owner, ttlMs) => {
+    calls += 1;
+    return calls === 1 ? lockLibrary(owner, ttlMs) : Promise.resolve(false);
+  };
+  const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+
+  const held = await withLibraryLock(
+    vm,
+    (lease) =>
+      new Promise<boolean>((resolve) => {
+        setTimeout(() => resolve(lease.held()), 40);
+      }),
+    { ttlMs: 15 }
+  );
+
+  expect(held).toBe(false);
+  expect(warn.mock.calls.some((call) => call.join(" ").includes("lost"))).toBe(
+    true
+  );
+});
+
+test("a remote port behind a lost lease refuses writes and deletes, and still reads", async () => {
+  const calls: string[] = [];
+  const remote = stopWhenLost(
+    {
+      delete: (path) => {
+        calls.push(`delete ${path}`);
+        return Promise.resolve();
+      },
+      list: () => Promise.resolve([]),
+      read: () => Promise.resolve(null),
+      stat: () => Promise.resolve(null),
+      write: (path) => {
+        calls.push(`write ${path}`);
+        return Promise.resolve({ etag: "e" });
+      },
+    },
+    { held: () => false }
+  );
+
+  await expect(remote.write("a.md", bytes("a"))).rejects.toThrow("lease");
+  await expect(remote.delete("a.md")).rejects.toThrow("lease");
+  await expect(remote.read("a.md")).resolves.toBeNull();
+  expect(calls).toEqual([]);
+});
+
+test("a follow-up run of the same session still sends its edits to the earlier run's task folder", async () => {
+  const { second, vm } = await twoRunsInOneVm();
+  await service.write(user, "agents/ada/tasks/r1/report.md", bytes("v1"));
+  await syncLibraryPaths({
+    ops: opsFor(runAs("r2")),
+    paths: ["agents/ada/tasks/r1/report.md"],
+    storage: second,
+    vm,
+  });
+  await vm.writeFile(
+    `${LIBRARY_VM}/agents/ada/tasks/r1/report.md`,
+    bytes("v2 from the follow-up")
+  );
+
+  await syncLibraryOut({
+    ops: opsFor(runAs("r2")),
+    recordConflict: () => Promise.resolve(),
+    runId: "r2",
+    sessionRunIds: ["r1", "r2"],
+    storage: second,
+    vm,
+  });
+
+  expect(await readText("agents/ada/tasks/r1/report.md")).toBe(
+    "v2 from the follow-up"
+  );
+});
+
+test("a manifest behind a lost lease is not saved, so it cannot overwrite the new holder's", async () => {
+  const vm = createFakeVm();
+  let held = true;
+  const manifest = saveWhileHeld(vmManifestStore(vm), { held: () => held });
+  const entry = { etag: "e1", path: "agents/ada/a.md", sha256: "s1" };
+
+  await manifest.save([entry]);
+  held = false;
+  await expect(manifest.save([])).rejects.toThrow("lease");
+
+  expect(await manifest.load()).toEqual([entry]);
 });

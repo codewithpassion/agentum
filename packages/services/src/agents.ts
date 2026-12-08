@@ -30,6 +30,7 @@ import { authorize, ForbiddenError } from "./authz.ts";
 import {
   CLOUD_ENVIRONMENT_KEY,
   cloudEnvironmentError,
+  cloudEnvironmentOf,
 } from "./cloud/environment.ts";
 import { CLOUD_DEFAULT_MODEL, isAnthropicModel } from "./cloud/models.ts";
 import { CLOUD_NETWORK_KEY, networkAccessError } from "./cloud/network.ts";
@@ -41,6 +42,11 @@ import {
   requireAgentOwnerOrAdmin,
   requireUser,
 } from "./guards.ts";
+import {
+  assertLiveRunLimit,
+  hasProxySecret,
+  limitIn,
+} from "./live-run-limit.ts";
 import { hasAgentHostRole } from "./machines.ts";
 import { NO_KEY_MESSAGE } from "./managed/keys.ts";
 import type { MembersService } from "./members.ts";
@@ -945,6 +951,25 @@ export const createAgentsService = ({
     if (parsed.handsTo !== undefined) {
       await assertHandsTo(db, { handsTo: parsed.handsTo, id, workspaceId });
     }
+    await assertLimitAfterPatch(current, parsed);
+  };
+
+  /** The proxy-secret rule of the live run limit, on the agent as the patch leaves it. */
+  const assertLimitAfterPatch = async (
+    current: AgentRecord,
+    parsed: z.output<typeof agentUpdateSchema>
+  ): Promise<void> => {
+    const liveRunLimit = limitIn(parsed) ?? limitIn(current) ?? 1;
+    if (liveRunLimit <= 1 || current.runtime !== "cloud") {
+      return;
+    }
+    assertLiveRunLimit({
+      environment: cloudEnvironmentOf(
+        parsed.runtimeConfig ?? current.runtimeConfig
+      ),
+      liveRunLimit,
+      proxySecret: await hasProxySecret(db, current.workspaceId, current.id),
+    });
   };
 
   /**

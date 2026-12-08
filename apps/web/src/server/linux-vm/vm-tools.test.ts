@@ -132,6 +132,16 @@ describe("linuxVmToolsExtension", () => {
     expect(text).toContain("Scratch:");
   });
 
+  test("its prompt section says other tasks may share the VM, and to keep scratch in $TMPDIR and the task folder", async () => {
+    const text = await renderSection();
+    expect(text).toContain(
+      "Other tasks of yours may run in this VM at the same time. Keep scratch in $TMPDIR and your task folder."
+    );
+    expect(text).toContain("Scratch: $TMPDIR");
+    expect(text).toContain("deleted when this task ends");
+    expect(text).not.toContain("Scratch: /tmp");
+  });
+
   test("its prompt section does not mention /library and names the library tools", async () => {
     const text = await renderSection();
     expect(text).not.toContain("/library");

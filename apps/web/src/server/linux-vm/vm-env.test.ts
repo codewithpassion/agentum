@@ -24,6 +24,7 @@ import {
 } from "./vm-env.ts";
 
 const HOME = "/workspace/home";
+const TMP = "/workspace/tmp/run-1";
 
 /** Tool calls take the environment as `api.env`; the rest of the API is not used here. */
 const apiFor = (env: ExecutionEnv) => ({ env }) as unknown as ToolExecutionApi;
@@ -44,7 +45,7 @@ const errorOf = <T, E>(result: Result<T, E>): E => {
 
 const setup = (cwd?: string) => {
   const vm = createFakeVm();
-  const env = createVmEnv({ agentId: "a1", cwd, vm });
+  const env = createVmEnv({ agentId: "a1", cwd, runId: "run-1", vm });
   return { env, vm };
 };
 
@@ -248,17 +249,38 @@ test("an array command is joined with each argument single-quoted, and the shell
   expect(printed).toBe("it's|a b|$HOME|");
 });
 
-test("exec never adds an environment variable, and inheritEnv is ignored", async () => {
+test("exec adds only the run's TMPDIR, and inheritEnv is ignored", async () => {
   const { env, vm } = setup();
 
   await env.exec("env", undefined, BACKGROUND_CONTEXT);
-  expect(vm.execCalls[0]?.env).toBeUndefined();
+  expect(vm.execCalls[0]?.env).toEqual({ TMPDIR: TMP });
 
   await env.exec("env", { inheritEnv: true }, BACKGROUND_CONTEXT);
-  expect(vm.execCalls[1]?.env).toBeUndefined();
+  expect(vm.execCalls[1]?.env).toEqual({ TMPDIR: TMP });
 
   await env.exec("env", { env: { ONLY: "1" } }, BACKGROUND_CONTEXT);
-  expect(vm.execCalls[2]?.env).toEqual({ ONLY: "1" });
+  expect(vm.execCalls[2]?.env).toEqual({ ONLY: "1", TMPDIR: TMP });
+});
+
+test("every command's TMPDIR is made first, so it is there after the VM slept", async () => {
+  const { env, vm } = setup();
+
+  await env.exec("true", undefined, BACKGROUND_CONTEXT);
+  expect(vm.folders.has(TMP)).toBe(true);
+
+  await vm.remove(TMP, { recursive: true });
+  await env.exec("true", undefined, BACKGROUND_CONTEXT);
+  expect(vm.folders.has(TMP)).toBe(true);
+});
+
+test("without a run the env has no TMPDIR and temp files go to /tmp, as before", async () => {
+  const vm = createFakeVm();
+  const env = createVmEnv({ agentId: "a1", vm });
+
+  await env.exec("env", undefined, BACKGROUND_CONTEXT);
+  expect(vm.execCalls[0]?.env).toBeUndefined();
+  const file = okValue(await env.createTempFile({}, BACKGROUND_CONTEXT));
+  expect(file.startsWith("/tmp/")).toBe(true);
 });
 
 test("an aborted context refuses exec before the VM is called, and file calls fail as aborted", async () => {
@@ -274,7 +296,7 @@ test("an aborted context refuses exec before the VM is called, and file calls fa
   expect(error.code).toBe("aborted");
 });
 
-test("temporary files and folders are made under /tmp", async () => {
+test("temporary files and folders are made in the run's TMPDIR", async () => {
   const { env, vm } = setup();
 
   const file = okValue(
@@ -283,12 +305,12 @@ test("temporary files and folders are made under /tmp", async () => {
       BACKGROUND_CONTEXT
     )
   );
-  expect(file.startsWith("/tmp/x-")).toBe(true);
+  expect(file.startsWith(`${TMP}/x-`)).toBe(true);
   expect(file.endsWith(".txt")).toBe(true);
   expect(vm.files.has(file)).toBe(true);
 
   const dir = okValue(await env.createTempDir("d-", BACKGROUND_CONTEXT));
-  expect(dir.startsWith("/tmp/d-")).toBe(true);
+  expect(dir.startsWith(`${TMP}/d-`)).toBe(true);
   expect(vm.folders.has(dir)).toBe(true);
 });
 
@@ -319,13 +341,18 @@ test("a granted secret reaches the command's env, next to the command's own env"
   const vm = createFakeVm();
   const env = createVmEnv({
     agentId: "a1",
+    runId: "run-1",
     secrets: grantedSecrets(),
     vm,
   });
 
   await env.exec("true", { env: { PLAIN: "1" } }, BACKGROUND_CONTEXT);
 
-  expect(vm.execCalls[0]?.env).toEqual({ FAKE_TOKEN: FAKE_SECRET, PLAIN: "1" });
+  expect(vm.execCalls[0]?.env).toEqual({
+    FAKE_TOKEN: FAKE_SECRET,
+    PLAIN: "1",
+    TMPDIR: TMP,
+  });
 });
 
 test("output holding a granted secret reaches onOutput masked", async () => {
@@ -384,7 +411,7 @@ test("with no secrets option the env is the command's own, and output is not mas
 
   await env.exec("true", { env: { PLAIN: "1" }, onOutput }, BACKGROUND_CONTEXT);
 
-  expect(vm.execCalls[0]?.env).toEqual({ PLAIN: "1" });
+  expect(vm.execCalls[0]?.env).toEqual({ PLAIN: "1", TMPDIR: TMP });
   expect(chunks).toEqual([
     { stream: "stdout", text: `token=${FAKE_SECRET}\n` },
   ]);

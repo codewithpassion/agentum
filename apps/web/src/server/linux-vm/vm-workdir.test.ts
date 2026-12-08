@@ -1,10 +1,32 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { SkillSummary, SkillsPort } from "../pi-run-skills.ts";
 import { bytesOf, createFakeVm, textOf } from "./fake-vm.ts";
-import { placeInputFiles, placeSkills, withPlacedPaths } from "./vm-workdir.ts";
+import {
+  placeInputFiles,
+  placeSkills,
+  removeRunScratch,
+  runScratchCleanupScript,
+  skillsSwapScript,
+  withPlacedPaths,
+} from "./vm-workdir.ts";
 
-const SKILLS = "/workspace/skills";
+const WORKDIR = "/workspace";
 const INPUT = "/workspace/input";
+const RUN_INPUT = `${INPUT}/run-1`;
 
 const portOf = (
   contents: Map<string, string>,
@@ -49,46 +71,26 @@ const shoutContents = (): Map<string, string> =>
     ["shout/notes/a.md", "a note"],
   ]);
 
+/** The command that points the skills link at the run's folder. */
+const swapOf = (runId: string) => skillsSwapScript(WORKDIR, runId);
+
 describe("placeSkills", () => {
-  test("writes SKILL.md and nested skill files at their paths with their bytes", async () => {
+  test("writes SKILL.md and nested skill files into the run's own folder, then points the link at it", async () => {
     const vm = createFakeVm();
     await placeSkills(vm, [shout], portOf(shoutContents()), "run-1");
 
-    expect(textOf(vm.files.get(`${SKILLS}/shout/SKILL.md`))).toBe(
+    const staged = `${WORKDIR}/skills.run-1`;
+    expect(textOf(vm.files.get(`${staged}/shout/SKILL.md`))).toBe(
       "---\nname: shout\n---\nShout things."
     );
-    expect(textOf(vm.files.get(`${SKILLS}/shout/scripts/hello.ts`))).toBe(
+    expect(textOf(vm.files.get(`${staged}/shout/scripts/hello.ts`))).toBe(
       "console.log('hi');"
     );
-    expect(textOf(vm.files.get(`${SKILLS}/shout/notes/a.md`))).toBe("a note");
-    expect(vm.folders.has(`${SKILLS}/shout/scripts`)).toBe(true);
-    expect(vm.folders.has(`${SKILLS}/shout/notes`)).toBe(true);
+    expect(textOf(vm.files.get(`${staged}/shout/notes/a.md`))).toBe("a note");
+    expect(vm.execCalls.map((call) => call.command)).toEqual([swapOf("run-1")]);
   });
 
-  test("leaves no staging folder or file behind", async () => {
-    const vm = createFakeVm();
-    await placeSkills(vm, [shout], portOf(shoutContents()), "run-1");
-
-    const leftovers = [...vm.folders, ...vm.files.keys()].filter((path) =>
-      path.startsWith("/workspace/skills.run-1")
-    );
-    expect(leftovers).toEqual([]);
-  });
-
-  test("removes the folder of a skill that is no longer listed", async () => {
-    const vm = createFakeVm();
-    vm.folders.add(SKILLS);
-    vm.folders.add(`${SKILLS}/old`);
-    vm.files.set(`${SKILLS}/old/SKILL.md`, bytesOf("old"));
-
-    await placeSkills(vm, [shout], portOf(shoutContents()), "run-1");
-
-    expect(vm.files.has(`${SKILLS}/old/SKILL.md`)).toBe(false);
-    expect(vm.folders.has(`${SKILLS}/old`)).toBe(false);
-    expect(vm.files.has(`${SKILLS}/shout/SKILL.md`)).toBe(true);
-  });
-
-  test("skips an unreadable file, places the rest, then throws an error naming it", async () => {
+  test("skips an unreadable file, places the rest, swaps, then throws an error naming it", async () => {
     const vm = createFakeVm();
     const port = portOf(shoutContents(), ["shout/scripts/hello.ts"]);
 
@@ -96,52 +98,11 @@ describe("placeSkills", () => {
       "shout/scripts/hello.ts"
     );
 
-    expect(vm.files.has(`${SKILLS}/shout/SKILL.md`)).toBe(true);
-    expect(vm.files.has(`${SKILLS}/shout/notes/a.md`)).toBe(true);
-    expect(vm.files.has(`${SKILLS}/shout/scripts/hello.ts`)).toBe(false);
-    expect(vm.folders.has("/workspace/skills.run-1")).toBe(false);
-  });
-
-  test("skills placed while a second run reads them", async () => {
-    const vm = createFakeVm();
-    await placeSkills(vm, [shout], portOf(shoutContents()), "run-a");
-
-    const { gate, open: release } = gateOf();
-    const runB = new Map([
-      ["shout/SKILL.md", "B skill"],
-      ["shout/scripts/hello.ts", "B script"],
-      ["shout/notes/a.md", "B note"],
-    ]);
-    const gatedPort: SkillsPort = {
-      list: () => Promise.resolve([]),
-      read: async (path) => {
-        await gate;
-        return bytesOf(runB.get(path) ?? "");
-      },
-    };
-    const placing = placeSkills(vm, [shout], gatedPort, "run-b");
-    await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(vm.folders.has("/workspace/skills.run-b")).toBe(true);
-    expect(textOf(await vm.readFile(`${SKILLS}/shout/SKILL.md`))).toBe(
-      "---\nname: shout\n---\nShout things."
-    );
-    expect(textOf(await vm.readFile(`${SKILLS}/shout/scripts/hello.ts`))).toBe(
-      "console.log('hi');"
-    );
-    expect(textOf(await vm.readFile(`${SKILLS}/shout/notes/a.md`))).toBe(
-      "a note"
-    );
-
-    release();
-    await placing;
-
-    expect(textOf(vm.files.get(`${SKILLS}/shout/SKILL.md`))).toBe("B skill");
-    expect(textOf(vm.files.get(`${SKILLS}/shout/scripts/hello.ts`))).toBe(
-      "B script"
-    );
-    expect(textOf(vm.files.get(`${SKILLS}/shout/notes/a.md`))).toBe("B note");
-    expect(vm.folders.has("/workspace/skills.run-b")).toBe(false);
+    const staged = `${WORKDIR}/skills.run-1`;
+    expect(vm.files.has(`${staged}/shout/SKILL.md`)).toBe(true);
+    expect(vm.files.has(`${staged}/shout/notes/a.md`)).toBe(true);
+    expect(vm.files.has(`${staged}/shout/scripts/hello.ts`)).toBe(false);
+    expect(vm.execCalls.map((call) => call.command)).toEqual([swapOf("run-1")]);
   });
 
   test("two run ids stage in two different folders", async () => {
@@ -156,28 +117,23 @@ describe("placeSkills", () => {
     });
     const first = placeSkills(vm, [shout], gatedPort(firstGate), "run-1");
     await new Promise((resolve) => setTimeout(resolve, 0));
-
-    expect(vm.folders.has("/workspace/skills.run-1")).toBe(true);
-    expect(vm.folders.has("/workspace/skills.run-2")).toBe(false);
-
+    await placeSkills(vm, [shout], portOf(shoutContents()), "run-2");
     releaseFirst();
     await first;
-    await placeSkills(vm, [shout], portOf(shoutContents()), "run-2");
 
-    expect(vm.folders.has("/workspace/skills.run-1")).toBe(false);
-    expect(vm.folders.has("/workspace/skills.run-2")).toBe(false);
-    expect(textOf(vm.files.get(`${SKILLS}/shout/SKILL.md`))).toBe(
+    expect(textOf(vm.files.get(`${WORKDIR}/skills.run-1/shout/SKILL.md`))).toBe(
+      "shout/SKILL.md"
+    );
+    expect(textOf(vm.files.get(`${WORKDIR}/skills.run-2/shout/SKILL.md`))).toBe(
       "---\nname: shout\n---\nShout things."
     );
   });
 
-  test("keeps the old skills and removes the staging folder when a write fails", async () => {
+  test("removes the staging folder and swaps nothing when a write fails", async () => {
     const vm = createFakeVm();
-    vm.folders.add(SKILLS);
-    vm.files.set(`${SKILLS}/shout/SKILL.md`, bytesOf("old skill"));
     const { writeFile } = vm;
     vm.writeFile = (path, bytes) =>
-      path.startsWith("/workspace/skills.run-1/shout/notes")
+      path.startsWith(`${WORKDIR}/skills.run-1/shout/notes`)
         ? Promise.reject(new Error("disk full"))
         : writeFile(path, bytes);
 
@@ -185,100 +141,28 @@ describe("placeSkills", () => {
       placeSkills(vm, [shout], portOf(shoutContents()), "run-1")
     ).rejects.toThrow("disk full");
 
-    expect(vm.folders.has("/workspace/skills.run-1")).toBe(false);
-    expect(textOf(vm.files.get(`${SKILLS}/shout/SKILL.md`))).toBe("old skill");
+    expect(vm.folders.has(`${WORKDIR}/skills.run-1`)).toBe(false);
+    expect(vm.execCalls).toEqual([]);
   });
 
-  test("tries the swap again when another run's skills folder lands in between", async () => {
+  test("removes the staging folder and throws with the stderr when the swap fails", async () => {
     const vm = createFakeVm();
-    const { rename } = vm;
-    let landed = false;
-    vm.rename = (from, to) => {
-      if (!landed && to === SKILLS) {
-        landed = true;
-        vm.folders.add(SKILLS);
-        vm.files.set(`${SKILLS}/other/SKILL.md`, bytesOf("other run"));
-      }
-      return rename(from, to);
-    };
-
-    await placeSkills(vm, [shout], portOf(shoutContents()), "run-1");
-
-    expect(landed).toBe(true);
-    expect(vm.files.has(`${SKILLS}/shout/SKILL.md`)).toBe(true);
-    expect(vm.files.has(`${SKILLS}/other/SKILL.md`)).toBe(false);
-    expect(vm.folders.has("/workspace/skills.run-1")).toBe(false);
-  });
-
-  test("keeps the old skills readable until the new folder is renamed in", async () => {
-    const vm = createFakeVm();
-    vm.folders.add(SKILLS);
-    vm.files.set(`${SKILLS}/shout/SKILL.md`, bytesOf("old skill"));
-    const removed: string[] = [];
-    const { remove, rename } = vm;
-    vm.remove = (path, options) => {
-      removed.push(path);
-      return remove(path, options);
-    };
-    let oldAside: string | undefined;
-    vm.rename = (from, to) => {
-      if (to === SKILLS) {
-        oldAside = textOf(
-          vm.files.get("/workspace/skills.old.run-1/shout/SKILL.md")
-        );
-      }
-      return rename(from, to);
-    };
-
-    await placeSkills(vm, [shout], portOf(shoutContents()), "run-1");
-
-    expect(removed).not.toContain(SKILLS);
-    expect(oldAside).toBe("old skill");
-    expect(vm.folders.has("/workspace/skills.old.run-1")).toBe(false);
-    expect(textOf(vm.files.get(`${SKILLS}/shout/SKILL.md`))).toContain("Shout");
-  });
-
-  test("puts the old skills back when the swap fails", async () => {
-    const vm = createFakeVm();
-    vm.folders.add(SKILLS);
-    vm.files.set(`${SKILLS}/shout/SKILL.md`, bytesOf("old skill"));
-    const { rename } = vm;
-    vm.rename = (from, to) =>
-      from === "/workspace/skills.run-1" && to === SKILLS
-        ? Promise.reject(new Error("rename failed"))
-        : rename(from, to);
+    vm.onExec = () => ({
+      exitCode: 1,
+      stderr: "mv: cannot overwrite",
+      stdout: "",
+      timedOut: false,
+      truncated: false,
+    });
 
     await expect(
       placeSkills(vm, [shout], portOf(shoutContents()), "run-1")
-    ).rejects.toThrow("rename failed");
+    ).rejects.toThrow("mv: cannot overwrite");
 
-    expect(textOf(vm.files.get(`${SKILLS}/shout/SKILL.md`))).toBe("old skill");
-    expect(vm.folders.has("/workspace/skills.run-1")).toBe(false);
-    expect(vm.folders.has("/workspace/skills.old.run-1")).toBe(false);
+    expect(vm.folders.has(`${WORKDIR}/skills.run-1`)).toBe(false);
   });
 
-  test("keeps the old skills aside when the swap fails and they cannot be put back", async () => {
-    const vm = createFakeVm();
-    vm.folders.add(SKILLS);
-    vm.files.set(`${SKILLS}/shout/SKILL.md`, bytesOf("old skill"));
-    const { rename } = vm;
-    vm.rename = (from, to) => {
-      if (to === SKILLS) {
-        return Promise.reject(new Error("io error"));
-      }
-      return rename(from, to);
-    };
-
-    await expect(
-      placeSkills(vm, [shout], portOf(shoutContents()), "run-1")
-    ).rejects.toThrow("io error");
-
-    expect(
-      textOf(vm.files.get("/workspace/skills.old.run-1/shout/SKILL.md"))
-    ).toBe("old skill");
-  });
-
-  test("sets the executable flag on flagged files in one command", async () => {
+  test("sets the executable flag on flagged files in one command before the swap", async () => {
     const vm = createFakeVm();
     const flagged = ["shout/scripts/hello.ts", "shout/SKILL.md"];
     const executable: SkillSummary = { ...shout, executable: flagged };
@@ -290,14 +174,13 @@ describe("placeSkills", () => {
       "run-1"
     );
 
-    expect(vm.execCalls).toEqual([
-      {
-        command: `chmod +x -- '/workspace/skills.run-1/shout/scripts/hello.ts' '/workspace/skills.run-1/shout/SKILL.md'`,
-        cwd: "/workspace",
-        maxOutputBytes: 4096,
-        timeoutMs: 30_000,
-      },
-    ]);
+    expect(vm.execCalls[0]).toEqual({
+      command: `chmod +x -- '/workspace/skills.run-1/shout/scripts/hello.ts' '/workspace/skills.run-1/shout/SKILL.md'`,
+      cwd: "/workspace",
+      maxOutputBytes: 4096,
+      timeoutMs: 30_000,
+    });
+    expect(vm.execCalls[1]?.command).toBe(swapOf("run-1"));
   });
 
   test("quotes a path with a single quote for the shell", async () => {
@@ -325,15 +208,7 @@ describe("placeSkills", () => {
     );
   });
 
-  test("runs no command when no file is flagged", async () => {
-    const vm = createFakeVm();
-
-    await placeSkills(vm, [shout], portOf(shoutContents()), "run-1");
-
-    expect(vm.execCalls).toEqual([]);
-  });
-
-  test("throws with the stderr when the chmod fails", async () => {
+  test("throws with the stderr when the chmod fails, and swaps nothing", async () => {
     const vm = createFakeVm();
     vm.onExec = () => ({
       exitCode: 1,
@@ -354,8 +229,8 @@ describe("placeSkills", () => {
     ).rejects.toThrow(
       "Could not set the executable flag on skill files: chmod: cannot access 'x': No such file or directory"
     );
-    expect(vm.folders.has("/workspace/skills.run-1")).toBe(false);
-    expect(vm.files.has(`${SKILLS}/shout/SKILL.md`)).toBe(false);
+    expect(vm.folders.has(`${WORKDIR}/skills.run-1`)).toBe(false);
+    expect(vm.execCalls).toHaveLength(1);
   });
 
   test("throws when the chmod times out", async () => {
@@ -379,13 +254,136 @@ describe("placeSkills", () => {
     ).rejects.toThrow("Could not set the executable flag on skill files");
   });
 
-  test("creates the skills folder when there are no skills", async () => {
+  test("makes an empty folder and links it when there are no skills", async () => {
     const vm = createFakeVm();
 
     await placeSkills(vm, [], portOf(new Map()), "run-1");
 
-    expect(vm.folders.has(SKILLS)).toBe(true);
+    expect(vm.folders.has(`${WORKDIR}/skills.run-1`)).toBe(true);
     expect(vm.files.size).toBe(0);
+    expect(vm.execCalls.map((call) => call.command)).toEqual([swapOf("run-1")]);
+  });
+});
+
+// The swap and cleanup scripts run in real bash on a temp folder that stands for the VM's /workspace.
+describe("skillsSwapScript", () => {
+  let root: string;
+  const bash = (script: string) => {
+    const done = spawnSync("bash", ["-c", script]);
+    return { exitCode: done.status, stderr: done.stderr.toString() };
+  };
+  const OK = { exitCode: 0, stderr: "" };
+  const stage = (runId: string, text: string) => {
+    mkdirSync(join(root, `skills.${runId}`, "shout"), { recursive: true });
+    writeFileSync(join(root, `skills.${runId}`, "shout", "SKILL.md"), text);
+  };
+  const skillText = () =>
+    readFileSync(join(root, "skills", "shout", "SKILL.md"), "utf8");
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "vm-skills-"));
+  });
+  afterEach(() => {
+    rmSync(root, { force: true, recursive: true });
+  });
+
+  test("a fresh VM gets the skills folder as a link to the run's folder", () => {
+    stage("r1", "one");
+
+    expect(bash(skillsSwapScript(root, "r1"))).toEqual(OK);
+
+    expect(lstatSync(join(root, "skills")).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(join(root, "skills"))).toBe("skills.r1");
+    expect(skillText()).toBe("one");
+  });
+
+  test("a real skills folder from before the link is replaced once", () => {
+    mkdirSync(join(root, "skills", "shout"), { recursive: true });
+    writeFileSync(join(root, "skills", "shout", "SKILL.md"), "legacy");
+    stage("r1", "one");
+
+    expect(bash(skillsSwapScript(root, "r1"))).toEqual(OK);
+
+    expect(readlinkSync(join(root, "skills"))).toBe("skills.r1");
+    expect(skillText()).toBe("one");
+    expect(readdirSync(root).sort()).toEqual(["skills", "skills.r1"]);
+  });
+
+  test("the next run's swap points the link at its folder and removes the folder it replaced", () => {
+    stage("r1", "one");
+    stage("r2", "two");
+    bash(skillsSwapScript(root, "r1"));
+
+    expect(bash(skillsSwapScript(root, "r2"))).toEqual(OK);
+
+    expect(readlinkSync(join(root, "skills"))).toBe("skills.r2");
+    expect(skillText()).toBe("two");
+    expect(existsSync(join(root, "skills.r1"))).toBe(false);
+  });
+
+  test("a reader never finds the skills folder missing while two sessions start runs", () => {
+    stage("first", "first");
+    bash(skillsSwapScript(root, "first"));
+    // Each start stages its own folder and swaps once, as a run does. The scripts sit outside the folder that stands for /workspace.
+    const scripts = mkdtempSync(join(tmpdir(), "vm-skills-scripts-"));
+    const starts = (session: string) =>
+      Array.from({ length: 15 }, (_, index) => {
+        const runId = `${session}${index}`;
+        const file = join(scripts, `${runId}.sh`);
+        writeFileSync(
+          file,
+          `mkdir -p '${root}/skills.${runId}/shout' && echo ${runId} > '${root}/skills.${runId}/shout/SKILL.md'\n${skillsSwapScript(root, runId)}\n`
+        );
+        return `bash '${file}'`;
+      }).join("; ");
+    const finished = join(scripts, "finished");
+    // Reads until both sessions are done, with a short pause between reads and a cap on the count.
+    const reader = `missing=0; for i in $(seq 1 3000); do [ -e '${finished}' ] && break; [ -e '${root}/skills/shout/SKILL.md' ] || missing=$((missing + 1)); sleep 0.001; done; echo "$missing"`;
+
+    const done = spawnSync("bash", [
+      "-c",
+      `( (${starts("a")}) & (${starts("b")}) & wait; touch '${finished}' ) & out=$(${reader}); wait; echo "$out"`,
+    ]);
+    rmSync(scripts, { force: true, recursive: true });
+
+    expect(done.stdout.toString().trim()).toBe("0");
+    expect(lstatSync(join(root, "skills")).isSymbolicLink()).toBe(true);
+  });
+
+  test("the cleanup removes the run's scratch, and its skills folder only when the link points elsewhere", () => {
+    stage("r1", "one");
+    stage("r2", "two");
+    for (const run of ["r1", "r2"]) {
+      mkdirSync(join(root, "tmp", run), { recursive: true });
+      mkdirSync(join(root, "input", run), { recursive: true });
+    }
+    bash(skillsSwapScript(root, "r2"));
+
+    expect(bash(runScratchCleanupScript(root, "r2"))).toEqual(OK);
+    expect(existsSync(join(root, "tmp", "r2"))).toBe(false);
+    expect(existsSync(join(root, "input", "r2"))).toBe(false);
+    expect(existsSync(join(root, "skills.r2"))).toBe(true);
+
+    expect(bash(runScratchCleanupScript(root, "r1"))).toEqual(OK);
+    expect(existsSync(join(root, "skills.r1"))).toBe(false);
+    expect(existsSync(join(root, "tmp", "r1"))).toBe(false);
+    expect(skillText()).toBe("two");
+  });
+});
+
+describe("removeRunScratch", () => {
+  test("runs the cleanup script for the run, and a failure only warns", async () => {
+    const vm = createFakeVm();
+    await removeRunScratch(vm, "run-1");
+    expect(vm.execCalls.map((call) => call.command)).toEqual([
+      runScratchCleanupScript(WORKDIR, "run-1"),
+    ]);
+
+    vm.onExec = () => Promise.reject(new Error("vm gone"));
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    await expect(removeRunScratch(vm, "run-1")).resolves.toBeUndefined();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });
 
@@ -393,31 +391,38 @@ describe("placeInputFiles", () => {
   test("writes each file and returns the paths in the given order", async () => {
     const vm = createFakeVm();
 
-    const paths = await placeInputFiles(vm, [
+    const paths = await placeInputFiles(vm, "run-1", [
       { bytes: bytesOf("first"), name: "one.txt" },
       { bytes: bytesOf("second"), name: "dir/two.csv" },
     ]);
 
-    expect(paths).toEqual([`${INPUT}/one.txt`, `${INPUT}/two.csv`]);
-    expect(textOf(vm.files.get(`${INPUT}/one.txt`))).toBe("first");
-    expect(textOf(vm.files.get(`${INPUT}/two.csv`))).toBe("second");
+    expect(paths).toEqual([`${RUN_INPUT}/one.txt`, `${RUN_INPUT}/two.csv`]);
+    expect(textOf(vm.files.get(`${RUN_INPUT}/one.txt`))).toBe("first");
+    expect(textOf(vm.files.get(`${RUN_INPUT}/two.csv`))).toBe("second");
   });
 
-  test("keeps the files of earlier runs in the folder", async () => {
+  test("files of the same name from two runs go to two folders", async () => {
     const vm = createFakeVm();
-    vm.folders.add(INPUT);
-    vm.files.set(`${INPUT}/old.txt`, bytesOf("old"));
 
-    await placeInputFiles(vm, [{ bytes: bytesOf("new"), name: "new.txt" }]);
+    const first = await placeInputFiles(vm, "run-1", [
+      { bytes: bytesOf("first run"), name: "report.pdf" },
+    ]);
+    const second = await placeInputFiles(vm, "run-2", [
+      { bytes: bytesOf("second run"), name: "report.pdf" },
+    ]);
 
-    expect(textOf(vm.files.get(`${INPUT}/old.txt`))).toBe("old");
-    expect(textOf(vm.files.get(`${INPUT}/new.txt`))).toBe("new");
+    expect(first).toEqual([`${INPUT}/run-1/report.pdf`]);
+    expect(second).toEqual([`${INPUT}/run-2/report.pdf`]);
+    expect(textOf(vm.files.get(`${INPUT}/run-1/report.pdf`))).toBe("first run");
+    expect(textOf(vm.files.get(`${INPUT}/run-2/report.pdf`))).toBe(
+      "second run"
+    );
   });
 
   test("renames duplicate names before the extension", async () => {
     const vm = createFakeVm();
 
-    const paths = await placeInputFiles(vm, [
+    const paths = await placeInputFiles(vm, "run-1", [
       { bytes: bytesOf("1"), name: "a.txt" },
       { bytes: bytesOf("2"), name: "a.txt" },
       { bytes: bytesOf("3"), name: "a.txt" },
@@ -426,35 +431,35 @@ describe("placeInputFiles", () => {
     ]);
 
     expect(paths).toEqual([
-      `${INPUT}/a.txt`,
-      `${INPUT}/a-2.txt`,
-      `${INPUT}/a-3.txt`,
-      `${INPUT}/b`,
-      `${INPUT}/b-2`,
+      `${RUN_INPUT}/a.txt`,
+      `${RUN_INPUT}/a-2.txt`,
+      `${RUN_INPUT}/a-3.txt`,
+      `${RUN_INPUT}/b`,
+      `${RUN_INPUT}/b-2`,
     ]);
-    expect(textOf(vm.files.get(`${INPUT}/a-2.txt`))).toBe("2");
+    expect(textOf(vm.files.get(`${RUN_INPUT}/a-2.txt`))).toBe("2");
   });
 
   test("does not reuse a name that a renamed file already took", async () => {
     const vm = createFakeVm();
 
-    const paths = await placeInputFiles(vm, [
+    const paths = await placeInputFiles(vm, "run-1", [
       { bytes: bytesOf("1"), name: "a.txt" },
       { bytes: bytesOf("2"), name: "a-2.txt" },
       { bytes: bytesOf("3"), name: "a.txt" },
     ]);
 
     expect(paths).toEqual([
-      `${INPUT}/a.txt`,
-      `${INPUT}/a-2.txt`,
-      `${INPUT}/a-3.txt`,
+      `${RUN_INPUT}/a.txt`,
+      `${RUN_INPUT}/a-2.txt`,
+      `${RUN_INPUT}/a-3.txt`,
     ]);
   });
 
   test("keeps hostile names inside the input folder", async () => {
     const vm = createFakeVm();
 
-    const paths = await placeInputFiles(vm, [
+    const paths = await placeInputFiles(vm, "run-1", [
       { bytes: bytesOf("1"), name: "../../etc/passwd" },
       { bytes: bytesOf("2"), name: "dir/" },
       { bytes: bytesOf("3"), name: ".." },
@@ -466,28 +471,28 @@ describe("placeInputFiles", () => {
     ]);
 
     expect(paths).toEqual([
-      `${INPUT}/passwd`,
-      `${INPUT}/file`,
-      `${INPUT}/file-2`,
-      `${INPUT}/file-3`,
-      `${INPUT}/file-4`,
-      `${INPUT}/file-5`,
-      `${INPUT}/xy.txt`,
-      `${INPUT}/.env`,
+      `${RUN_INPUT}/passwd`,
+      `${RUN_INPUT}/file`,
+      `${RUN_INPUT}/file-2`,
+      `${RUN_INPUT}/file-3`,
+      `${RUN_INPUT}/file-4`,
+      `${RUN_INPUT}/file-5`,
+      `${RUN_INPUT}/xy.txt`,
+      `${RUN_INPUT}/.env`,
     ]);
     for (const path of paths) {
-      expect(path.startsWith(`${INPUT}/`)).toBe(true);
-      expect(path.slice(INPUT.length + 1)).not.toContain("/");
+      expect(path.startsWith(`${RUN_INPUT}/`)).toBe(true);
+      expect(path.slice(RUN_INPUT.length + 1)).not.toContain("/");
     }
   });
 
   test("returns no paths and keeps the folder when there are no files", async () => {
     const vm = createFakeVm();
 
-    const paths = await placeInputFiles(vm, []);
+    const paths = await placeInputFiles(vm, "run-1", []);
 
     expect(paths).toEqual([]);
-    expect(vm.folders.has(INPUT)).toBe(true);
+    expect(vm.folders.has(RUN_INPUT)).toBe(true);
     expect(vm.files.size).toBe(0);
   });
 });

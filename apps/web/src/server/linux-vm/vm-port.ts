@@ -15,6 +15,13 @@ export const VM_WORKDIR = "/workspace";
 /** The agent's home in the VM, and the default working folder. It is the only directory that is snapshotted. */
 export const VM_HOME_DIR = `${VM_WORKDIR}/home`;
 /**
+ * A run's own temp folder, its `TMPDIR`. Runs of one agent share the VM, so
+ * each keeps its scratch apart. It is outside home, so a snapshot never keeps
+ * it, and it is removed when the run ends.
+ */
+export const vmRunTmpDir = (runId: string): string =>
+  `${VM_WORKDIR}/tmp/${runId}`;
+/**
  * The working copy of part of the workspace library: the agent's folder
  * `agents/<slug>` and the paths its config names. It is synced when a run
  * starts and when it ends. It sits outside home on purpose, so a snapshot does
@@ -109,6 +116,8 @@ export interface WorkspaceSnapshot {
   /** How long the restore or the snapshot took. */
   ms: number;
   ok: boolean;
+  /** A run-end snapshot that did not run because other commands were still writing. */
+  skipped?: boolean;
   /** The home folder is over the soft cap, or its size could not be measured. Nothing is refused. */
   warning?: string;
 }
@@ -143,7 +152,11 @@ export interface LinuxVm {
   /**
    * Routes the VM's HTTPS requests to `egress.hosts` through the platform's
    * outbound entrypoint for `egress.run`, and keeps doing so when the VM sleeps
-   * and wakes. A call with no hosts changes nothing. No secret value is passed.
+   * and wakes. It replaces the egress before it: a host that is no longer
+   * listed is routed no more, and a call with no hosts clears them all. The
+   * platform cannot remove an intercept, so dropping a host waits for the calls
+   * in flight, snapshots the home folder and restarts the VM. No secret value
+   * is passed.
    */
   setEgress: (egress: VmEgress) => Promise<void>;
   /**

@@ -31,8 +31,9 @@ export interface VmLibraryState {
 }
 
 const SECTION_KEY = "linux-vm";
-const SCRATCH_DIR = "/tmp";
-const VM_FACTS = `You have a Linux VM. The read, write, edit and bash tools work in it, and a relative path starts in the home folder. bun, node, python3, ffmpeg and Playwright with Chromium are installed. bun runs a .ts file directly, and a script in any folder can import playwright. Commands have network access. You run as root and may install software when a task needs it. npm install -g and bun add -g put packages under ${VM_HOME_DIR}/.local, and ${VM_HOME_DIR}/.local/bin is on PATH, so these installs last across sessions; put a static binary there too. Anything installed elsewhere, such as with apt-get, is gone when the VM sleeps, so use apt-get only for a one-off task and say that it will not last. The home folder is saved after every run, so keep large downloads and caches out of it. Any secrets this agent was granted are set as environment variables for commands: read them as $NAME. If one appears in output, you see it as [secret:NAME]. Never print a secret or write it to a file. HTTPS requests to a host the agent has a credential for get that credential added by the platform, so do not add it yourself. The skills of this agent are in ${VM_WORKDIR}/skills/<name>/ and the files attached to the message are in ${VM_WORKDIR}/input/. Both are scratch and are placed again for each message. The VM sleeps when it has been idle for a few minutes.`;
+/** Each run's own temp folder, set for every command. */
+const SCRATCH_DIR = "$TMPDIR";
+const VM_FACTS = `You have a Linux VM. The read, write, edit and bash tools work in it, and a relative path starts in the home folder. bun, node, python3, ffmpeg and Playwright with Chromium are installed. bun runs a .ts file directly, and a script in any folder can import playwright. Commands have network access. You run as root and may install software when a task needs it. npm install -g and bun add -g put packages under ${VM_HOME_DIR}/.local, and ${VM_HOME_DIR}/.local/bin is on PATH, so these installs last across sessions; put a static binary there too. Anything installed elsewhere, such as with apt-get, is gone when the VM sleeps, so use apt-get only for a one-off task and say that it will not last. The home folder is saved after every run, so keep large downloads and caches out of it. Any secrets this agent was granted are set as environment variables for commands: read them as $NAME. If one appears in output, you see it as [secret:NAME]. Never print a secret or write it to a file. HTTPS requests to a host the agent has a credential for get that credential added by the platform, so do not add it yourself. The skills of this agent are in ${VM_WORKDIR}/skills/<name>/ and the files attached to the message are in a folder of this task under ${VM_WORKDIR}/input/, named in the message. Both are scratch and are placed again for each task. The VM sleeps when it has been idle for a few minutes. Other tasks of yours may run in this VM at the same time. Keep scratch in $TMPDIR and your task folder.`;
 
 const sectionText = (state: VmLibraryState | undefined): string =>
   `${VM_FACTS}\n\n${workspaceInstructions({
@@ -43,7 +44,7 @@ const sectionText = (state: VmLibraryState | undefined): string =>
     library: state ? VM_LIBRARY_DIR : null,
     liveSync: true,
     roots: state?.roots,
-    scratch: { lasts: "vm-sleep", path: SCRATCH_DIR },
+    scratch: { lasts: "task-end", path: SCRATCH_DIR },
     taskFolder: state?.taskFolder
       ? `${VM_LIBRARY_DIR}/${state.taskFolder}`
       : undefined,

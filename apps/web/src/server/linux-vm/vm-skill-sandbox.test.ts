@@ -5,7 +5,9 @@ import { bytesOf, createFakeVm, type FakeVm, textOf } from "./fake-vm.ts";
 import { VM_HOME_DIR, VM_WORKDIR } from "./vm-port.ts";
 import { vmSkillSandbox } from "./vm-skill-sandbox.ts";
 
-const FOLDER = `${VM_WORKDIR}/skills/shout`;
+const RUN = "run-1";
+const TMP = `${VM_WORKDIR}/tmp/${RUN}`;
+const FOLDER = `${TMP}/skill-run/shout`;
 
 const inputOf = (
   overrides: Partial<SandboxRunInput> = {}
@@ -27,7 +29,7 @@ const setup = (): {
   vm: FakeVm;
 } => {
   const vm = createFakeVm();
-  return { sandbox: vmSkillSandbox(vm), vm };
+  return { sandbox: vmSkillSandbox(vm, RUN), vm };
 };
 
 describe("vmSkillSandbox", () => {
@@ -89,10 +91,34 @@ describe("vmSkillSandbox", () => {
     expect(call?.timeoutMs).toBe(4567);
   });
 
-  test("the exec input has no env field at all", async () => {
+  test("the command gets the run's temp folder as TMPDIR and nothing else of ours", async () => {
     const { sandbox, vm } = setup();
     await sandbox.run(inputOf());
-    expect(vm.execCalls[0]).not.toHaveProperty("env");
+    expect(vm.execCalls[0]?.env).toEqual({ TMPDIR: TMP });
+  });
+
+  test("two runs of one skill place and run their own copies", async () => {
+    const vm = createFakeVm();
+    await vmSkillSandbox(vm, "run-a").run(
+      inputOf({ files: [{ bytes: bytesOf("a"), path: "scripts/hello.ts" }] })
+    );
+    await vmSkillSandbox(vm, "run-b").run(
+      inputOf({ files: [{ bytes: bytesOf("b"), path: "scripts/hello.ts" }] })
+    );
+
+    const scriptOf = (run: string) =>
+      `${VM_WORKDIR}/tmp/${run}/skill-run/shout/scripts/hello.ts`;
+    expect(textOf(vm.files.get(scriptOf("run-a")))).toBe("a");
+    expect(textOf(vm.files.get(scriptOf("run-b")))).toBe("b");
+    expect(vm.execCalls.map((call) => call.command)).toEqual([
+      `bun '${scriptOf("run-a")}'`,
+      `bun '${scriptOf("run-b")}'`,
+    ]);
+    expect(
+      [...vm.files.keys()].some((path) =>
+        path.startsWith(`${VM_WORKDIR}/skills`)
+      )
+    ).toBe(false);
   });
 
   test("a non-zero exit code, stdout and stderr pass through", async () => {
@@ -168,7 +194,7 @@ describe("vmSkillSandbox", () => {
   test("a rejecting file write rejects the run", async () => {
     const vm = createFakeVm();
     vm.writeFile = () => Promise.reject(new Error("disk full"));
-    await expect(vmSkillSandbox(vm).run(inputOf())).rejects.toThrow(
+    await expect(vmSkillSandbox(vm, RUN).run(inputOf())).rejects.toThrow(
       "disk full"
     );
     expect(vm.execCalls).toEqual([]);
@@ -181,25 +207,25 @@ describe("vmSkillSandbox env", () => {
   test("passes input.env to vm.exec", async () => {
     const { sandbox, vm } = setup();
     await sandbox.run(inputOf({ env: { FAKE_TOKEN: SECRET } }));
-    expect(vm.execCalls[0]?.env).toEqual({ FAKE_TOKEN: SECRET });
+    expect(vm.execCalls[0]?.env).toEqual({ FAKE_TOKEN: SECRET, TMPDIR: TMP });
   });
 
-  test("omits the env key when there is no env", async () => {
+  test("sets only TMPDIR when there is no env", async () => {
     const { sandbox, vm } = setup();
     await sandbox.run(inputOf({ env: undefined }));
-    expect(vm.execCalls[0]).not.toHaveProperty("env");
+    expect(vm.execCalls[0]?.env).toEqual({ TMPDIR: TMP });
   });
 
-  test("omits the env key when env is empty", async () => {
+  test("sets only TMPDIR when env is empty", async () => {
     const { sandbox, vm } = setup();
     await sandbox.run(inputOf({ env: {} }));
-    expect(vm.execCalls[0]).not.toHaveProperty("env");
+    expect(vm.execCalls[0]?.env).toEqual({ TMPDIR: TMP });
   });
 
-  test("ignores proxy: no env key and no change to the command", async () => {
+  test("ignores proxy: only TMPDIR and no change to the command", async () => {
     const { sandbox, vm } = setup();
     await sandbox.run(inputOf({ proxy: true }));
-    expect(vm.execCalls[0]).not.toHaveProperty("env");
+    expect(vm.execCalls[0]?.env).toEqual({ TMPDIR: TMP });
     expect(vm.execCalls[0]?.command).toBe(`bun '${FOLDER}/scripts/hello.ts'`);
   });
 

@@ -9,6 +9,8 @@ export const ATTACHMENT_MARKER_RE = /\[ATTACHMENT:([^\]]+)\]/g;
 export type ScratchLifetime =
   /** The VM sleeps after a few idle minutes. */
   | "vm-sleep"
+  /** The run's own folder in a VM shared by several runs: removed when the run ends, or sooner when the VM sleeps. */
+  | "task-end"
   /** The runtime empties the folder before the next run. */
   | "run-start"
   /** The runtime's own disk goes when the session ends or rotates. */
@@ -48,6 +50,8 @@ const SCRATCH_ENDS: Record<ScratchLifetime, string> = {
   call: "kept for one tool call only",
   "run-start": "emptied before your next run",
   session: "deleted when this session ends",
+  "task-end":
+    "this task's own folder, deleted when this task ends, or sooner when the VM sleeps",
   "vm-sleep": "deleted when the VM sleeps after a few idle minutes",
 };
 
