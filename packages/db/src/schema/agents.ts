@@ -43,6 +43,9 @@ export const agents = sqliteTable(
     handsTo: text("hands_to").notNull().default("[]"),
     id: id(),
     instructions: text("instructions").notNull(),
+    // How many top-level runs of this agent may be live at once (1 to
+    // `MAX_LIVE_RUN_LIMIT`). Above 1 only for cloud agents.
+    liveRunLimit: integer("live_run_limit").notNull().default(1),
     // Set when runtime is 'machine'.
     machineId: text("machine_id").references(() => machines.id),
     model: text("model").notNull(),

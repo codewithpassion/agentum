@@ -1,0 +1,1 @@
+ALTER TABLE `agents` ADD `live_run_limit` integer DEFAULT 1 NOT NULL;

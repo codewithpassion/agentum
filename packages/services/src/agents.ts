@@ -636,6 +636,7 @@ export const createAgentsService = ({
       handsTo: JSON.stringify(parsed.handsTo),
       id,
       instructions: parsed.instructions,
+      liveRunLimit: 1,
       machineId,
       model: parsed.model,
       name: parsed.name,

@@ -100,6 +100,9 @@ export type RunStatus = (typeof RUN_STATUSES)[number];
 /** The most live subagents one parent run may have at a time. */
 export const MAX_LIVE_SUBAGENTS = 5;
 
+/** The most live top-level runs one cloud agent may have at a time. */
+export const MAX_LIVE_RUN_LIMIT = 4;
+
 /** Runs in these states may still read the skills and connectors of their agent. */
 export const LIVE_RUN_STATUSES: readonly RunStatus[] = [
   "queued",

@@ -4,7 +4,7 @@ import { findGuestSessionGrant } from "@repo/db/live-guests";
 import { guestIdentities } from "@repo/db/schema/live-artifacts";
 import { runs } from "@repo/db/schema/runs";
 import type { GuestGrant } from "@repo/protocol/live";
-import { and, eq, type SQL, sql } from "drizzle-orm";
+import { type AnyColumn, and, eq, type SQL, sql } from "drizzle-orm";
 import { ForbiddenError } from "../authz.ts";
 import { hashToken } from "../crypto.ts";
 import { isGuestSessionToken } from "../live-guests/security.ts";
@@ -61,23 +61,36 @@ const liveGrant = (
 )`;
 
 /** Unscoped runs retain their existing behavior. Scoped runs require exact provenance
- * and an artifact session in the same workspace, even when the actor claims otherwise. */
-export const currentGuestRun = (at: string): SQL => sql`(
-  ${runs.scopeArtifactId} is null or (
-    ${runs.actorKind} = 'guest'
-    and exists (select 1 from agents ag where ag.id = ${runs.agentId}
-      and ag.workspace_id = ${runs.workspaceId} and ag.status = 'active')
+ * and an artifact session in the same workspace, even when the actor claims otherwise.
+ * `run` is the `runs` table or an alias of it. */
+export const currentGuestRun = (
+  at: string,
+  run: Record<
+    | "actorId"
+    | "actorKind"
+    | "agentId"
+    | "id"
+    | "scopeArtifactId"
+    | "sessionId"
+    | "workspaceId",
+    AnyColumn
+  > = runs
+): SQL => sql`(
+  ${run.scopeArtifactId} is null or (
+    ${run.actorKind} = 'guest'
+    and exists (select 1 from agents ag where ag.id = ${run.agentId}
+      and ag.workspace_id = ${run.workspaceId} and ag.status = 'active')
     and exists (
       select 1 from guest_run_scopes b
-      join sessions s on s.id = ${runs.sessionId}
-        and s.workspace_id = ${runs.workspaceId}
-        and s.origin = 'artifact' and s.private = 0 and s.external_key = ${runs.scopeArtifactId}
-      where b.run_id = ${runs.id} and b.workspace_id = ${runs.workspaceId} and ${liveGrant(
+      join sessions s on s.id = ${run.sessionId}
+        and s.workspace_id = ${run.workspaceId}
+        and s.origin = 'artifact' and s.private = 0 and s.external_key = ${run.scopeArtifactId}
+      where b.run_id = ${run.id} and b.workspace_id = ${run.workspaceId} and ${liveGrant(
         sql`b.member_id`,
         sql`b.session_id`,
-        sql`${runs.actorId}`,
-        sql`${runs.scopeArtifactId}`,
-        sql`${runs.workspaceId}`,
+        sql`${run.actorId}`,
+        sql`${run.scopeArtifactId}`,
+        sql`${run.workspaceId}`,
         at
       )}
     )

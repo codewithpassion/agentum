@@ -82,6 +82,7 @@ import {
 } from "./run-tokens.ts";
 import { validateSubagentAccess } from "./runs/access-scope.ts";
 import { authorizeArtifactRun } from "./runs/artifact-access.ts";
+import { parallelClaimable } from "./runs/claim-eligibility.ts";
 import { runDefersQuestions } from "./runs/deferral.ts";
 import {
   createFakeRuntime,
@@ -1598,13 +1599,21 @@ export const createRunsService = ({
     );
   };
 
-  const claimRun = async (
-    principal: Principal,
-    runId: string,
-    options?: { leaseMs?: number }
-  ): Promise<RunRecord> => {
-    requireSystem(principal, "runs.claim");
-    await guardScopedRuntime(principal, runId);
+  /** What a successful claim writes. */
+  const claimFields = (options?: { leaseMs?: number }) => ({
+    claimedBy: "system",
+    leaseUntil: new Date(
+      clock.now().getTime() + (options?.leaseMs ?? LEASE_MS)
+    ).toISOString(),
+    startedAt: nowIso(),
+    status: "running" as const,
+  });
+
+  /**
+   * The claim of an agent at `live_run_limit` 1: today's query, unchanged.
+   * `runs-parallel-claim.test.ts` holds a frozen copy and checks the two agree.
+   */
+  const claimSerial = (runId: string, options?: { leaseMs?: number }) => {
     const sibling = alias(runs, "sibling");
     const older = alias(runs, "older");
     const hasComputer = exists(
@@ -1624,16 +1633,9 @@ export const createRunsService = ({
           )
         )
     );
-    const claimed = await db
+    return db
       .update(runs)
-      .set({
-        claimedBy: "system",
-        leaseUntil: new Date(
-          clock.now().getTime() + (options?.leaseMs ?? LEASE_MS)
-        ).toISOString(),
-        startedAt: nowIso(),
-        status: "running",
-      })
+      .set(claimFields(options))
       .where(
         and(
           eq(runs.id, runId),
@@ -1702,6 +1704,43 @@ export const createRunsService = ({
         )
       )
       .returning({ id: runs.id });
+  };
+
+  /**
+   * The claim of an agent above `live_run_limit` 1: the oldest startable runs
+   * of its lane fill the free slots (`runs/claim-eligibility.ts`).
+   */
+  const claimParallel = (runId: string, options?: { leaseMs?: number }) =>
+    db
+      .update(runs)
+      .set(claimFields(options))
+      .where(parallelClaimable(db, runId, nowIso()))
+      .returning({ id: runs.id });
+
+  /** The live-run limit of a run's agent; 1 when the run is not found. */
+  const liveRunLimitOfRun = async (runId: string): Promise<number> => {
+    const [row] = await db
+      .select({ limit: agentRows.liveRunLimit })
+      .from(runs)
+      .innerJoin(agentRows, eq(agentRows.id, runs.agentId))
+      .where(eq(runs.id, runId))
+      .limit(1);
+    return row?.limit ?? 1;
+  };
+
+  const claimRun = async (
+    principal: Principal,
+    runId: string,
+    options?: { leaseMs?: number }
+  ): Promise<RunRecord> => {
+    requireSystem(principal, "runs.claim");
+    await guardScopedRuntime(principal, runId);
+    // A claim that reads 1 is today's; one that reads more checks the limit
+    // again inside its UPDATE, so a limit change in between is harmless.
+    const claimed =
+      (await liveRunLimitOfRun(runId)) > 1
+        ? await claimParallel(runId, options)
+        : await claimSerial(runId, options);
     if (claimed.length === 0) {
       await guardScopedRuntime(principal, runId);
       throw new ServiceError("conflict", "Run cannot be claimed");
