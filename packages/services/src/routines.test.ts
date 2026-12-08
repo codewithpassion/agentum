@@ -1330,3 +1330,79 @@ test("removing a routine twice fails the second time and logs once", async () =>
   expect(error).toMatchObject({ code: "not_found" });
   expect(eventsOfType("trigger.deleted")).toHaveLength(1);
 });
+
+const setLiveRunLimit = (limit: number) =>
+  db
+    .update(agentRows)
+    .set({ liveRunLimit: limit })
+    .where(eq(agentRows.id, agentId))
+    .run();
+
+const setRunStatus = (runId: string | undefined, status: string) =>
+  db
+    .update(runRows)
+    .set({ status: status as "running" })
+    .where(eq(runRows.id, runId ?? ""))
+    .run();
+
+test("above limit 1 a slot passes while the routine's last run is queued, running or waiting", async () => {
+  setLiveRunLimit(2);
+  const routine = await makeRoutine("* * * * *");
+  advance(MINUTE_MS);
+  const first = await tick();
+  expect(first.fired).toHaveLength(1);
+
+  for (const status of ["queued", "running", "waiting"]) {
+    setRunStatus(first.fired[0], status);
+    advance(MINUTE_MS);
+    // biome-ignore lint/performance/noAwaitInLoops: slots pass in order
+    const next = await tick();
+    expect(next.fired).toEqual([]);
+    expect(next.skipped).toEqual([routine.id]);
+    expect(next.failed).toEqual([]);
+  }
+  expect(allRuns()).toHaveLength(1);
+  expect(routineRow(routine.id)?.consecutiveErrors).toBe(0);
+  expect(rowNext(routine.id)).toBe(new Date(nowMs + MINUTE_MS).toISOString());
+
+  endRun(first.fired[0], "done");
+  advance(MINUTE_MS);
+  expect((await tick()).fired).toHaveLength(1);
+  expect(allRuns()).toHaveLength(2);
+});
+
+test("above limit 1 another routine's run does not hold a routine back", async () => {
+  setLiveRunLimit(2);
+  await makeRoutine("* * * * *");
+  advance(MINUTE_MS);
+  const first = await tick();
+  const other = await makeRoutine("* * * * *");
+  advance(MINUTE_MS);
+
+  const next = await tick();
+
+  expect(next.skipped).toEqual([
+    first.fired[0] ? routineOf(first.fired[0]) : "",
+  ]);
+  expect(next.fired).toHaveLength(1);
+  expect(routineOf(next.fired[0] ?? "")).toBe(other.id);
+});
+
+test("at limit 1 a routine's slots queue behind its running run, as before", async () => {
+  const routine = await makeRoutine("* * * * *");
+  advance(MINUTE_MS);
+  const first = await tick();
+  setRunStatus(first.fired[0], "running");
+  advance(MINUTE_MS);
+
+  const next = await tick();
+
+  expect(next.skipped).toEqual([]);
+  expect(next.fired).toHaveLength(1);
+  expect(allRuns()).toHaveLength(2);
+  expect(rowNext(routine.id)).toBe(new Date(nowMs + MINUTE_MS).toISOString());
+});
+
+/** The routine a run was fired by. */
+const routineOf = (runId: string) =>
+  allRuns().find((run) => run.id === runId)?.actorId ?? "";

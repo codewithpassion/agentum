@@ -1,5 +1,6 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
 import { sqliteAtomic } from "@repo/db/atomic";
+import { agents as agentRows } from "@repo/db/schema/agents";
 import {
   artifactGrants,
   artifacts,
@@ -1311,4 +1312,19 @@ test("a dream trigger is the system's: reassign, pause and revoke refuse it and 
     expect(error).toMatchObject({ code: "invalid" });
   }
   expect(triggerRow("dream-trigger")).toEqual(before);
+});
+
+test("an agent above limit 1 still gets a run per fire while the last one is queued", async () => {
+  db.update(agentRows)
+    .set({ liveRunLimit: 2 })
+    .where(eq(agentRows.id, spyAgentId))
+    .run();
+  const { principal, trigger } = await makeTrigger(spyAgentId);
+
+  const first = await service.fire(principal, trigger.id, { text: "one" });
+  const second = await service.fire(principal, trigger.id, { text: "two" });
+
+  expect(second.run.id).not.toBe(first.run.id);
+  expect(runRow(first.run.id)?.status).toBe("queued");
+  expect(runRowCount()).toBe(2);
 });

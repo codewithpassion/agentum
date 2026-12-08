@@ -558,6 +558,31 @@ export const createRoutinesService = ({
       .where(and(eq(triggers.id, row.id), eq(triggers.nextRunAt, due)));
   };
 
+  /**
+   * Whether the routine's agent runs several runs at once and a run of this
+   * routine is still queued, offered, running or waiting. Its slot then
+   * passes, so the routine never overlaps itself. At limit 1 the slot queues
+   * behind the run, as before.
+   */
+  const stillBusy = async (row: DueRow): Promise<boolean> => {
+    const [busy] = await db
+      .select({ id: runs.id })
+      .from(runs)
+      .innerJoin(agents, eq(agents.id, runs.agentId))
+      .where(
+        and(
+          eq(runs.agentId, row.agentId),
+          eq(runs.workspaceId, row.workspaceId),
+          eq(runs.actorKind, "trigger"),
+          eq(runs.actorId, row.id),
+          inArray(runs.status, ["queued", "offered", "running", "waiting"]),
+          gt(agents.liveRunLimit, 1)
+        )
+      )
+      .limit(1);
+    return busy !== undefined;
+  };
+
   /** One due routine: the run and the move to the next slot, written together. */
   const fireOne = async (row: DueRow, due: string, result: FireDueResult) => {
     const now = clock.now();
@@ -569,6 +594,12 @@ export const createRoutinesService = ({
         .where(and(eq(triggers.id, row.id), eq(triggers.nextRunAt, due)));
     // The id of the run this call tries to write. A started run with another
     // id is the one a duplicate slot handed back.
+    if (await stillBusy(row)) {
+      // The slot passes with no run, as for a paused agent.
+      await advance({});
+      result.skipped.push(row.id);
+      return;
+    }
     let attempted = "";
     let started: { runId: string; sessionId: string };
     try {
