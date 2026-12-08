@@ -66,6 +66,23 @@ export const findArtifact = async (
   return row ?? null;
 };
 
+/**
+ * The workspace an artifact lives in, or null when it is missing or
+ * soft-deleted. It checks nothing about the caller: only for a service that
+ * then decides whether the caller may know the answer.
+ */
+export const artifactWorkspaceId = async (
+  db: Database,
+  artifactId: string
+): Promise<string | null> => {
+  const [row] = await db
+    .select({ workspaceId: artifacts.workspaceId })
+    .from(artifacts)
+    .where(and(eq(artifacts.id, artifactId), isNull(artifacts.deletedAt)))
+    .limit(1);
+  return row?.workspaceId ?? null;
+};
+
 /** Who a list is for. A member sees workspace artifacts and their own, an admin all, a run its agent's. */
 export type ArtifactVisibility =
   | { kind: "admin" }
