@@ -5,7 +5,6 @@ import { machines } from "@repo/db/schema/machines";
 import { workspaces } from "@repo/db/schema/workspaces";
 import { migrated } from "@repo/db/test-db";
 import { eq, sql } from "drizzle-orm";
-import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { ZodError } from "zod";
 import { createAgentsService, findAgent, handsToNames } from "./agents.ts";
 import { ForbiddenError } from "./authz.ts";
@@ -1604,25 +1603,11 @@ describe("live run limit and proxy secrets", () => {
     host: "api.example.test",
     template: "Bearer {value}",
   };
-  /** A stand-in for `agents.live_run_limit`, which PR.1 adds to the schema. */
-  const limitTable = sqliteTable("agents", {
-    id: text("id").primaryKey(),
-    liveRunLimit: integer("live_run_limit").notNull().default(1),
-  });
-  const hasLimitColumn = Reflect.get(agents, "liveRunLimit") !== undefined;
-  /** Adds the column the way its migration will, unless the migrations already have. */
-  const addLimitColumn = () => {
-    if (!hasLimitColumn) {
-      db.run(
-        sql`ALTER TABLE agents ADD COLUMN live_run_limit INTEGER NOT NULL DEFAULT 1`
-      );
-    }
-  };
   const limitOf = (id: string) =>
     db
-      .select({ limit: limitTable.liveRunLimit })
-      .from(limitTable)
-      .where(eq(limitTable.id, id))
+      .select({ limit: agents.liveRunLimit })
+      .from(agents)
+      .where(eq(agents.id, id))
       .get()?.limit;
 
   const secretsService = () =>
@@ -1698,51 +1683,157 @@ describe("live run limit and proxy secrets", () => {
   });
 
   test("holding agents at 1 resets a limit above 1 and names only the agents it changed", async () => {
-    addLimitColumn();
     const high = await cloudAgent("High", "linux-vm");
     const low = await cloudAgent("Low", "linux-vm");
-    db.update(limitTable)
-      .set({ liveRunLimit: 3 })
-      .where(eq(limitTable.id, high))
-      .run();
+    db.update(agents).set({ liveRunLimit: 3 }).where(eq(agents.id, high)).run();
 
-    expect(
-      await holdAtOne(db, WORKSPACE, [high, low], limitTable.liveRunLimit)
-    ).toEqual([high]);
+    expect(await holdAtOne(db, WORKSPACE, [high, low])).toEqual([high]);
     expect(limitOf(high)).toBe(1);
     expect(limitOf(low)).toBe(1);
   });
 
-  /** Runs only once the schema has `agents.liveRunLimit`, or only until then. */
-  const withColumn = hasLimitColumn ? test : test.skip;
-  const withoutColumn = hasLimitColumn ? test.skip : test;
+  test("granting a proxy secret to a Linux VM agent resets its limit to 1", async () => {
+    const secrets = secretsService();
+    const agent = await cloudAgent("Granted", "linux-vm");
+    db.run(sql`UPDATE agents SET live_run_limit = 3 WHERE id = ${agent}`);
+    const proxy = await secrets.create(admin, {
+      mode: "proxy",
+      name: "PROXY_KEY",
+      rules: [proxyRule],
+      value: "proxy-value-0123456789",
+    });
 
-  withoutColumn(
-    "before the schema has the limit column, holding at 1 changes nothing",
-    async () => {
-      const agent = await cloudAgent("No column", "linux-vm");
-      // biome-ignore lint/suspicious/noMisplacedAssertion: inside a test, picked by whether the schema has the column
-      expect(await holdAtOne(db, WORKSPACE, [agent])).toEqual([]);
-    }
+    await secrets.grant(admin, agent, proxy.id);
+
+    expect(limitOf(agent)).toBe(1);
+  });
+});
+
+describe("live run limit setting", () => {
+  const SECRETS_KEY = Buffer.from(new Uint8Array(32).fill(7)).toString(
+    "base64"
   );
+  const cloud = (environment = "isolate") =>
+    service.create(user, {
+      model: "sonnet",
+      name: `Cloud ${environment}`,
+      runtime: "cloud",
+      runtimeConfig: { environment },
+    });
 
-  withColumn(
-    "granting a proxy secret to a Linux VM agent resets its limit to 1",
-    async () => {
-      const secrets = secretsService();
-      const agent = await cloudAgent("Granted", "linux-vm");
-      db.run(sql`UPDATE agents SET live_run_limit = 3 WHERE id = ${agent}`);
-      const proxy = await secrets.create(admin, {
-        mode: "proxy",
-        name: "PROXY_KEY",
-        rules: [proxyRule],
-        value: "proxy-value-0123456789",
-      });
+  test("a new agent runs one task at a time", async () => {
+    expect((await cloud()).liveRunLimit).toBe(1);
+  });
 
-      await secrets.grant(admin, agent, proxy.id);
-
-      // biome-ignore lint/suspicious/noMisplacedAssertion: inside a test, picked by whether the schema has the column
-      expect(limitOf(agent)).toBe(1);
+  test("a cloud agent takes 1 to 4 and refuses anything else, saying why", async () => {
+    const agent = await cloud();
+    expect(
+      (await service.update(user, agent.id, { liveRunLimit: 4 })).liveRunLimit
+    ).toBe(4);
+    for (const liveRunLimit of [0, 5, 2.5]) {
+      // biome-ignore lint/performance/noAwaitInLoops: each value is its own refusal
+      await expect(
+        service.update(user, agent.id, { liveRunLimit })
+      ).rejects.toThrow("1 to 4");
     }
-  );
+    expect((await service.get(user, agent.id)).liveRunLimit).toBe(4);
+  });
+
+  test("only a cloud agent goes above 1", async () => {
+    const fake = await service.create(user, {
+      model: "m",
+      name: "Fake",
+      runtime: "fake",
+    });
+    await expect(
+      service.update(user, fake.id, { liveRunLimit: 2 })
+    ).rejects.toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("Only a cloud agent"),
+    });
+    expect(
+      (await service.update(user, fake.id, { liveRunLimit: 1 })).liveRunLimit
+    ).toBe(1);
+  });
+
+  test("a Linux VM agent with a proxy secret is refused a limit above 1", async () => {
+    const admin: Principal = { ...user, isAdmin: true };
+    const secrets = createSecretsService({
+      atomic: sqliteAtomic(db),
+      clock: { now: () => new Date(NOW), sleep: () => Promise.resolve() },
+      db,
+      events,
+      secretsKey: SECRETS_KEY,
+    });
+    const agent = await cloud("linux-vm");
+    const proxy = await secrets.create(admin, {
+      mode: "proxy",
+      name: "PROXY_KEY",
+      rules: [
+        {
+          header: "Authorization",
+          host: "api.example.test",
+          template: "Bearer {value}",
+        },
+      ],
+      value: "proxy-value-0123456789",
+    });
+    await secrets.grant(admin, agent.id, proxy.id);
+    await expect(
+      service.update(user, agent.id, { liveRunLimit: 2 })
+    ).rejects.toThrow("proxy secret");
+  });
+
+  test("raising the limit refills the agent, lowering or other changes do not", async () => {
+    const refilled: string[] = [];
+    const refilling = createAgentsService({
+      db,
+      events,
+      onLimitRaised: (agentId) => {
+        refilled.push(agentId);
+        return Promise.resolve();
+      },
+    });
+    const agent = await cloud();
+    await refilling.update(user, agent.id, { liveRunLimit: 3 });
+    await refilling.update(user, agent.id, { liveRunLimit: 3 });
+    await refilling.update(user, agent.id, { liveRunLimit: 2 });
+    await refilling.update(user, agent.id, { name: "Renamed" });
+    expect(refilled).toEqual([agent.id]);
+    const updates = await events.query(user, WORKSPACE, {
+      agentId: agent.id,
+      types: ["agent.updated"],
+    });
+    expect(updates.map((event) => event.payload.changed)).toContainEqual([
+      "liveRunLimit",
+    ]);
+  });
+
+  test("an update that leaves the limit out never writes it", async () => {
+    const agent = await cloud();
+    await service.update(user, agent.id, { liveRunLimit: 3 });
+    const stale = await service.get(user, agent.id);
+    // The grant-time reset lands between another update's read and its write.
+    db.update(agents)
+      .set({ liveRunLimit: 1 })
+      .where(eq(agents.id, agent.id))
+      .run();
+    expect(stale.liveRunLimit).toBe(3);
+    expect(
+      (await service.update(user, agent.id, { name: "Renamed" })).liveRunLimit
+    ).toBe(1);
+  });
+
+  test("activating a draft anywhere but cloud puts its limit back to 1", async () => {
+    const draft = await service.createDraft(user, { name: "Drafty" });
+    await service.update(user, draft.id, { liveRunLimit: 3 });
+    expect(
+      (
+        await service.activate(user, draft.id, {
+          model: "m",
+          runtime: "fake",
+        })
+      ).liveRunLimit
+    ).toBe(1);
+  });
 });

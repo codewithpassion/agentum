@@ -364,6 +364,7 @@ test("profile fills every row from seeded data", async () => {
     runtime: "cloud",
     slug: "alpha",
     status: "active",
+    waitingCount: 1,
     waitingRun: { runId: waiting, sessionId: `s-${waiting}` },
   });
   expect(profile.does).toBe("Triage the inbox.");
@@ -430,6 +431,17 @@ test("a proposed skill version shows next to the skill", async () => {
   const { skills } = await service.profile(user(), { agentId: a1 });
 
   expect(skills).toMatchObject([{ name: "triage", proposedVersion: 1 }]);
+});
+
+test("the header counts every run waiting on a person and links the newest", async () => {
+  await seedRun(a1, "waiting");
+  await seedRun(a1, "running");
+  const newest = await seedRun(a1, "waiting");
+
+  const { header } = await service.profile(user(), { agentId: a1 });
+
+  expect(header.waitingCount).toBe(2);
+  expect(header.waitingRun?.runId).toBe(newest);
 });
 
 test("Receives from inverts hands_to", async () => {
@@ -743,6 +755,7 @@ test("two workspaces never see each other's agents or data", async () => {
   expect(other.header.id).toBe(b1);
   expect(other.tools.connectors).toEqual([]);
   expect(other.header.waitingRun).toBeNull();
+  expect(other.header.waitingCount).toBe(0);
   expect(other.recentTasks).toEqual([]);
 
   const refusals = await Promise.all(

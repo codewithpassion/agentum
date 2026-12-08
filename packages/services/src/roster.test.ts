@@ -330,14 +330,49 @@ test("an older waiting run still shows when newer runs have finished", async () 
 });
 
 test.each(["failed", "interrupted"] as const)(
-  "a %s last run is stopped, ahead of a running run",
+  "a running run is working even when the newest run is %s",
   async (status) => {
     insertAgent({ id: "a1", name: "Alpha" });
     seedRun("r1", { createdAt: "2025-12-31T23:00:00.000Z" });
     seedRun("r2", { status });
+    expect((await service.list(user))[0]).toMatchObject({
+      state: "working",
+      statusLine: "Prepare the report",
+    });
+  }
+);
+
+test.each(["failed", "interrupted"] as const)(
+  "a %s last run with nothing running is stopped",
+  async (status) => {
+    insertAgent({ id: "a1", name: "Alpha" });
+    seedRun("r1", { createdAt: "2025-12-31T23:00:00.000Z", status: "done" });
+    seedRun("r2", { status });
     expect((await service.list(user))[0]?.state).toBe("stopped");
   }
 );
+
+test("several running runs are counted", async () => {
+  insertAgent({ id: "a1", name: "Alpha" });
+  seedRun("r1", { createdAt: "2025-12-31T21:00:00.000Z" });
+  seedRun("r2", { createdAt: "2025-12-31T22:00:00.000Z" });
+  seedRun("r3", { createdAt: "2025-12-31T23:00:00.000Z" });
+  seedRun("r4", { status: "queued" });
+  expect((await service.list(user))[0]).toMatchObject({
+    state: "working",
+    statusLine: "Working on 3 tasks",
+  });
+});
+
+test("a helper run does not count as a second task", async () => {
+  insertAgent({ id: "a1", name: "Alpha" });
+  seedRun("r1", { createdAt: "2025-12-31T23:00:00.000Z" });
+  seedRun("r2", { parentRunId: "r1", subagentLevel: 1 });
+  expect((await service.list(user))[0]).toMatchObject({
+    state: "working",
+    statusLine: "Prepare the report",
+  });
+});
 
 test("an older failure does not stop a newer successful run", async () => {
   insertAgent({ id: "a1", name: "Alpha" });

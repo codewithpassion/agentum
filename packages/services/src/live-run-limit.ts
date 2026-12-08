@@ -8,8 +8,7 @@
 import type { Database } from "@repo/db";
 import { agents } from "@repo/db/schema/agents";
 import { agentSecrets, secrets } from "@repo/db/schema/secrets";
-import { and, eq, gt, inArray, sql } from "drizzle-orm";
-import { SQLiteColumn } from "drizzle-orm/sqlite-core";
+import { and, eq, gt, inArray } from "drizzle-orm";
 import { cloudEnvironmentOf } from "./cloud/environment.ts";
 import { ServiceError } from "./errors.ts";
 
@@ -50,16 +49,6 @@ export const hasProxySecret = async (
     )
     .limit(1);
   return row !== undefined;
-};
-
-/**
- * The live run limit an object carries, when it has one. The agent row and the
- * update patch get the field from the live run limit tasks, so until then it is
- * read when present and absent otherwise.
- */
-export const limitIn = (value: object): number | undefined => {
-  const limit: unknown = Reflect.get(value, "liveRunLimit");
-  return typeof limit === "number" ? limit : undefined;
 };
 
 /** The agents among `agentIds` that are cloud Linux VM agents with a `proxy` secret granted. */
@@ -103,29 +92,26 @@ const parseConfig = (text: string): Record<string, unknown> => {
   }
 };
 
-/** `agents.live_run_limit` once the schema has it. Until then every agent runs at 1, and there is nothing to reset. */
-const schemaLimitColumn = (): SQLiteColumn | undefined => {
-  const column: unknown = Reflect.get(agents, "liveRunLimit");
-  return column instanceof SQLiteColumn ? column : undefined;
-};
-
 /** Sets the limit of `agentIds` that are above 1 back to 1, and returns the ids it changed. */
 export const holdAtOne = async (
   db: Database,
   workspaceId: string,
-  agentIds: readonly string[],
-  column: SQLiteColumn | undefined = schemaLimitColumn()
+  agentIds: readonly string[]
 ): Promise<string[]> => {
-  if (column === undefined || agentIds.length === 0) {
+  if (agentIds.length === 0) {
     return [];
   }
-  const rows = await db.all<{ id: string }>(
-    sql`UPDATE ${agents} SET ${sql.identifier(column.name)} = 1 WHERE ${and(
-      eq(agents.workspaceId, workspaceId),
-      inArray(agents.id, [...agentIds]),
-      gt(column, 1)
-    )} RETURNING ${sql.identifier(agents.id.name)}`
-  );
+  const rows = await db
+    .update(agents)
+    .set({ liveRunLimit: 1 })
+    .where(
+      and(
+        eq(agents.workspaceId, workspaceId),
+        inArray(agents.id, [...agentIds]),
+        gt(agents.liveRunLimit, 1)
+      )
+    )
+    .returning({ id: agents.id });
   return rows.map((row) => row.id).sort();
 };
 

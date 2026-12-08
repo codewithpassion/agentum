@@ -69,6 +69,7 @@ export const fixtureRoom = (): RoomData => ({
     handsTo: [],
     id: "agent_1",
     instructions: "Sort the inbox every morning.",
+    liveRunLimit: 1,
     machineId: null,
     model: "sonnet",
     name: "Sorter",
@@ -103,6 +104,7 @@ export const fixtureRoom = (): RoomData => ({
       runtime: "cloud",
       slug: "sorter",
       status: "active",
+      waitingCount: 0,
       waitingRun: null,
     },
     library: {

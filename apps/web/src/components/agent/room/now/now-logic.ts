@@ -43,6 +43,13 @@ export const activeRun = (
   return open.findLast((task) => task.sessionId === newestSession) ?? null;
 };
 
+/**
+ * Every task the agent is working on, newest first: each running or waiting
+ * run that is not a helper. An agent can run several tasks at once.
+ */
+export const liveRuns = (tasks: readonly TaskListItem[]): TaskListItem[] =>
+  tasks.filter((task) => !task.helper && WORKING.includes(task.status));
+
 const startOfLocalDay = (ms: number): number => {
   const date = new Date(ms);
   return new Date(

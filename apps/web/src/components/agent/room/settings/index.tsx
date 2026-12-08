@@ -10,6 +10,7 @@ import { CapField } from "#/components/spend/cap-field.tsx";
 import { getTrpc } from "#/integrations/trpc/client";
 import type { RoomTabProps } from "../room-data.ts";
 import { Manage, RoomSection, TabBody } from "../section.tsx";
+import { LiveRunLimitField } from "./live-run-limit-field.tsx";
 import { PlainChoices } from "./plain-choices.tsx";
 
 const FORM_ID = "room-settings-form";
@@ -58,6 +59,12 @@ export function SettingsTab({ room }: RoomTabProps) {
             model={room.agent.model}
             runtimeConfig={room.agent.runtimeConfig}
           />
+          {room.agent.runtime === "cloud" ? (
+            <LiveRunLimitField
+              agentId={agentId}
+              liveRunLimit={room.agent.liveRunLimit}
+            />
+          ) : null}
         </Manage>
       </RoomSection>
       {room.members === null ? null : (

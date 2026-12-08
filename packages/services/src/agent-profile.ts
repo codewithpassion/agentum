@@ -81,6 +81,8 @@ export interface ProfileHeader {
   runtime: AgentRuntime;
   slug: string;
   status: AgentStatus;
+  /** How many of the agent's runs wait on a person. An agent running several tasks at once can have more than one. */
+  waitingCount: number;
   /** The newest run waiting on a person, if there is one. */
   waitingRun: { createdAt: string; runId: string; sessionId: string } | null;
 }
@@ -238,11 +240,12 @@ export const createAgentProfileService = ({
     return agent;
   };
 
-  const waitingRunOf = async (
+  /** The agent's runs waiting on a person in sessions the viewer can see: how many, and the newest. */
+  const waitingRunsOf = async (
     user: UserPrincipal,
     agentId: string
-  ): Promise<ProfileHeader["waitingRun"]> => {
-    const [row] = await db
+  ): Promise<Pick<ProfileHeader, "waitingCount" | "waitingRun">> => {
+    const rows = await db
       .select({
         createdAt: runs.createdAt,
         runId: runs.id,
@@ -263,9 +266,8 @@ export const createAgentProfileService = ({
           )
         )
       )
-      .orderBy(desc(runs.id))
-      .limit(1);
-    return row ?? null;
+      .orderBy(desc(runs.id));
+    return { waitingCount: rows.length, waitingRun: rows[0] ?? null };
   };
 
   const skillRows = async (
@@ -380,7 +382,7 @@ export const createAgentProfileService = ({
     const [
       everyAgent,
       machineList,
-      waitingRun,
+      waiting,
       toolList,
       skillList,
       starts,
@@ -388,7 +390,7 @@ export const createAgentProfileService = ({
     ] = await Promise.all([
       agents.list(user, { includeArchived: true }),
       agent.machineId === null ? Promise.resolve([]) : machines.list(user),
-      waitingRunOf(user, agent.id),
+      waitingRunsOf(user, agent.id),
       toolRows(user, agent.id),
       skillRows(user, agent.id),
       startRows(user, agent.id),
@@ -421,7 +423,7 @@ export const createAgentProfileService = ({
         runtime: agent.runtime,
         slug: agent.slug,
         status: agent.status,
-        waitingRun,
+        ...waiting,
       },
       library: {
         folders: [

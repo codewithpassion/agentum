@@ -1,3 +1,4 @@
+import { MAX_LIVE_RUN_LIMIT } from "@repo/db/shared";
 import { z } from "zod";
 import type { AdminPort } from "../ports";
 import { ToolError } from "../result";
@@ -71,6 +72,14 @@ const maxTurns = z
   .int()
   .min(1)
   .describe("The most turns one run of the agent may take.");
+
+const liveRunLimit = z
+  .int()
+  .min(1)
+  .max(MAX_LIVE_RUN_LIMIT)
+  .describe(
+    `How many tasks a cloud agent may run at once, 1 to ${MAX_LIVE_RUN_LIMIT}. Only cloud agents go above 1, and a Linux VM agent with a proxy secret stays at 1. The weekly spend limit is checked when a task ends, so an agent can pass it by up to this many tasks.`
+  );
 
 const secretRule = z.strictObject({
   header: z
@@ -202,6 +211,7 @@ export const adminWriteTools = (port: AdminPort): ToolDefinition[] => [
     inputSchema: z.strictObject({
       ...agentSettings,
       agent: agentRef,
+      liveRunLimit: liveRunLimit.optional(),
       machineId: machineId
         .nullable()
         .optional()

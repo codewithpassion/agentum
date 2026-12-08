@@ -849,6 +849,7 @@ export interface AdminPort {
     connectors?: string[];
     environment?: "isolate" | "linux-vm";
     instructions?: string;
+    liveRunLimit?: number;
     machineId?: string | null;
     maxTurns?: number;
     model?: string;

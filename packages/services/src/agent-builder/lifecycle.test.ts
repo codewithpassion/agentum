@@ -90,6 +90,7 @@ const agentRecord = (overrides: Partial<AgentRecord> = {}): AgentRecord => ({
   handsTo: [],
   id: "agent_1",
   instructions: "Sort the inbox",
+  liveRunLimit: 1,
   machineId: null,
   model: CLOUD_DEFAULT_MODEL,
   name: "Inbox helper",

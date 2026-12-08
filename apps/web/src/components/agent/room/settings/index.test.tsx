@@ -51,6 +51,7 @@ const triggerFor = (html: string, label: string): string => {
 const isDisabled = (tag: string): boolean => DISABLED_ATTR.test(tag);
 
 const AGENT_CAP_INPUT = /id="agent-cap"[^>]*value="20"/;
+const THREE_SELECTED = /<option[^>]*value="3"[^>]*selected/;
 
 test("Settings shows where the agent runs, the move action and the agent form", () => {
   signedIn = { orgRole: "org:member", userId: "user_1" };
@@ -125,4 +126,34 @@ test("Settings has the three plain choices", () => {
   expect(html).toContain("Capability");
   expect(html).toContain("Thinking level");
   expect(html).toContain("Context size");
+});
+
+test("a cloud agent's Settings has the tasks-at-once field with its spend note", () => {
+  signedIn = { orgRole: "org:member", userId: "user_1" };
+  const room = fixtureRoom();
+  const html = renderInRoom(
+    <SettingsTab
+      {...fixtureTabProps()}
+      room={{ ...room, agent: { ...room.agent, liveRunLimit: 3 } }}
+    />
+  );
+  expect(html).toContain("Tasks at once");
+  expect(html).toMatch(THREE_SELECTED);
+  expect(html).toContain('value="4"');
+  expect(html).not.toContain('value="5"');
+  expect(html).toContain("weekly limit by up to that many tasks");
+});
+
+test("a machine or managed agent has no tasks-at-once field", () => {
+  signedIn = { orgRole: "org:member", userId: "user_1" };
+  const room = fixtureRoom();
+  for (const runtime of ["machine", "managed"] as const) {
+    const html = renderInRoom(
+      <SettingsTab
+        {...fixtureTabProps()}
+        room={{ ...room, agent: { ...room.agent, runtime } }}
+      />
+    );
+    expect(html).not.toContain("Tasks at once");
+  }
 });

@@ -16,6 +16,7 @@ import {
   type Helper,
   latestStep,
   liveHelpers,
+  liveRuns,
   type StepLine,
   type TaskListItem,
 } from "./now-logic.ts";
@@ -36,6 +37,8 @@ export interface NowPanelViewProps {
   machineId: string | null;
   madeToday: MadeTodayData;
   onStopHelper: (runId: string) => void;
+  /** The other tasks the agent runs at the same time as `run`, newest first. */
+  others?: readonly Pick<TaskListItem, "id" | "status" | "title">[];
   run: Pick<TaskListItem, "id" | "title"> | null;
   step: StepLine | null;
   takeover: TakeoverRequest | null;
@@ -51,6 +54,7 @@ export function NowPanelView({
   machineId,
   madeToday,
   onStopHelper,
+  others,
   run,
   step,
   takeover,
@@ -66,7 +70,7 @@ export function NowPanelView({
           {error}
         </p>
       )}
-      <StepCard run={run} step={step} />
+      <StepCard others={others} run={run} step={step} />
       <ScreenCard
         agentName={agentName}
         machineId={machineId}
@@ -97,6 +101,7 @@ function LivePanel({
     initialTasks,
   });
   const run = activeRun(tasks);
+  const others = liveRuns(tasks).filter((live) => live.id !== run?.id);
   const madeToday = useMadeToday({ nowMs, running: run !== null, tasks });
   const [busyHelperIds, setBusyHelperIds] = useState<string[]>([]);
 
@@ -129,6 +134,7 @@ function LivePanel({
       machineId={agent.computerMachineId}
       madeToday={madeToday}
       onStopHelper={stopHelper}
+      others={others}
       run={run}
       step={task === null ? null : latestStep(task)}
       takeover={takeover}

@@ -263,6 +263,20 @@ test("a live run blocks the move and the refusal names it", async () => {
   expect(sessionRow()?.runtimeRef).toBe("claude-session-1");
 });
 
+test("several live runs block the move and the refusal counts them", async () => {
+  insertKey();
+  const agent = await createCloud();
+  insertSession(agent.id);
+  insertRun(agent.id, "waiting", "run-a");
+  insertRun(agent.id, "waiting", "run-b");
+  await expect(
+    service.changeRuntime(user, agent.id, { runtime: "managed" })
+  ).rejects.toMatchObject({
+    code: "conflict",
+    message: expect.stringContaining("2 runs are live"),
+  });
+});
+
 test("a finished run does not block the move", async () => {
   insertKey();
   const agent = await createCloud();
@@ -456,4 +470,31 @@ test("only an active agent can be moved", async () => {
   await expect(
     service.changeRuntime(user, agent.id, { runtime: "managed" })
   ).rejects.toMatchObject({ code: "invalid" });
+});
+
+test("moving a cloud agent off cloud puts its live run limit back to 1", async () => {
+  insertKey();
+  const agent = await createCloud();
+  await service.update(user, agent.id, { liveRunLimit: 3 });
+  const moved = await service.changeRuntime(user, agent.id, {
+    runtime: "managed",
+  });
+  expect(moved.liveRunLimit).toBe(1);
+  const updates = await events.query(user, WORKSPACE, {
+    agentId: agent.id,
+    types: ["agent.updated"],
+  });
+  expect(updates.at(-1)?.payload).toMatchObject({
+    changed: ["runtime", "liveRunLimit"],
+  });
+});
+
+test("moving to cloud and back within cloud keeps a limit of 1", async () => {
+  insertKey();
+  const agent = await createCloud();
+  await service.changeRuntime(user, agent.id, { runtime: "managed" });
+  const back = await service.changeRuntime(user, agent.id, {
+    runtime: "cloud",
+  });
+  expect(back.liveRunLimit).toBe(1);
 });

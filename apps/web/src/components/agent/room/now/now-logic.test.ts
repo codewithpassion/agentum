@@ -10,6 +10,7 @@ import {
   activeRun,
   latestStep,
   liveHelpers,
+  liveRuns,
   MADE_TODAY_RUNS,
   runsSignature,
   stepText,
@@ -25,6 +26,24 @@ test("the active run is the newest one that can still change", () => {
   expect(activeRun(tasks)?.id).toBe("run_2");
   expect(activeRun([makeListItem({ status: "failed" })])).toBeNull();
   expect(activeRun([])).toBeNull();
+});
+
+test("several runs at once are each listed, newest first, without helpers or queued runs", () => {
+  const tasks = [
+    makeListItem({ id: "run_5", status: "queued" }),
+    makeListItem({ helper: true, id: "run_4", status: "running" }),
+    makeListItem({ id: "run_3", sessionId: "ses_3", status: "running" }),
+    makeListItem({ id: "run_2", sessionId: "ses_2", status: "waiting" }),
+    makeListItem({ id: "run_1", status: "done" }),
+    makeListItem({ id: "run_0", sessionId: "ses_0", status: "running" }),
+  ];
+  expect(liveRuns(tasks).map((task) => task.id)).toEqual([
+    "run_3",
+    "run_2",
+    "run_0",
+  ]);
+  expect(activeRun(tasks)?.id).toBe("run_3");
+  expect(liveRuns([])).toEqual([]);
 });
 
 test("a queued task behind a running one does not take the panel", () => {

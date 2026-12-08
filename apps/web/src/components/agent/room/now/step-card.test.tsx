@@ -35,3 +35,29 @@ test("a task whose steps are not read yet says it is starting", () => {
   const html = renderInRoom(<StepCard run={makeListItem({})} step={null} />);
   expect(html).toContain("Starting.");
 });
+
+test("the other runs working at the same time are listed with a link each", () => {
+  const html = renderInRoom(
+    <StepCard
+      others={[
+        makeListItem({ id: "run_2", status: "running", title: "Answer Ann" }),
+        makeListItem({ id: "run_3", status: "waiting", title: "Book travel" }),
+      ]}
+      run={makeListItem({})}
+      step={latestStep(makeTask())}
+    />
+  );
+  expect(html).toContain("Also working on");
+  expect(html).toContain("Answer Ann");
+  expect(html).toContain('href="/tasks/run_2"');
+  expect(html).toContain("Book travel");
+  expect(html).toContain("Waiting on a person");
+  expect(html).toContain('href="/tasks/run_3"');
+});
+
+test("one run at a time lists nothing else", () => {
+  const html = renderInRoom(
+    <StepCard run={makeListItem({})} step={latestStep(makeTask())} />
+  );
+  expect(html).not.toContain("Also working on");
+});

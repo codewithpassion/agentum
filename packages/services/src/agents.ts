@@ -21,6 +21,7 @@ import {
   defaultAgentAvatar,
   EFFORT_LEVELS,
   LIVE_RUN_STATUSES,
+  MAX_LIVE_RUN_LIMIT,
 } from "@repo/db/shared";
 import { MAX_TURNS_KEY, maxTurnsError } from "@repo/protocol/safeguards";
 import { and, asc, eq, exists, inArray, isNull, ne } from "drizzle-orm";
@@ -42,11 +43,7 @@ import {
   requireAgentOwnerOrAdmin,
   requireUser,
 } from "./guards.ts";
-import {
-  assertLiveRunLimit,
-  hasProxySecret,
-  limitIn,
-} from "./live-run-limit.ts";
+import { assertLiveRunLimit, hasProxySecret } from "./live-run-limit.ts";
 import { hasAgentHostRole } from "./machines.ts";
 import { NO_KEY_MESSAGE } from "./managed/keys.ts";
 import type { MembersService } from "./members.ts";
@@ -79,6 +76,14 @@ const runtimeConfigSchema = z.record(z.string(), z.json()).and(
 );
 export type RuntimeConfig = z.infer<typeof runtimeConfigSchema>;
 const handsToSchema = z.array(z.string());
+const LIMIT_RANGE_MESSAGE = `Tasks at once must be a whole number from 1 to ${MAX_LIVE_RUN_LIMIT}`;
+const liveRunLimitSchema = z
+  .number({ error: LIMIT_RANGE_MESSAGE })
+  .int({ error: LIMIT_RANGE_MESSAGE })
+  .min(1, { error: LIMIT_RANGE_MESSAGE })
+  .max(MAX_LIVE_RUN_LIMIT, { error: LIMIT_RANGE_MESSAGE });
+const CLOUD_ONLY_LIMIT_MESSAGE =
+  "Only a cloud agent runs more than one task at once. Machine and managed agents run one at a time.";
 
 /** Fails an agent whose `runtimeConfig` names a cloud environment that does not exist, or that sets one on an agent that does not run in the cloud, or whose network setting is not a boolean or is set on an agent that does not run in the cloud, or whose library paths are invalid, or whose turn limit is out of range, or that sets a turn limit on a managed agent, which has no turn count. */
 const assertRuntimeConfig = (
@@ -143,6 +148,8 @@ export interface AgentRecord {
   handsTo: string[];
   id: string;
   instructions: string;
+  /** How many top-level runs may be live at once. Above 1 only for a cloud agent. */
+  liveRunLimit: number;
   machineId: string | null;
   model: string;
   name: string;
@@ -171,7 +178,8 @@ type AgentValues = Pick<
   | "slug"
   | "soul"
   | "subagents"
->;
+> &
+  Partial<Pick<AgentRow, "liveRunLimit">>;
 type UserPrincipal = Extract<Principal, { kind: "user" }>;
 
 /** The agent's owner or an org admin, on a browser session. */
@@ -290,6 +298,7 @@ export const agentUpdateSchema = z
   .strictObject({
     handsTo: handsToSchema.optional(),
     instructions: instructionsSchema.optional(),
+    liveRunLimit: liveRunLimitSchema.optional(),
     machineId: machineIdSchema.nullish(),
     model: modelSchema.optional(),
     name: nameSchema.optional(),
@@ -330,12 +339,17 @@ const configKeysDroppedFor = (runtime: AgentRuntime): readonly string[] => [
 /** The agent fields a move sets, for the event. The runtime always counts. */
 const changedByMove = (
   current: AgentRecord,
-  next: { machineId: string | null; model: string }
+  next: { liveRunLimit: number; machineId: string | null; model: string }
 ): string[] => [
   "runtime",
   ...(next.model === current.model ? [] : ["model"]),
   ...(next.machineId === current.machineId ? [] : ["machineId"]),
+  ...(next.liveRunLimit === current.liveRunLimit ? [] : ["liveRunLimit"]),
 ];
+
+/** The live run limit on `runtime`: only a cloud agent keeps one above 1. */
+const limitOn = (runtime: AgentRuntime, limit: number): number =>
+  runtime === "cloud" ? limit : 1;
 
 /** `input` with `patch` set on top of the agent's runtime config, when there is a patch. */
 const withConfigPatch = (
@@ -384,6 +398,7 @@ const toRecord = (row: AgentRow): AgentRecord => ({
   handsTo: handsToSchema.parse(JSON.parse(row.handsTo)),
   id: row.id,
   instructions: row.instructions,
+  liveRunLimit: row.liveRunLimit,
   machineId: row.machineId,
   model: row.model,
   name: row.name,
@@ -540,6 +555,7 @@ export const createAgentsService = ({
   dropVaults,
   events,
   members,
+  onLimitRaised,
 }: {
   /** The multi-statement write port, for `changeRuntime`. Without it a runtime cannot change. */
   atomic?: Atomic;
@@ -549,6 +565,8 @@ export const createAgentsService = ({
   events: EventsService;
   /** Who counts as a member, for `setOwners`. Without it owners cannot be set. */
   members?: Pick<MembersService, "list">;
+  /** Offers the agent's queued runs after its live run limit went up, so they start now and not at the next sweep. */
+  onLimitRaised?: (agentId: string) => Promise<void>;
 }) => {
   const isSlugTaken = async (workspaceId: string, slug: string) => {
     const [row] = await db
@@ -802,6 +820,7 @@ export const createAgentsService = ({
     const [row] = await db
       .update(agents)
       .set({
+        liveRunLimit: limitOn(parsed.runtime, current.liveRunLimit),
         machineId,
         model: parsed.model,
         runtime: parsed.runtime,
@@ -954,14 +973,17 @@ export const createAgentsService = ({
     await assertLimitAfterPatch(current, parsed);
   };
 
-  /** The proxy-secret rule of the live run limit, on the agent as the patch leaves it. */
+  /** The live run limit rules, on the agent as the patch leaves it: cloud only above 1, and the proxy-secret rule. */
   const assertLimitAfterPatch = async (
     current: AgentRecord,
     parsed: z.output<typeof agentUpdateSchema>
   ): Promise<void> => {
-    const liveRunLimit = limitIn(parsed) ?? limitIn(current) ?? 1;
-    if (liveRunLimit <= 1 || current.runtime !== "cloud") {
+    const liveRunLimit = parsed.liveRunLimit ?? current.liveRunLimit;
+    if (liveRunLimit <= 1) {
       return;
+    }
+    if (current.runtime !== "cloud") {
+      throw new ServiceError("invalid", CLOUD_ONLY_LIMIT_MESSAGE);
     }
     assertLiveRunLimit({
       environment: cloudEnvironmentOf(
@@ -970,6 +992,20 @@ export const createAgentsService = ({
       liveRunLimit,
       proxySecret: await hasProxySecret(db, current.workspaceId, current.id),
     });
+  };
+
+  /** Offers the agent's queued runs when a patch raised its live run limit. */
+  const refillIfRaised = async (
+    current: AgentRecord,
+    liveRunLimit: number | undefined
+  ): Promise<void> => {
+    if (
+      onLimitRaised &&
+      liveRunLimit !== undefined &&
+      liveRunLimit > current.liveRunLimit
+    ) {
+      await onLimitRaised(current.id);
+    }
   };
 
   /**
@@ -1004,9 +1040,12 @@ export const createAgentsService = ({
       throw slugTaken(slug);
     }
 
-    const values = {
+    // The limit is written only when the patch names it, so an unrelated
+    // change never puts back a limit a proxy-secret grant has just reset.
+    const values: AgentValues = {
       handsTo: JSON.stringify(parsed.handsTo ?? current.handsTo),
       instructions: parsed.instructions ?? current.instructions,
+      liveRunLimit: parsed.liveRunLimit,
       machineId: parsed.machineId ?? current.machineId,
       model: parsed.model ?? current.model,
       name: parsed.name ?? current.name,
@@ -1038,6 +1077,7 @@ export const createAgentsService = ({
       type: "agent.updated",
       workspaceId,
     });
+    await refillIfRaised(current, parsed.liveRunLimit);
     return toRecord(row);
   };
 
@@ -1127,12 +1167,18 @@ export const createAgentsService = ({
         throw new ServiceError("invalid", NO_KEY_MESSAGE);
       }
     }
-    return { machineId, model, runtime: parsed.runtime, runtimeConfig };
+    return {
+      liveRunLimit: limitOn(parsed.runtime, current.liveRunLimit),
+      machineId,
+      model,
+      runtime: parsed.runtime,
+      runtimeConfig,
+    };
   };
 
-  /** Refuses a move while a run of the agent is live, and names the run. */
+  /** Refuses a move while a run of the agent is live. Names the run when there is one, else counts them. */
   const assertNoLiveRun = async (current: AgentRecord): Promise<void> => {
-    const [live] = await db
+    const live = await db
       .select({ id: runs.id, status: runs.status })
       .from(runs)
       .where(
@@ -1140,14 +1186,17 @@ export const createAgentsService = ({
           eq(runs.agentId, current.id),
           inArray(runs.status, [...LIVE_RUN_STATUSES])
         )
-      )
-      .limit(1);
-    if (live) {
-      throw new ServiceError(
-        "conflict",
-        `Run ${live.id} is ${live.status}. Wait for it to finish or cancel it, then move the agent.`
       );
+    const [only] = live;
+    if (only === undefined) {
+      return;
     }
+    throw new ServiceError(
+      "conflict",
+      live.length === 1
+        ? `Run ${only.id} is ${only.status}. Wait for it to finish or cancel it, then move the agent.`
+        : `${live.length} runs are live. Wait for them to finish or cancel them, then move the agent.`
+    );
   };
 
   /**
@@ -1255,6 +1304,7 @@ export const createAgentsService = ({
         .update(agents)
         .set({
           ...(next.runtime === "machine" ? { computerMachineId: null } : {}),
+          liveRunLimit: next.liveRunLimit,
           machineId: next.machineId,
           model: next.model,
           runtime: next.runtime,

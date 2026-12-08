@@ -16,6 +16,7 @@ const header = (
   runtime: "cloud",
   slug: "sorter",
   status: "active",
+  waitingCount: 0,
   waitingRun: null,
   ...overrides,
 });

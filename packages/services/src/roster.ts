@@ -65,7 +65,13 @@ export const jobLineFor = (instructions: string): string => {
 
 type RunFact = Pick<
   typeof runs.$inferSelect,
-  "agentId" | "createdAt" | "finishedAt" | "id" | "inputText" | "status"
+  | "agentId"
+  | "createdAt"
+  | "finishedAt"
+  | "id"
+  | "inputText"
+  | "status"
+  | "subagentLevel"
 >;
 interface Wait {
   count: number;
@@ -81,7 +87,12 @@ const runFacts = (runList: RunFact[]) => {
   const running = new Map<string, RunFact>();
   const waitingRuns = new Map<string, RunFact>();
   const starting = new Map<string, RunFact>();
+  // Top-level running runs per agent. A helper is part of its parent's task.
+  const runningCount = new Map<string, number>();
   for (const run of runList) {
+    if (run.status === "running" && run.subagentLevel === 0) {
+      runningCount.set(run.agentId, (runningCount.get(run.agentId) ?? 0) + 1);
+    }
     if (!latest.has(run.agentId)) {
       latest.set(run.agentId, run);
     }
@@ -95,7 +106,7 @@ const runFacts = (runList: RunFact[]) => {
       starting.set(run.agentId, run);
     }
   }
-  return { latest, running, starting, waitingRuns };
+  return { latest, running, runningCount, starting, waitingRuns };
 };
 
 interface HomeTeam {
@@ -178,8 +189,16 @@ const recentlyFinishedAt = (
 };
 
 // A run that is not running yet is working too: queued waits for a slot, an
-// offered run waits for its machine to take it.
-const activeLine = (active: RunFact, runTitle: string): string => {
+// offered run waits for its machine to take it. An agent running several tasks
+// at once counts them instead of naming one.
+const activeLine = (
+  active: RunFact,
+  runTitle: string,
+  runningCount: number
+): string => {
+  if (runningCount > 1) {
+    return `Working on ${runningCount} tasks`;
+  }
   if (active.status === "queued") {
     return "Queued";
   }
@@ -192,6 +211,7 @@ const activityFor = (input: {
   waitingOn: string | undefined;
   last: RunFact | undefined;
   active: RunFact | undefined;
+  runningCount: number;
   machineStatus: string | null;
   fire: number | undefined;
   runTitle: string;
@@ -205,6 +225,7 @@ const activityFor = (input: {
     waitingOn,
     last,
     active,
+    runningCount,
     machineStatus,
     fire,
     runTitle,
@@ -232,14 +253,19 @@ const activityFor = (input: {
   if (machineStatus === "revoked") {
     return { state: "stopped", statusLine: "Machine archived" };
   }
+  // A run still working beats a newer one that failed: with several runs at
+  // once, one failing does not stop the others.
+  if (active) {
+    return {
+      state: "working",
+      statusLine: activeLine(active, runTitle, runningCount),
+    };
+  }
   if (last?.status === "failed") {
     return { state: "stopped", statusLine: "Failed" };
   }
   if (last?.status === "interrupted") {
     return { state: "stopped", statusLine: "Stopped part way" };
-  }
-  if (active) {
-    return { state: "working", statusLine: activeLine(active, runTitle) };
   }
   const finishedAt = recentlyFinishedAt(last, now);
   if (finishedAt) {
@@ -293,6 +319,7 @@ export const createRosterService = ({
           "rank"
         ),
         status: runs.status,
+        subagentLevel: runs.subagentLevel,
       })
       .from(runs)
       .where(
@@ -404,7 +431,8 @@ export const createRosterService = ({
     const names = new Map(
       directory?.map((entry) => [entry.userId, entry.name])
     );
-    const { latest, running, starting, waitingRuns } = runFacts(runList);
+    const { latest, running, runningCount, starting, waitingRuns } =
+      runFacts(runList);
     // A run started by mail is titled by its mail's subject, as on the desk.
     // A latest run that is still shown as done is titled the same way.
     const doneRecently = [...latest.values()].filter(
@@ -445,6 +473,7 @@ export const createRosterService = ({
         machineStatus,
         now,
         paused: row.pausedAt !== null,
+        runningCount: runningCount.get(row.id) ?? 0,
         runTitle:
           active?.status === "running"
             ? runTitleText(active.inputText, subjectOf.get(active.id))

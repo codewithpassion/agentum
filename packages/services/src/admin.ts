@@ -54,6 +54,7 @@ export interface AdminAgentUpdate {
   connectors?: string[];
   environment?: CloudEnvironment;
   instructions?: string;
+  liveRunLimit?: number;
   machineId?: string | null;
   maxTurns?: number;
   model?: string;

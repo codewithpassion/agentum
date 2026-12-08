@@ -173,6 +173,32 @@ describe("admin tools call their port with the input", () => {
     ]);
   });
 
+  test("update_agent passes a live run limit through", async () => {
+    const { calls, port } = recordingAdmin();
+    await callTool(
+      portsWith(port),
+      "update_agent",
+      { agent: "scout", liveRunLimit: 3 },
+      { admin: "write" }
+    );
+    expect(calls.updateAgent).toEqual([{ agent: "scout", liveRunLimit: 3 }]);
+  });
+
+  test("update_agent refuses a live run limit outside 1 to 4", async () => {
+    const { calls, port } = recordingAdmin();
+    for (const liveRunLimit of [0, 5]) {
+      // biome-ignore lint/performance/noAwaitInLoops: each value is its own refusal
+      const result = await callTool(
+        portsWith(port),
+        "update_agent",
+        { agent: "scout", liveRunLimit },
+        { admin: "write" }
+      );
+      expect(result.isError).toBe(true);
+    }
+    expect(calls.updateAgent).toBeUndefined();
+  });
+
   test("create_inbox_thread returns the thread id", async () => {
     const { calls, port } = recordingAdmin();
     const result = await callTool(

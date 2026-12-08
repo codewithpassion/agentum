@@ -781,6 +781,8 @@ export const composeWith = ({
     },
     events,
     members,
+    // `runs` is built below, so a raised limit reaches it lazily.
+    onLimitRaised: (agentId) => runs.refillAgent(SYSTEM_PRINCIPAL, agentId),
   });
   const apiKeys = createApiKeysService({ clock: infra.clock, db, events });
   const peerFetch = peerFetchOf(infra.peerFetch);

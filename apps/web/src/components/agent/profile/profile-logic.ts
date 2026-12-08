@@ -130,7 +130,10 @@ export const statusText = (
 ): { label: string; runId: string | null } | null => {
   if (header.waitingRun) {
     const { runId } = header.waitingRun;
-    return { label: `Paused on task #${runId.slice(-4)}`, runId };
+    // Several tasks at once can each wait; the link opens the newest.
+    return header.waitingCount > 1
+      ? { label: `Paused on ${header.waitingCount} tasks`, runId }
+      : { label: `Paused on task #${runId.slice(-4)}`, runId };
   }
   if (header.status === "archived") {
     return { label: "Archived", runId: null };

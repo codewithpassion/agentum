@@ -38,6 +38,7 @@ const header = (overrides: Partial<Header> = {}): Header => ({
   runtime: "cloud",
   slug: "sorter",
   status: "active",
+  waitingCount: 0,
   waitingRun: null,
   ...overrides,
 });
@@ -130,6 +131,21 @@ describe("statusText", () => {
         })
       )
     ).toEqual({ label: "Paused on task #89ab", runId: "run_0123456789ab" });
+  });
+
+  test("several waiting runs are counted and link the newest", () => {
+    expect(
+      statusText(
+        header({
+          waitingCount: 3,
+          waitingRun: {
+            createdAt: "2026-10-01T00:00:00Z",
+            runId: "run_newest",
+            sessionId: "sess_1",
+          },
+        })
+      )
+    ).toEqual({ label: "Paused on 3 tasks", runId: "run_newest" });
   });
 
   test("a waiting run wins over the archived and draft labels", () => {
