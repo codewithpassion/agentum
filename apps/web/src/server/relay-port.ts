@@ -28,6 +28,8 @@ export const durableRelayPort = (
     filePut: (machineId, principal, input) =>
       relayOf(machineId).filePut(principal, input),
     offer: (machineId, run) => relayOf(machineId).offer(run),
+    releaseDesktop: (machineId, holder) =>
+      relayOf(machineId).releaseDesktop(holder),
     releaseHumanLease: (machineId, userId) =>
       relayOf(machineId).releaseHumanLease(userId),
     revoke: (machineId) => relayOf(machineId).revoke(),

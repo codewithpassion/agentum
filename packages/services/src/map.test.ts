@@ -671,7 +671,7 @@ test("editor uses profile assignments and preserves other browser runtime config
   expect(edited()).toHaveLength(6);
 });
 
-test("computer editor preserves runtime, workspace and exclusive assignment rules", async () => {
+test("computer editor preserves runtime and workspace rules, and lets agents share a computer", async () => {
   const { map } = editor();
   await db.insert(machineRows).values({
     capabilities: "{}",
@@ -695,9 +695,10 @@ test("computer editor preserves runtime, workspace and exclusive assignment rule
     map.plugTool(user, "foreign", { id: "pc", kind: "computer" })
   ).rejects.toThrow();
   await map.plugTool(user, "a", { id: "pc", kind: "computer" });
-  await expect(
-    map.plugTool(user, "b", { id: "pc", kind: "computer" })
-  ).rejects.toThrow();
+  await map.plugTool(user, "b", { id: "pc", kind: "computer" });
+  expect(
+    db.select().from(agents).where(eq(agents.id, "b")).get()?.computerMachineId
+  ).toBe("pc");
   await expect(
     map.unplugTool(user, "a", { id: "other", kind: "computer" })
   ).rejects.toThrow("not plugged in");
@@ -705,7 +706,7 @@ test("computer editor preserves runtime, workspace and exclusive assignment rule
   expect(
     db.select().from(agents).where(eq(agents.id, "a")).get()?.computerMachineId
   ).toBeNull();
-  expect(edited()).toHaveLength(2);
+  expect(edited()).toHaveLength(3);
 });
 
 test("positions upsert in workspace, validate keys and cap before writing", async () => {

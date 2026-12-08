@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  index,
   integer,
   sqliteTable,
   text,
@@ -25,8 +26,8 @@ export const agents = sqliteTable(
       .default("rarely"),
     // JSON `{ color, glyph }`. `defaultAgentAvatar(name)` fills it when an agent is created.
     avatar: text("avatar").notNull().default(NEUTRAL_AGENT_AVATAR_JSON),
-    // The computer this agent drives. A computer serves one agent at a time
-    // (`agents_computer_machine_unique`).
+    // The computer this agent drives. Several agents may share one; their
+    // runs take turns on its desktop.
     // Clerk user id of the backup who is asked too once a request waits long.
     // NULL means no backup.
     backupUserId: text("backup_user_id"),
@@ -77,7 +78,8 @@ export const agents = sqliteTable(
   (t) => [
     uniqueIndex("agents_slug_unique").on(t.workspaceId, t.slug),
     uniqueIndex("agents_email_local_unique").on(t.emailLocal),
-    uniqueIndex("agents_computer_machine_unique")
+    // Several agents may share one computer; they take turns on its desktop.
+    index("agents_computer_machine_idx")
       .on(t.computerMachineId)
       .where(sql`${t.computerMachineId} is not null`),
   ]

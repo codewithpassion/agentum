@@ -564,6 +564,7 @@ describe("machineAgentWords", () => {
 describe("computerChoices", () => {
   const computer = (overrides: Partial<MachineRecord> = {}): MachineRecord => ({
     capabilities: {},
+    computerAgentCount: 0,
     computerCapabilities: { desktop: true },
     computerLastSeenAt: null,
     computerStatus: "online",
@@ -610,6 +611,7 @@ describe("computerChoices", () => {
         id: "m_desk",
         kind: "Desktop",
         name: "desk",
+        sharedNote: null,
         status: "Online",
         tone: "good",
       },
@@ -618,6 +620,7 @@ describe("computerChoices", () => {
         id: "m_head",
         kind: "Headless",
         name: "server",
+        sharedNote: null,
         status: "Offline",
         tone: "muted",
       },
@@ -633,6 +636,22 @@ describe("computerChoices", () => {
     const revoked = computer({ id: "m_gone", status: "revoked" });
     expect(computerChoices("m_gone", [revoked])).toMatchObject([
       { attached: true, id: "m_gone", status: "Revoked", tone: "bad" },
+    ]);
+  });
+
+  test("says when other agents use a computer, and that they share its logins", () => {
+    const one = computer({ computerAgentCount: 1, id: "m_one" });
+    const two = computer({ computerAgentCount: 2, id: "m_two" });
+    const mine = computer({ computerAgentCount: 1, id: "m_mine" });
+
+    expect(
+      computerChoices("m_mine", [one, two, mine]).map(
+        (choice) => choice.sharedNote
+      )
+    ).toEqual([
+      "Shared with 1 other agent. Agents on this computer share its browser and its logins.",
+      "Shared with 2 other agents. Agents on this computer share its browser and its logins.",
+      null,
     ]);
   });
 

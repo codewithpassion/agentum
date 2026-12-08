@@ -197,9 +197,11 @@ export const createComputerPorts = ({
   relay: MachineRelayPort;
   services: Pick<Services, "events">;
 }): ComputerPort => {
+  // Named by run, so two runs of one agent take turns on the desktop.
   const agentPrincipal: ComputerPrincipal = {
     agentId: principal.agentId,
     kind: "agent",
+    runId: principal.runId,
   };
   const actor = { id: principal.agentId, kind: "agent" } as const;
   const scope = {

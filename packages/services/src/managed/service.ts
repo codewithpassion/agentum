@@ -177,9 +177,13 @@ export interface ManagedServiceOptions {
   db: Database;
   /**
    * A screenshot of the machine's desktop, for the `desktop_screenshot` tool.
-   * Without it the tool answers that screenshots are unavailable.
+   * Without it the tool answers that screenshots are unavailable. `run` names
+   * the desktop lease's holder, so runs take turns on the desktop.
    */
-  desktopScreenshot?: (machineId: string) => Promise<DesktopScreenshot>;
+  desktopScreenshot?: (
+    machineId: string,
+    run: { agentId: string; runId: string }
+  ) => Promise<DesktopScreenshot>;
   events: EventsService;
   /** The gateway on one workspace's key. Tests give a fake. */
   gatewayFor: (key: { apiKey: string; environment: IdCache }) => ManagedGateway;
@@ -1263,7 +1267,10 @@ export const createManagedService = ({
       };
     }
     try {
-      return await desktopScreenshot(computer.machineId);
+      return await desktopScreenshot(computer.machineId, {
+        agentId: run.agentId,
+        runId: run.id,
+      });
     } catch (error) {
       return {
         message: `The screenshot failed: ${describeError(error)}`,

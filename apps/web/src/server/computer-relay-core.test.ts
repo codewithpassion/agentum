@@ -48,6 +48,12 @@ const agent = (agentId: string): ComputerPrincipal => ({
   agentId,
   kind: "agent",
 });
+/** One run of an agent, as every agent caller now names itself. */
+const runOf = (agentId: string, runId: string): ComputerPrincipal => ({
+  agentId,
+  kind: "agent",
+  runId,
+});
 const person = (userId: string): ComputerPrincipal => ({
   kind: "human",
   userId,
@@ -1104,6 +1110,154 @@ describe("desktop lease", () => {
       reason: "human_in_control",
     });
     expect(opFrames(socket, "exec")).toHaveLength(MAX_IN_FLIGHT_EXEC);
+  });
+});
+
+describe("desktop lease per run", () => {
+  const BUSY =
+    "Another task is using this computer's desktop. Try again in a minute.";
+
+  test("the agent hold idles out after two minutes", () => {
+    expect(AGENT_LEASE_IDLE_MS).toBe(2 * 60_000);
+  });
+
+  test("a second run of the same agent is refused desktop ops and exec while the first holds", async () => {
+    const { socket } = await connectOnline();
+    fire(shot(runOf("a1", "r1")));
+    await settle();
+
+    expect(await core.status()).toMatchObject({
+      control: { holder: { agentId: "a1", kind: "agent", runId: "r1" } },
+    });
+    expect(await shot(runOf("a1", "r2"))).toEqual({
+      code: null,
+      message: BUSY,
+      ok: false,
+      reason: "desktop_busy",
+    });
+    expect(await core.exec(runOf("a1", "r2"), EXEC)).toMatchObject({
+      message: BUSY,
+      reason: "desktop_busy",
+    });
+    expect(opFrames(socket, "desktop_screenshot")).toHaveLength(1);
+    expect(opFrames(socket, "exec")).toEqual([]);
+  });
+
+  test("another agent's exec is refused while a run holds, but its file ops go through", async () => {
+    const { socket } = await connectOnline();
+    fire(shot(runOf("a1", "r1")));
+    await settle();
+
+    expect(await core.exec(runOf("a2", "r9"), EXEC)).toMatchObject({
+      reason: "desktop_busy",
+    });
+    fire(
+      core.fileGet(runOf("a2", "r9"), {
+        max_bytes: 10,
+        offset: 0,
+        path: "/tmp/x",
+      })
+    );
+    await settle();
+    expect(opFrames(socket, "file_get")).toHaveLength(1);
+  });
+
+  test("the holder's own exec goes through, and exec on a free desktop takes no lease", async () => {
+    const { socket } = await connectOnline();
+    fire(core.exec(runOf("a1", "r1"), EXEC));
+    await settle();
+    expect(opFrames(socket, "exec")).toHaveLength(1);
+    expect((await core.status()).control).toBeNull();
+
+    fire(shot(runOf("a1", "r1")));
+    await settle();
+    fire(core.exec(runOf("a1", "r1"), EXEC));
+    await settle();
+    expect(opFrames(socket, "exec")).toHaveLength(2);
+  });
+
+  test("an asker without a runId never matches a holder that has one", async () => {
+    await connectOnline();
+    fire(shot(runOf("a1", "r1")));
+    await settle();
+
+    expect(await shot(agent("a1"))).toMatchObject({ reason: "desktop_busy" });
+    expect(await shot(AGENT)).toMatchObject({ reason: "desktop_busy" });
+  });
+
+  test("a holder without an agent id matches nobody", async () => {
+    await connectOnline();
+    fire(shot(AGENT));
+    await settle();
+
+    expect(await shot(AGENT)).toMatchObject({ reason: "desktop_busy" });
+    expect(await shot(runOf("a1", "r1"))).toMatchObject({
+      reason: "desktop_busy",
+    });
+  });
+
+  test("a lease stored without a runId still loads and matches its agent", async () => {
+    const { socket } = await connectOnline();
+    storage.values.set("computer:lease", {
+      holder: { agentId: "a1", kind: "agent" },
+      kind: "held",
+      lastOpAt: nowMs,
+    });
+    const restarted = buildCore(storage);
+
+    expect(await restarted.status()).toMatchObject({
+      control: { holder: { agentId: "a1", kind: "agent" } },
+    });
+    expect(
+      await restarted.desktopScreenshot(agent("a2"), { quality: null })
+    ).toMatchObject({ reason: "desktop_busy" });
+    fire(restarted.desktopScreenshot(runOf("a1", "r1"), { quality: null }));
+    await settle();
+    expect(opFrames(socket, "desktop_screenshot")).toHaveLength(1);
+
+    // The first run of the agent to use it takes it over, so a second run waits.
+    expect(await restarted.status()).toMatchObject({
+      control: { holder: { agentId: "a1", runId: "r1" } },
+    });
+    expect(
+      await restarted.desktopScreenshot(runOf("a1", "r2"), { quality: null })
+    ).toMatchObject({ reason: "desktop_busy" });
+  });
+
+  test("releaseDesktop lets go only for the exact holder", async () => {
+    const { socket } = await connectOnline();
+    fire(shot(runOf("a1", "r1")));
+    await settle();
+
+    expect(await core.releaseDesktop({ agentId: "a1", runId: "r2" })).toEqual({
+      released: false,
+    });
+    expect(await core.releaseDesktop({ agentId: "a2", runId: "r1" })).toEqual({
+      released: false,
+    });
+    expect((await core.status()).control).not.toBeNull();
+
+    expect(await core.releaseDesktop({ agentId: "a1", runId: "r1" })).toEqual({
+      released: true,
+    });
+    expect((await core.status()).control).toBeNull();
+    expect(storage.values.has("computer:lease")).toBe(false);
+
+    fire(shot(runOf("a1", "r2")));
+    await settle();
+    expect(opFrames(socket, "desktop_screenshot")).toHaveLength(2);
+  });
+
+  test("releaseDesktop leaves a person's hold alone", async () => {
+    await connectOnline();
+    await core.takeHumanLease("u1");
+
+    expect(await core.releaseDesktop({ agentId: "a1", runId: "r1" })).toEqual({
+      released: false,
+    });
+    expect(await core.status()).toMatchObject({
+      control: { holder: { kind: "human", userId: "u1" } },
+    });
   });
 });
 

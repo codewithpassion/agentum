@@ -202,16 +202,21 @@ test("workspaces.artifact_links_enabled is NOT NULL, defaults to 1 and is true o
   ).toBe(1);
 });
 
-test("agents.computer_machine_id is a partial unique index", () => {
+test("agents.computer_machine_id has a partial index that is not unique", () => {
   const { client } = migrated();
-  const index = client
+  const indexes = client
     .query<{ name: string; unique: number; partial: number }, []>(
       "PRAGMA index_list(agents)"
     )
-    .all()
-    .find((row) => row.name === "agents_computer_machine_unique");
-  expect(index?.unique).toBe(1);
+    .all();
+  const index = indexes.find(
+    (row) => row.name === "agents_computer_machine_idx"
+  );
+  expect(index?.unique).toBe(0);
   expect(index?.partial).toBe(1);
+  expect(
+    indexes.find((row) => row.name === "agents_computer_machine_unique")
+  ).toBeUndefined();
 });
 
 test("machines was not rebuilt, so no __new_machines table exists", () => {
