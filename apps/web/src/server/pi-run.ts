@@ -524,11 +524,16 @@ export class PiRun extends DurableObject<Env> {
    */
   #installComputer(computer: StoredComputer | undefined) {
     installComputer(this.registry, computer, {
-      screenshot: async (machineId) =>
-        takeDesktopScreenshot(this.#compose().relay, machineId, {
-          agentId: (await this.#storedRun(DESKTOP_SCREENSHOT_TOOL)).agentId,
+      screenshot: async (machineId) => {
+        const { agentId, runId } = await this.#storedRun(
+          DESKTOP_SCREENSHOT_TOOL
+        );
+        return takeDesktopScreenshot(this.#compose().relay, machineId, {
+          agentId,
           kind: "agent",
-        }),
+          runId,
+        });
+      },
       takeover: this.#gate.requestTakeover,
     });
   }

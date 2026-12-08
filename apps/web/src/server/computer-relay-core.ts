@@ -76,7 +76,7 @@ const LEASE_KEY = "computer:lease";
 const ORPHANS_KEY = "computer:orphans";
 
 /** A crash backstop: a hold that goes idle for this long is let go. */
-export const AGENT_LEASE_IDLE_MS = 10 * 60_000;
+export const AGENT_LEASE_IDLE_MS = 2 * 60_000;
 export const HUMAN_LEASE_IDLE_MS = 5 * 60_000;
 /** Renewals live in memory and reach storage at most this often. */
 export const LEASE_PERSIST_INTERVAL_MS = 30_000;
@@ -104,7 +104,7 @@ const CLEARING_MESSAGE =
 const OTHER_PERSON_MESSAGE = "Another person has control of this desktop.";
 const LEASE_REQUIRED_MESSAGE = "Take control of the desktop first.";
 const AGENT_BUSY_MESSAGE =
-  "Another agent is using the desktop of this computer.";
+  "Another task is using this computer's desktop. Try again in a minute.";
 const NOT_A_DESKTOP_OP_MESSAGE = "A person may only send desktop operations";
 const QUEUE_FULL_MESSAGE =
   "Too many commands are waiting for this computer. Try again shortly.";
@@ -122,7 +122,12 @@ const REVOKED_MESSAGE = "The computer has been revoked.";
 const DUPLICATE_ID_MESSAGE = "A request with this id is already in flight.";
 
 const PrincipalSchema = z.discriminatedUnion("kind", [
-  z.object({ agentId: z.string().optional(), kind: z.literal("agent") }),
+  // `runId` is optional so a lease stored before runs were named still loads.
+  z.object({
+    agentId: z.string().optional(),
+    kind: z.literal("agent"),
+    runId: z.string().optional(),
+  }),
   z.object({ kind: z.literal("human"), userId: z.string() }),
 ]);
 const StoredLeaseSchema = z.discriminatedUnion("kind", [
@@ -158,20 +163,22 @@ const refusal = (
   message: string
 ): ComputerOutcome => ({ code: null, message, ok: false, reason });
 
-/** Undefined on either side matches: an agent that never named itself is the computer's agent. */
-const sameAgent = (
-  held: string | undefined,
-  asked: string | undefined
-): boolean => held === undefined || asked === undefined || held === asked;
-
-/** Whether `principal` is the controller: the same agent, or the same person. */
+/**
+ * Whether `principal` is the controller: the same run of the same agent, or
+ * the same person. Nothing missing matches. A holder stored before runs were
+ * named has no `runId` and matches any run of its agent until it ends.
+ */
 const holdsControl = (
   holder: ComputerPrincipal,
   principal: ComputerPrincipal
 ): boolean => {
   if (holder.kind === "agent") {
+    if (principal.kind !== "agent" || holder.agentId === undefined) {
+      return false;
+    }
     return (
-      principal.kind === "agent" && sameAgent(holder.agentId, principal.agentId)
+      holder.agentId === principal.agentId &&
+      (holder.runId === undefined || holder.runId === principal.runId)
     );
   }
   return principal.kind === "human" && principal.userId === holder.userId;
@@ -213,11 +220,20 @@ const decideForAgent = ({
       reason: "human_in_control",
     };
   }
-  if (!isDesktopOp(op)) {
+  const holds = lease !== undefined && holdsControl(lease.holder, principal);
+  // A command may open windows on the desktop, so it waits while another run
+  // holds it. On a free desktop it runs without taking the lease.
+  if (op === "exec") {
+    if (lease === undefined) {
+      return SEND;
+    }
+    if (holds) {
+      return SEND_AND_RENEW;
+    }
+  } else if (!isDesktopOp(op)) {
     return SEND;
-  }
-  // The agent a lease names is the only one the desktop is free for.
-  if (lease === undefined || holdsControl(lease.holder, principal)) {
+  } else if (lease === undefined || holds) {
+    // The run a lease names is the only one the desktop is free for.
     return SEND_AND_RENEW;
   }
   return {
@@ -678,19 +694,25 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
   };
 
   /**
-   * Takes or renews the hold for `principal`. The holder recorded stays the one
-   * already holding it, so a renewal by an unnamed agent keeps the agent's id.
-   * A new holder is written at once; a renewal only when the stored time is stale.
+   * Takes or renews the hold for `principal`. A hold stored without a run is
+   * taken over by the first run of its agent that renews it, so a second run
+   * of that agent is refused from then on. A new holder is written at once; a
+   * renewal only when the stored time is stale.
    */
   const renewLease = (principal: ComputerPrincipal, at: number): HeldLease => {
     const previous = lease;
     if (previous?.kind === "held" && holdsControl(previous.holder, principal)) {
+      const named =
+        previous.holder.kind === "agent" &&
+        previous.holder.runId === undefined &&
+        principal.kind === "agent" &&
+        principal.runId !== undefined;
       const next: HeldLease = {
-        holder: previous.holder,
+        holder: named ? principal : previous.holder,
         kind: "held",
         lastOpAt: at,
       };
-      if (at - leasePersistedAt >= LEASE_PERSIST_INTERVAL_MS) {
+      if (named || at - leasePersistedAt >= LEASE_PERSIST_INTERVAL_MS) {
         setLease(next);
       } else {
         lease = next;
@@ -1047,6 +1069,29 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
   };
 
   /**
+   * A run ended: its hold on the desktop goes, so the next run need not wait
+   * for the idle timeout. Only the exact holder is released; a person's hold,
+   * another run's and a lease stored without a run stay.
+   */
+  const releaseDesktop = async (holder: {
+    agentId: string;
+    runId: string;
+  }): Promise<{ released: boolean }> => {
+    await load();
+    const current = currentLease(now());
+    if (
+      current?.kind !== "held" ||
+      current.holder.kind !== "agent" ||
+      current.holder.agentId !== holder.agentId ||
+      current.holder.runId !== holder.runId
+    ) {
+      return { released: false };
+    }
+    setLease(undefined);
+    return { released: true };
+  };
+
+  /**
    * A person hands the desktop back. Nobody gets it until both clipboard
    * selections are cleared; a clear that fails leaves it clearing.
    */
@@ -1128,6 +1173,7 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
       input: Omit<FilePutRequest, "op">
     ) => request({ ...input, op: "file_put" }, principal),
     message: onMessage,
+    releaseDesktop,
     releaseHumanLease,
     request,
     revoke,

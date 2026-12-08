@@ -16,7 +16,7 @@ import type {
  * desktop lease is decided on it.
  */
 export type ComputerPrincipal =
-  | { kind: "agent"; agentId?: string }
+  | { kind: "agent"; agentId?: string; runId?: string }
   | { kind: "human"; userId: string };
 
 /** Why a request got no answer from the computer. A client's own error is `client_error`, with its `code`. */
@@ -135,6 +135,14 @@ export interface MachineRelayPort {
     machineId: string,
     offer: { agentId: string; runId: string; subagent?: boolean }
   ) => Promise<void>;
+  /**
+   * A run ended: lets go of the desktop when that run of that agent holds it.
+   * Anyone else's hold stays.
+   */
+  releaseDesktop: (
+    machineId: string,
+    holder: { agentId: string; runId: string }
+  ) => Promise<{ released: boolean }>;
   /** A person hands the desktop back. It is free once the clipboard is cleared. */
   releaseHumanLease: (
     machineId: string,
@@ -192,6 +200,7 @@ export const noopRelay: MachineRelayPort = {
   fileGet: () => Promise.resolve(offlineOutcome),
   filePut: () => Promise.resolve(offlineOutcome),
   offer: () => Promise.resolve(),
+  releaseDesktop: () => Promise.resolve({ released: false }),
   releaseHumanLease: () =>
     Promise.resolve({ clipboardCleared: false, released: false }),
   revoke: () => Promise.resolve(),

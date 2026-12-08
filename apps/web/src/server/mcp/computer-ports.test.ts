@@ -447,7 +447,7 @@ test("desktopSnapshot sends the request as an app op and reads the tree", async 
         root: null,
         skeleton: false,
       },
-      principal: { agentId: "agent-1", kind: "agent" },
+      principal: { agentId: "agent-1", kind: "agent", runId: "run-1" },
     },
   ]);
 });

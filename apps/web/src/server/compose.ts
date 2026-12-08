@@ -192,7 +192,10 @@ import {
   createMachinesService,
   type MachinesService,
 } from "@repo/services/machines";
-import { createTakeoverLease } from "@repo/services/machines/lease";
+import {
+  createDesktopRelease,
+  createTakeoverLease,
+} from "@repo/services/machines/lease";
 import { createMachineRuntime } from "@repo/services/machines/runtime";
 import type { MachineRelayPort } from "@repo/services/machines/types";
 import { createMailService, type MailService } from "@repo/services/mail";
@@ -1197,6 +1200,11 @@ export const composeWith = ({
   });
   // A takeover that expires, or whose run ends, lets go of the desktop too.
   events.onAppend(takeover.onEvent);
+  // A run that ends lets go of the desktop. Run events come through the runs
+  // service's own events instance, so the listener is on both.
+  const desktopRelease = createDesktopRelease({ db, relay: infra.relay });
+  runs.onEvent(desktopRelease.onEvent);
+  events.onAppend(desktopRelease.onEvent);
   // Catches the run and tool events the runs service writes through its own events instance.
   runs.onEvent(slackStatus.onEvent);
   runs.onEvent(slackRunStop.onEvent);
@@ -1245,9 +1253,11 @@ export const composeWith = ({
     atomic: infra.atomic,
     clock: infra.clock,
     db,
-    desktopScreenshot: async (machineId) => {
+    desktopScreenshot: async (machineId, run) => {
       const result = await takeDesktopScreenshot(infra.relay, machineId, {
+        agentId: run.agentId,
         kind: "agent",
+        runId: run.runId,
       });
       if (!result.ok) {
         return {

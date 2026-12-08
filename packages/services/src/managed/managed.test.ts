@@ -2624,9 +2624,9 @@ describe("the agent's computer", () => {
 
   test("a screenshot call is answered with an image block, and the run goes on", async () => {
     await giveComputer(true);
-    const asked: string[] = [];
-    desktopShot = (machineId) => {
-      asked.push(machineId);
+    const asked: unknown[] = [];
+    desktopShot = (machineId, run) => {
+      asked.push([machineId, run]);
       return Promise.resolve({
         image: { data: PNG, mediaType: "image/png" },
         ok: true,
@@ -2637,7 +2637,10 @@ describe("the agent's computer", () => {
 
     const step = await managed.step(runId);
 
-    expect(asked).toEqual(["computer"]);
+    // The run names the desktop lease's holder.
+    expect(asked).toEqual([
+      ["computer", { agentId: runRow(runId)?.agentId, runId }],
+    ]);
     expect(gateway.imageResults).toEqual([
       {
         image: { data: PNG, mediaType: "image/png" },

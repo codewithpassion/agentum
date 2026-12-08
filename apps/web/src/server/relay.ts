@@ -265,6 +265,13 @@ export class MachineRelay extends DurableObject<Env> {
     return this.#relay().computer.takeHumanLease(userId);
   }
 
+  releaseDesktop(holder: {
+    agentId: string;
+    runId: string;
+  }): Promise<{ released: boolean }> {
+    return this.#relay().computer.releaseDesktop(holder);
+  }
+
   releaseHumanLease(
     userId: string
   ): Promise<{ clipboardCleared: boolean; released: boolean }> {
