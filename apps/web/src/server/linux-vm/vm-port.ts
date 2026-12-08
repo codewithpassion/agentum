@@ -143,7 +143,11 @@ export interface LinuxVm {
   /**
    * Routes the VM's HTTPS requests to `egress.hosts` through the platform's
    * outbound entrypoint for `egress.run`, and keeps doing so when the VM sleeps
-   * and wakes. A call with no hosts changes nothing. No secret value is passed.
+   * and wakes. It replaces the egress before it: a host that is no longer
+   * listed is routed no more, and a call with no hosts clears them all. The
+   * platform cannot remove an intercept, so dropping a host waits for the calls
+   * in flight, snapshots the home folder and restarts the VM. No secret value
+   * is passed.
    */
   setEgress: (egress: VmEgress) => Promise<void>;
   /**

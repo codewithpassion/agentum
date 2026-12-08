@@ -31,6 +31,12 @@ export const READY_TIMEOUT_MS = 60_000;
 const READY_POLL_MS = 250;
 /** One readiness probe that has not answered after this long counts as failed. */
 const PROBE_TIMEOUT_MS = 5000;
+/**
+ * How long an egress change that needs a restart waits for the calls in
+ * flight. A run's start has 120 s in all, and a command can run for 10
+ * minutes, so after this the restart goes ahead and ends what is still running.
+ */
+export const EGRESS_DRAIN_MS = 60_000;
 /** Snapshots that fail this many times in a row are given up on, so a broken bucket cannot keep a VM running. */
 export const MAX_SNAPSHOT_FAILURES = 3;
 /** After the wall time and the TERM-to-KILL wait of `timeout -k`, the command's process gets this long to end before it is aborted. */
@@ -57,6 +63,12 @@ interface LibraryLease {
 const PREPARED_KEY = "prepared";
 /** The last `VmEgress` given to `setEgress`. A start that happens later applies it again. */
 const EGRESS_KEY = "egress";
+/**
+ * The hosts the current container has HTTPS intercepts for, written before
+ * they are added and cleared when the container is destroyed. The platform has
+ * no call that removes an intercept, so dropping a host means a new container.
+ */
+const APPLIED_KEY = "egress-applied";
 /** Set once the platform's CA is trusted in the current container, and cleared when the container is destroyed. */
 const TRUSTED_KEY = "trusted";
 /** Written by the platform once the container has an HTTPS intercept. */
@@ -160,6 +172,8 @@ export interface VmCoreDeps<TSnapshot extends VmSnapshot = VmSnapshot> {
   backups: VmBackups<TSnapshot>;
   container: VmContainer;
   deleteAlarm: () => Promise<void>;
+  /** How long an egress change waits for the calls in flight before it restarts the VM anyway. */
+  drainMs?: number;
   files: VmFiles;
   /** How long the VM sits idle before it snapshots and sleeps. */
   idleMs: number;
@@ -269,6 +283,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
   backups,
   container,
   deleteAlarm,
+  drainMs = EGRESS_DRAIN_MS,
   files,
   idleMs,
   label,
@@ -281,6 +296,9 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
   storage,
 }: VmCoreDeps<TSnapshot>) => {
   let busy = 0;
+  /** Calls past the start: running commands and file calls. A call still waiting for its turn is not counted. */
+  let inFlight = 0;
+  let idleWaiters: (() => void)[] = [];
   let lastActivity = now();
   let alarmSet = false;
   let snapshotFailures = 0;
@@ -404,7 +422,12 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
 
   /** Routes the egress hosts through the platform, and trusts its CA the first time in each container. */
   const applyEgress = async (egress: VmEgress): Promise<void> => {
-    if (network === undefined || egress.hosts.length === 0) {
+    if (network === undefined) {
+      return;
+    }
+    // Written first: an intercept that fails part way may still have added some hosts.
+    await storage.put<string[]>(APPLIED_KEY, egress.hosts);
+    if (egress.hosts.length === 0) {
       return;
     }
     await network.intercept(egress.hosts, egress.run);
@@ -414,14 +437,26 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
     }
   };
 
-  const start = async (): Promise<void> => {
-    if (container.running && (await storage.get<boolean>(PREPARED_KEY))) {
+  const isPrepared = async (): Promise<boolean> =>
+    container.running && (await storage.get<boolean>(PREPARED_KEY)) === true;
+
+  /** Forgets what only the current container had. */
+  const forgetContainer = async (): Promise<void> => {
+    await storage.delete(PREPARED_KEY);
+    await storage.delete(TRUSTED_KEY);
+    await storage.delete(APPLIED_KEY);
+  };
+
+  /** Starts the container when it is not up. `applyStored` is false when the caller applies an egress itself. */
+  const start = async (applyStored = true): Promise<void> => {
+    if (await isPrepared()) {
       return;
     }
     try {
       // A container that is running without the mark was cut off by a restart of this object, before its workdir was ready.
       if (!container.running) {
         await storage.delete(TRUSTED_KEY);
+        await storage.delete(APPLIED_KEY);
         container.start();
       }
       await container.setInactivityTimeout(inactivityMs);
@@ -430,7 +465,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
       // A VM whose requests go out without the platform's headers is better than no VM, so a failure here only warns.
       try {
         const egress = await storage.get<VmEgress>(EGRESS_KEY);
-        if (egress !== undefined) {
+        if (applyStored && egress !== undefined) {
           await applyEgress(egress);
         }
       } catch (error) {
@@ -446,16 +481,43 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
     }
   };
 
-  /** Runs `task` as one call: the VM is up, and counts as busy until the call ends. */
-  const active = async <T>(task: () => Promise<T>): Promise<T> => {
+  /** Resolves once no call is in flight. A call that is waiting for its turn does not count. */
+  const noneInFlight = (): Promise<void> =>
+    inFlight === 0
+      ? Promise.resolve()
+      : new Promise<void>((resolve) => {
+          idleWaiters.push(resolve);
+        });
+
+  const leave = (): void => {
+    inFlight -= 1;
+    if (inFlight === 0) {
+      const waiters = idleWaiters;
+      idleWaiters = [];
+      for (const resolve of waiters) {
+        resolve();
+      }
+    }
+  };
+
+  /** Runs `prepare` in its turn and then `task` as one call. The call counts as busy until it ends, and as in flight while `task` runs. */
+  const call = async <T>(
+    prepare: () => Promise<void>,
+    task: () => Promise<T>
+  ): Promise<T> => {
     busy += 1;
     try {
-      await inTurn(start);
+      await inTurn(prepare);
       if (!alarmSet) {
         alarmSet = true;
         await setAlarm(now() + CHECK_MS);
       }
-      return await task();
+      inFlight += 1;
+      try {
+        return await task();
+      } finally {
+        leave();
+      }
     } catch (error) {
       throw toVmError(error);
     } finally {
@@ -464,11 +526,18 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
     }
   };
 
-  /** Waits for `done`, but for no longer than STREAM_DRAIN_MS. */
-  const drained = async (done: Promise<unknown>): Promise<void> => {
+  /** Runs `task` as one call on a started VM. */
+  const active = <T>(task: () => Promise<T>): Promise<T> =>
+    call(() => start(), task);
+
+  /** Waits for `done`, but for no longer than `ms`. */
+  const drained = async (
+    done: Promise<unknown>,
+    ms = STREAM_DRAIN_MS
+  ): Promise<void> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const expired = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, STREAM_DRAIN_MS);
+      timer = setTimeout(resolve, ms);
     });
     try {
       await Promise.race([done, expired]);
@@ -583,12 +652,63 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
   const rename: LinuxVm["rename"] = (from, to) =>
     active(() => files.rename(from, to));
 
+  /** True when the running container has an intercept for a host that `egress` does not list. */
+  const dropsAHost = async (egress: VmEgress): Promise<boolean> => {
+    if (network === undefined || !(await isPrepared())) {
+      return false;
+    }
+    // A container started before the record existed has the stored egress applied.
+    const applied =
+      (await storage.get<string[]>(APPLIED_KEY)) ??
+      (await storage.get<VmEgress>(EGRESS_KEY))?.hosts ??
+      [];
+    const next = new Set(egress.hosts);
+    return applied.some((host) => !next.has(host));
+  };
+
+  /**
+   * Snapshots the home folder and destroys the container, so the next start
+   * has no intercepts. The caller holds the turn and has waited for the calls
+   * in flight. A failed snapshot throws and leaves the VM up: the home folder
+   * must not be lost.
+   */
+  const restartFor = async (run: VmEgressRun): Promise<void> => {
+    const saved = await saveHome();
+    if (saved !== undefined) {
+      await record(saved, run);
+      if (!saved.ok) {
+        console.error(
+          `LinuxVm ${label}: the egress change needs a restart, and the snapshot before it failed: ${saved.error}`
+        );
+        throw new Error(
+          "The VM could not save its home folder before a restart to change its outbound routing"
+        );
+      }
+    }
+    await forgetContainer();
+    await container.destroy("egress changed");
+  };
+
   const setEgress: LinuxVm["setEgress"] = (egress) =>
-    active(async () => {
-      // Stored inside the call, after the start: a cold start would otherwise apply this egress once more.
-      await storage.put(EGRESS_KEY, egress);
-      await applyEgress(egress);
-    });
+    call(
+      async () => {
+        // Within one turn, so a call that arrives now waits for the new container.
+        if (await dropsAHost(egress)) {
+          await drained(noneInFlight(), drainMs);
+          if (inFlight > 0) {
+            console.warn(
+              `LinuxVm ${label}: ${inFlight} call(s) still running after ${drainMs} ms, restarting for the egress change anyway`
+            );
+          }
+          await restartFor(egress.run);
+        }
+        await storage.put(EGRESS_KEY, egress);
+        // The start must not apply the stored egress as well: this call applies it once, and its failure must reach the caller.
+        await start(false);
+        await applyEgress(egress);
+      },
+      () => Promise.resolve()
+    );
 
   /** The size of the home folder in bytes, or undefined when `du` could not tell. */
   const measureHome = async (): Promise<number | undefined> => {
@@ -757,8 +877,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
         return false;
       }
       snapshotFailures = 0;
-      await storage.delete(PREPARED_KEY);
-      await storage.delete(TRUSTED_KEY);
+      await forgetContainer();
       await container.destroy("idle");
       return true;
     });

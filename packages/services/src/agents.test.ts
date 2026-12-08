@@ -1,13 +1,21 @@
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
+import { sqliteAtomic } from "@repo/db/atomic";
 import { agents } from "@repo/db/schema/agents";
 import { machines } from "@repo/db/schema/machines";
 import { workspaces } from "@repo/db/schema/workspaces";
 import { migrated } from "@repo/db/test-db";
 import { eq, sql } from "drizzle-orm";
+import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
 import { ZodError } from "zod";
 import { createAgentsService, findAgent, handsToNames } from "./agents.ts";
 import { ForbiddenError } from "./authz.ts";
 import { createEventsService } from "./events.ts";
+import {
+  assertLiveRunLimit,
+  holdAtOne,
+  proxySecretVmAgents,
+} from "./live-run-limit.ts";
+import { createSecretsService } from "./secrets.ts";
 import type { Principal } from "./workspaces.ts";
 
 const WORKSPACE = "w1";
@@ -1584,4 +1592,157 @@ test("an agent created without effort or context budget reads back without them"
   expect(agent.runtimeConfig).not.toHaveProperty("contextBudget");
   const fetched = await service.get(user, agent.id);
   expect(fetched.runtimeConfig).toEqual({ environment: "linux-vm" });
+});
+
+describe("live run limit and proxy secrets", () => {
+  const SECRETS_KEY = Buffer.from(new Uint8Array(32).fill(7)).toString(
+    "base64"
+  );
+  const admin: Principal = { ...user, isAdmin: true };
+  const proxyRule = {
+    header: "Authorization",
+    host: "api.example.test",
+    template: "Bearer {value}",
+  };
+  /** A stand-in for `agents.live_run_limit`, which PR.1 adds to the schema. */
+  const limitTable = sqliteTable("agents", {
+    id: text("id").primaryKey(),
+    liveRunLimit: integer("live_run_limit").notNull().default(1),
+  });
+  const hasLimitColumn = Reflect.get(agents, "liveRunLimit") !== undefined;
+  /** Adds the column the way its migration will, unless the migrations already have. */
+  const addLimitColumn = () => {
+    if (!hasLimitColumn) {
+      db.run(
+        sql`ALTER TABLE agents ADD COLUMN live_run_limit INTEGER NOT NULL DEFAULT 1`
+      );
+    }
+  };
+  const limitOf = (id: string) =>
+    db
+      .select({ limit: limitTable.liveRunLimit })
+      .from(limitTable)
+      .where(eq(limitTable.id, id))
+      .get()?.limit;
+
+  const secretsService = () =>
+    createSecretsService({
+      atomic: sqliteAtomic(db),
+      clock: {
+        now: () => new Date(NOW),
+        sleep: () => Promise.resolve(),
+      },
+      db,
+      events,
+      secretsKey: SECRETS_KEY,
+    });
+  const cloudAgent = async (name: string, environment: string) =>
+    (
+      await service.create(user, {
+        model: "sonnet",
+        name,
+        runtime: "cloud",
+        runtimeConfig: { environment },
+      })
+    ).id;
+
+  test("a limit above 1 is refused for a Linux VM agent with a proxy secret, and says why", () => {
+    expect(() =>
+      assertLiveRunLimit({
+        environment: "linux-vm",
+        liveRunLimit: 2,
+        proxySecret: true,
+      })
+    ).toThrow(
+      expect.objectContaining({
+        code: "invalid",
+        message: expect.stringContaining("proxy secret"),
+      })
+    );
+    for (const allowed of [
+      { environment: "linux-vm", liveRunLimit: 1, proxySecret: true },
+      { environment: "isolate", liveRunLimit: 3, proxySecret: true },
+      { environment: "linux-vm", liveRunLimit: 4, proxySecret: false },
+    ] as const) {
+      expect(() => assertLiveRunLimit(allowed)).not.toThrow();
+    }
+  });
+
+  test("only cloud Linux VM agents with a proxy secret granted are held at 1", async () => {
+    const secrets = secretsService();
+    const vmProxy = await cloudAgent("Vm proxy", "linux-vm");
+    const vmEnv = await cloudAgent("Vm env", "linux-vm");
+    const isolateProxy = await cloudAgent("Isolate proxy", "isolate");
+    const proxy = await secrets.create(admin, {
+      mode: "proxy",
+      name: "PROXY_KEY",
+      rules: [proxyRule],
+      value: "proxy-value-0123456789",
+    });
+    const env = await secrets.create(admin, {
+      allowedHosts: ["api.example.test"],
+      mode: "env",
+      name: "ENV_KEY",
+      value: "env-value-0123456789",
+    });
+    await secrets.grant(admin, vmProxy, proxy.id);
+    await secrets.grant(admin, vmEnv, env.id);
+    await secrets.grant(admin, isolateProxy, proxy.id);
+
+    expect(
+      await proxySecretVmAgents(db, WORKSPACE, [vmProxy, vmEnv, isolateProxy])
+    ).toEqual([vmProxy]);
+    expect(await proxySecretVmAgents(db, OTHER_WORKSPACE, [vmProxy])).toEqual(
+      []
+    );
+  });
+
+  test("holding agents at 1 resets a limit above 1 and names only the agents it changed", async () => {
+    addLimitColumn();
+    const high = await cloudAgent("High", "linux-vm");
+    const low = await cloudAgent("Low", "linux-vm");
+    db.update(limitTable)
+      .set({ liveRunLimit: 3 })
+      .where(eq(limitTable.id, high))
+      .run();
+
+    expect(
+      await holdAtOne(db, WORKSPACE, [high, low], limitTable.liveRunLimit)
+    ).toEqual([high]);
+    expect(limitOf(high)).toBe(1);
+    expect(limitOf(low)).toBe(1);
+  });
+
+  /** Runs only once the schema has `agents.liveRunLimit`, or only until then. */
+  const withColumn = hasLimitColumn ? test : test.skip;
+  const withoutColumn = hasLimitColumn ? test.skip : test;
+
+  withoutColumn(
+    "before the schema has the limit column, holding at 1 changes nothing",
+    async () => {
+      const agent = await cloudAgent("No column", "linux-vm");
+      // biome-ignore lint/suspicious/noMisplacedAssertion: inside a test, picked by whether the schema has the column
+      expect(await holdAtOne(db, WORKSPACE, [agent])).toEqual([]);
+    }
+  );
+
+  withColumn(
+    "granting a proxy secret to a Linux VM agent resets its limit to 1",
+    async () => {
+      const secrets = secretsService();
+      const agent = await cloudAgent("Granted", "linux-vm");
+      db.run(sql`UPDATE agents SET live_run_limit = 3 WHERE id = ${agent}`);
+      const proxy = await secrets.create(admin, {
+        mode: "proxy",
+        name: "PROXY_KEY",
+        rules: [proxyRule],
+        value: "proxy-value-0123456789",
+      });
+
+      await secrets.grant(admin, agent, proxy.id);
+
+      // biome-ignore lint/suspicious/noMisplacedAssertion: inside a test, picked by whether the schema has the column
+      expect(limitOf(agent)).toBe(1);
+    }
+  );
 });

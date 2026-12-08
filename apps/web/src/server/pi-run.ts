@@ -997,7 +997,6 @@ export class PiRun extends DurableObject<Env> {
     this.#applySkills(stored);
     if (this.#vm) {
       await placeSkills(this.#vm, skills, this.#skillsPort(run), run.runId);
-      await this.#routeVmEgress(this.#vm, run);
     }
   }
 
@@ -1007,7 +1006,8 @@ export class PiRun extends DurableObject<Env> {
    * ids and hosts go in. The VM still works without it, and a request to such a
    * host then goes out without the credential. Sessions of one agent share the
    * VM and its one egress, so it belongs to the run that set it last, and the
-   * audit of a credential added outside the VM names that run.
+   * audit of a credential added outside the VM names that run. It is called
+   * with no hosts too, so hosts an earlier run had are routed no more.
    */
   async #routeVmEgress(vm: LinuxVm, run: RunRef) {
     try {
@@ -1017,9 +1017,7 @@ export class PiRun extends DurableObject<Env> {
         run.runId
       );
       const hosts = [...new Set(proxy.flatMap((entry) => entry.hosts))];
-      if (hosts.length > 0) {
-        await vm.setEgress({ hosts, run });
-      }
+      await vm.setEgress({ hosts, run });
     } catch (error) {
       console.warn(
         `PiRun: routing the VM's proxied hosts for run ${run.runId} failed`,
@@ -1384,6 +1382,8 @@ export class PiRun extends DurableObject<Env> {
       );
     }
     if (this.#vm) {
+      // Before anything is placed in the VM: a change of egress can restart it, and a restart keeps only the home folder.
+      await this.#routeVmEgress(this.#vm, runRefOf(input));
       await this.#syncLibraryIn(input);
     } else {
       await this.#ensureHome(input);
