@@ -120,11 +120,14 @@ export function ComputerSlot({
   takeover,
   onStatus,
   requestInConversation = false,
+  runId,
 }: {
   onStatus?: (status: DesktopStatus | null) => void;
   requestInConversation?: boolean;
   agentName: string;
   computerMachineId: string | null;
+  /** The task's run, whose display shows on a computer with one per run. */
+  runId?: string;
   /** The run's pending takeover request, or null. */
   takeover: TakeoverRequest | null;
 }) {
@@ -155,6 +158,7 @@ export function ComputerSlot({
           machineId={computerMachineId}
           onStatus={onStatus}
           requestInConversation={requestInConversation}
+          runId={runId}
           takeover={controls}
         />
       )}
@@ -169,6 +173,7 @@ export function TaskComputerPanel({
   className,
   onClose,
   onStatus,
+  runId,
   takeover,
 }: {
   machineId: string | null;
@@ -177,6 +182,7 @@ export function TaskComputerPanel({
   className: string;
   onClose: () => void;
   onStatus: (status: DesktopStatus | null) => void;
+  runId: string;
   takeover: TakeoverRequest | null;
 }) {
   if (machineId === null) {
@@ -206,6 +212,7 @@ export function TaskComputerPanel({
         computerMachineId={machineId}
         onStatus={onStatus}
         requestInConversation={width !== null}
+        runId={runId}
         takeover={takeover}
       />
     </div>

@@ -462,6 +462,7 @@ export function TaskPage({
           machineId={task.agent.computerMachineId}
           onClose={closeComputer}
           onStatus={setDesktopStatus}
+          runId={runId}
           takeover={takeover}
           width={dockWidth}
         />

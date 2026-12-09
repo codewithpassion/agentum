@@ -149,8 +149,11 @@ export const createMachineRelayCore = <S extends RelaySocket>({
       : Promise.resolve();
 
   /** A person's socket, accepted under `viewer`: remember who they are and start sending frames. */
-  const acceptViewer = (socket: S, userId: string): void => {
-    const attachment: ViewerAttachment = { kind: "viewer", userId };
+  const acceptViewer = (socket: S, userId: string, runId?: string): void => {
+    const attachment: ViewerAttachment =
+      runId === undefined
+        ? { kind: "viewer", userId }
+        : { kind: "viewer", runId, userId };
     socket.serializeAttachment(attachment);
     viewers.open(socket);
   };

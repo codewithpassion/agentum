@@ -1,8 +1,10 @@
 // The remote clipboard, over the viewer routes `GET` and `PUT
 // /api/machines/:id/desktop/clipboard`. Failures answer `{ error, message }`.
 
-const clipboardPath = (machineId: string): string =>
-  `/api/machines/${encodeURIComponent(machineId)}/desktop/clipboard`;
+import { desktopRunQuery } from "./desktop-stream.ts";
+
+const clipboardPath = (machineId: string, runId: string | undefined): string =>
+  `/api/machines/${encodeURIComponent(machineId)}/desktop/clipboard${desktopRunQuery(runId)}`;
 
 const failureMessage = async (response: Response): Promise<string> => {
   const body: unknown = await response.json().catch(() => null);
@@ -19,9 +21,10 @@ const failureMessage = async (response: Response): Promise<string> => {
 
 /** The text on the remote desktop's clipboard. */
 export const readRemoteClipboard = async (
-  machineId: string
+  machineId: string,
+  runId?: string
 ): Promise<string> => {
-  const response = await fetch(clipboardPath(machineId));
+  const response = await fetch(clipboardPath(machineId, runId));
   if (!response.ok) {
     throw new Error(await failureMessage(response));
   }
@@ -40,9 +43,10 @@ export const readRemoteClipboard = async (
 /** Puts text on the remote desktop's clipboard. */
 export const writeRemoteClipboard = async (
   machineId: string,
-  text: string
+  text: string,
+  runId?: string
 ): Promise<void> => {
-  const response = await fetch(clipboardPath(machineId), {
+  const response = await fetch(clipboardPath(machineId, runId), {
     body: JSON.stringify({ text }),
     headers: { "Content-Type": "application/json" },
     method: "PUT",

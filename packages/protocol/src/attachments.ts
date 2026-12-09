@@ -213,6 +213,6 @@ export const computerInstructions = ({
   const base =
     "Use the `computer_*` tools (`computer_exec`, `computer_write_file`, `computer_read_file`, `computer_edit_file`, `computer_list_dir`) for all file and shell work the user asks for. Any sandbox you might have besides this computer is a separate scratch machine the user cannot see; never do the user's work there.";
   return desktop
-    ? `${base}\n\nIt has a desktop: display :99, with \`DISPLAY\` already set for \`computer_exec\`. Launch graphical apps in the background so the command returns, for example \`chromium https://example.com >/dev/null 2>&1 &\` or \`xterm &\`, give them a moment to open, then call \`desktop_screenshot\`. The picture comes back in the tool result. If blocked on something only a person can do, such as a login or CAPTCHA, call your \`request_human_takeover\` tool.`
+    ? `${base}\n\nIt has a desktop. Call \`desktop_screenshot\` first: on a computer that gives each task its own desktop, that opens yours, and \`computer_exec\` then has \`DISPLAY\` set for it. Launch graphical apps in the background so the command returns, for example \`chromium https://example.com >/dev/null 2>&1 &\` or \`xterm &\`, give them a moment to open, then call \`desktop_screenshot\`. The picture comes back in the tool result. If blocked on something only a person can do, such as a login or CAPTCHA, call your \`request_human_takeover\` tool.`
     : base;
 };

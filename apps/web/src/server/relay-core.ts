@@ -23,6 +23,8 @@ export const RELAY_HEADER_WORKSPACE_ID = "x-hm-workspace-id";
 export const RELAY_HEADER_ROLE = "x-hm-role";
 /** The signed-in person behind a `viewer` socket. Only the Worker sets it. */
 export const RELAY_HEADER_VIEWER_USER = "x-hm-viewer-user";
+/** The run whose display a `viewer` socket watches, checked by the Worker. Absent for the base desktop. */
+export const RELAY_HEADER_VIEWER_RUN = "x-hm-viewer-run";
 export const RELAY_ROLES = ["daemon", "computer", "viewer"] as const;
 export type RelayRole = (typeof RELAY_ROLES)[number];
 

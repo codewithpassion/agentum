@@ -27,9 +27,9 @@ interface FakeViewer extends ViewerSocket {
   sent: (string | ArrayBuffer)[];
 }
 
-const viewerFor = (userId: string): FakeViewer => {
+const viewerFor = (userId: string, runId?: string): FakeViewer => {
   const socket: FakeViewer = {
-    attachment: { kind: "viewer", userId },
+    attachment: { kind: "viewer", userId, ...(runId ? { runId } : {}) },
     deserializeAttachment: () => socket.attachment,
     send: (data) => {
       socket.sent.push(data);
@@ -69,6 +69,8 @@ const refused = (
 
 let control: ComputerStatus["control"];
 let screenshot: ComputerOutcome;
+/** Per-run answers, for viewers watching a run's display; others get `screenshot`. */
+let screenshotOfRun: Map<string, ComputerOutcome>;
 let inputOutcome: ComputerOutcome;
 let screenshots: ComputerPrincipal[];
 let inputs: { principal: ComputerPrincipal; actions: unknown }[];
@@ -86,7 +88,11 @@ const makeHub = () =>
       },
       desktopScreenshot: (principal) => {
         screenshots.push(principal);
-        return Promise.resolve(screenshot);
+        const ofRun =
+          principal.runId === undefined
+            ? undefined
+            : screenshotOfRun.get(principal.runId);
+        return Promise.resolve(ofRun ?? screenshot);
       },
       status: () =>
         Promise.resolve({
@@ -129,6 +135,7 @@ beforeEach(async () => {
   hub = makeHub();
   control = null;
   screenshot = ok(jpegResult([1, 2, 3]));
+  screenshotOfRun = new Map();
   inputOutcome = ok('{"ok":true}');
   screenshots = [];
   inputs = [];
@@ -475,5 +482,81 @@ describe("relayFailure", () => {
       status: 503,
     });
     expect(failure("queue_full").error).toBe("offline");
+  });
+});
+
+describe("a display per run", () => {
+  const firstByte = (frame: ArrayBuffer): number | undefined =>
+    new Uint8Array(frame, 4)[0];
+
+  test("each viewer gets frames of the display it watches, and only those", async () => {
+    screenshotOfRun.set("r1", ok(jpegResult([11])));
+    screenshotOfRun.set("r2", ok(jpegResult([22])));
+    const one = viewerFor("u1", "r1");
+    const two = viewerFor("u2", "r2");
+    const base = viewerFor("u3");
+    hub.open(one);
+    hub.open(two);
+    hub.open(base);
+    await flush();
+    for (let i = 0; i < 4; i += 1) {
+      // biome-ignore lint/performance/noAwaitInLoops: each capture settles before the next
+      await hub.tick();
+    }
+
+    expect(binaries(one).map(firstByte)).toEqual([11]);
+    expect(binaries(two).map(firstByte)).toEqual([22]);
+    expect(binaries(base).map(firstByte)).toEqual([1]);
+    expect(captures()).toContainEqual({
+      kind: "human",
+      runId: "r1",
+      userId: "u1",
+    });
+    expect(captures()).toContainEqual({
+      kind: "human",
+      runId: "r2",
+      userId: "u2",
+    });
+    hub.close(one);
+    hub.close(two);
+    hub.close(base);
+  });
+
+  test("a failing display backs off without holding up another", async () => {
+    screenshotOfRun.set("r1", refused("client_error", "desktop_unavailable"));
+    screenshotOfRun.set("r2", ok(jpegResult([22])));
+    const one = viewerFor("u1", "r1");
+    const two = viewerFor("u2", "r2");
+    hub.open(one);
+    await flush();
+    hub.open(two);
+    await flush();
+    await hub.tick();
+
+    expect(texts(one).some((m) => m.t === "problem")).toBe(true);
+    expect(binaries(two).map(firstByte)).toEqual([22]);
+    hub.close(one);
+    hub.close(two);
+  });
+
+  test("a person's input goes to the run's display they watch", async () => {
+    const viewer = viewerFor("u1", "r1");
+    hub.open(viewer);
+    await flush();
+    hub.message(
+      viewer,
+      JSON.stringify({
+        actions: [{ type: "mouse_move", x: 1, y: 2 }],
+        t: "input",
+      })
+    );
+    await flush();
+
+    expect(inputs[0]?.principal).toEqual({
+      kind: "human",
+      runId: "r1",
+      userId: "u1",
+    });
+    hub.close(viewer);
   });
 });

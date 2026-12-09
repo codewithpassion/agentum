@@ -52,6 +52,11 @@ export const ComputerCapabilitiesSchema = z.object({
    * client is never sent an op it would answer with `unknown_op`.
    */
   desktop: z.boolean().default(false),
+  /**
+   * How many displays the client runs besides its base desktop, one per run. Sent only while the
+   * desktop runs. Absent means one shared desktop, and the relay keeps the single lease.
+   */
+  desktop_runs: z.number().int().min(1).max(64).optional(),
   /** Why a desktop that was asked for is not running, or null. */
   desktop_unavailable_reason: z.string().max(256).nullable().default(null),
   git: z.boolean(),
@@ -421,6 +426,16 @@ export function desktopAppTimeoutMs(request: DesktopAppRequest): number {
   }
 }
 
+/**
+ * Ends a run's display on a computer that runs one per run: the client kills the run's browser,
+ * stops the display and deletes the run's profile copy. Only the relay sends it, when a run ends.
+ */
+export const DesktopReleaseRequestSchema = z.object({
+  op: z.literal("desktop_release"),
+  run_id: z.string().min(1),
+});
+export type DesktopReleaseRequest = z.infer<typeof DesktopReleaseRequestSchema>;
+
 export const ClientOpRequestSchema = z.discriminatedUnion("op", [
   ExecRequestSchema,
   CancelRequestSchema,
@@ -433,6 +448,7 @@ export const ClientOpRequestSchema = z.discriminatedUnion("op", [
   DesktopSnapshotRequestSchema,
   DesktopActRequestSchema,
   DesktopAppsRequestSchema,
+  DesktopReleaseRequestSchema,
 ]);
 export type ClientOpRequest = z.infer<typeof ClientOpRequestSchema>;
 
@@ -562,6 +578,8 @@ export type DesktopAppsResultPayload = z.infer<
 
 /** The error code a daemon answers a desktop op with once its desktop has gone down. */
 export const CLIENT_ERROR_DESKTOP_UNAVAILABLE = "desktop_unavailable";
+/** The error code a computer answers when every per-run display is in use. */
+export const CLIENT_ERROR_DESKTOP_FULL = "desktop_full";
 
 /**
  * Every error code the client can put in a reply's `error.code`, as the Go client declares them.
@@ -571,6 +589,7 @@ export const CLIENT_ERROR_CODES = [
   "bad_request",
   "denied",
   CLIENT_ERROR_DESKTOP_UNAVAILABLE,
+  CLIENT_ERROR_DESKTOP_FULL,
   "duplicate_id",
   "frame_too_large",
   "is_a_directory",

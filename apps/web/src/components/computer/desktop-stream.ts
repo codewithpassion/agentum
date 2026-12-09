@@ -137,8 +137,12 @@ export function streamUrl({
   return `${protocol === "https:" ? "wss:" : "ws:"}//${host}${pathname}`;
 }
 
-export const desktopStreamPath = (machineId: string): string =>
-  `/api/machines/${encodeURIComponent(machineId)}/desktop/stream`;
+/** `?run=` names a run's display, on a computer that runs one per run. */
+export const desktopRunQuery = (runId: string | undefined): string =>
+  runId === undefined ? "" : `?run=${encodeURIComponent(runId)}`;
+
+export const desktopStreamPath = (machineId: string, runId?: string): string =>
+  `/api/machines/${encodeURIComponent(machineId)}/desktop/stream${desktopRunQuery(runId)}`;
 
 export interface DesktopStreamHandlers {
   onClosed: (wasOpen: boolean) => void;

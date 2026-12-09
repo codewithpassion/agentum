@@ -1,7 +1,9 @@
 // A signed-in person's view of a machine's desktop: its status, the clipboard
 // and the viewer WebSocket. `:id` is a machine id. The services decide who may
 // see the computer (`requireComputer`), and the relay decides the lease on the
-// signed-in person, never on anything the client sent. Mount with
+// signed-in person, never on anything the client sent. `?run=<runId>` names
+// the run's display on a computer with one display per run; the services check
+// that the run's agent uses this computer. Mount with
 // `runtimeRoutes.route("/api/machines/:id/desktop", desktopRoutes({ session }))`.
 
 import {
@@ -18,6 +20,7 @@ import { relayFailure } from "../desktop-failure.ts";
 import {
   RELAY_HEADER_MACHINE_ID,
   RELAY_HEADER_ROLE,
+  RELAY_HEADER_VIEWER_RUN,
   RELAY_HEADER_VIEWER_USER,
   RELAY_HEADER_WORKSPACE_ID,
 } from "../relay-core.ts";
@@ -46,6 +49,12 @@ const parseJson = (json: string): unknown => {
   } catch {
     return null;
   }
+};
+
+/** The run whose display `?run=` names, or undefined for the base desktop. */
+const runIdOf = (c: RouteContext): string | undefined => {
+  const run = c.req.query("run");
+  return run === undefined || run === "" ? undefined : run;
 };
 
 /** The machine a `/:id` route names. The mount path guarantees the id is there. */
@@ -134,7 +143,7 @@ export const desktopRoutes = (deps: DesktopRouteDeps): Hono<AppEnv> => {
       noStore(c);
       const outcome = await c
         .get("composed")
-        .services.machines.clipboardRead(principal, machineId);
+        .services.machines.clipboardRead(principal, machineId, runIdOf(c));
       if (!outcome.ok) {
         const failure = relayFailure(outcome);
         return c.json(
@@ -173,7 +182,12 @@ export const desktopRoutes = (deps: DesktopRouteDeps): Hono<AppEnv> => {
       }
       const outcome = await c
         .get("composed")
-        .services.machines.clipboardWrite(principal, machineId, body.data.text);
+        .services.machines.clipboardWrite(
+          principal,
+          machineId,
+          body.data.text,
+          runIdOf(c)
+        );
       if (!outcome.ok) {
         const failure = relayFailure(outcome);
         return c.json(
@@ -206,9 +220,10 @@ export const desktopRoutes = (deps: DesktopRouteDeps): Hono<AppEnv> => {
           FORBIDDEN
         );
       }
+      const runId = runIdOf(c);
       await c
         .get("composed")
-        .services.machines.requireComputer(principal, machineId);
+        .services.machines.requireComputer(principal, machineId, runId);
       const headers = new Headers();
       for (const name of UPGRADE_HEADERS) {
         const value = c.req.header(name);
@@ -221,6 +236,9 @@ export const desktopRoutes = (deps: DesktopRouteDeps): Hono<AppEnv> => {
       headers.set(RELAY_HEADER_WORKSPACE_ID, principal.workspaceId);
       headers.set(RELAY_HEADER_ROLE, "viewer");
       headers.set(RELAY_HEADER_VIEWER_USER, principal.userId);
+      if (runId !== undefined) {
+        headers.set(RELAY_HEADER_VIEWER_RUN, runId);
+      }
       const stub = c.env.MACHINE_RELAY.get(
         c.env.MACHINE_RELAY.idFromName(machineId)
       );

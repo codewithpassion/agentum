@@ -161,6 +161,11 @@ export interface DesktopScreenProps {
   machineId: string;
   onStatus?: (status: DesktopStatus | null) => void;
   requestInConversation?: boolean;
+  /**
+   * The run whose display to show, on a computer with one display per run.
+   * Without it, or on a computer with one shared desktop, the base desktop shows.
+   */
+  runId?: string;
   /** The agent's open request for a person, or null when it has none. */
   takeover: TakeoverControls | null;
 }
@@ -329,8 +334,9 @@ export function DesktopScreen({
   takeover,
   onStatus,
   requestInConversation = false,
+  runId,
 }: DesktopScreenProps) {
-  const screen = useDesktopScreen(machineId);
+  const screen = useDesktopScreen(machineId, runId);
   const { canvasRef, connection, flushInput, hasFrame, problem, sendInput } =
     screen;
   const { status } = screen;
@@ -364,11 +370,11 @@ export function DesktopScreen({
     (text: string) =>
       run(async () => {
         flushInput();
-        await writeRemoteClipboard(machineId, text);
+        await writeRemoteClipboard(machineId, text, runId);
         sendInput([{ keys: "ctrl+v", type: "key" }]);
         flushInput();
       }),
-    [flushInput, machineId, run, sendInput]
+    [flushInput, machineId, run, runId, sendInput]
   );
 
   const input = useDesktopInput({
@@ -433,11 +439,11 @@ export function DesktopScreen({
   const copyFromRemote = useCallback(
     () =>
       run(async () => {
-        const text = await readRemoteClipboard(machineId);
+        const text = await readRemoteClipboard(machineId, runId);
         await navigator.clipboard.writeText(text);
         setNotice("Copied from the desktop.");
       }),
-    [machineId, run]
+    [machineId, run, runId]
   );
 
   const fullScreen = useCallback(() => {

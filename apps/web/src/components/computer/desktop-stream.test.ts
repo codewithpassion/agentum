@@ -3,6 +3,7 @@ import {
   ackMessage,
   type DesktopStatus,
   type DesktopStreamHandlers,
+  desktopRunQuery,
   desktopStreamPath,
   inputMessage,
   openDesktopStream,
@@ -263,6 +264,13 @@ describe("message parsing", () => {
     expect(desktopStreamPath("m 1/x")).toBe(
       "/api/machines/m%201%2Fx/desktop/stream"
     );
+  });
+
+  test("the stream path names a run's display when given one", () => {
+    expect(desktopStreamPath("m1", "r 1")).toBe(
+      "/api/machines/m1/desktop/stream?run=r%201"
+    );
+    expect(desktopRunQuery(undefined)).toBe("");
   });
 });
 

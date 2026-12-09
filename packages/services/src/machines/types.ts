@@ -16,9 +16,13 @@ import type {
  * Worker sets it from the run or the signed-in user, never from anything a
  * client sent, because the desktop lease is decided on it.
  */
+/**
+ * Who an op is for. A person's `runId` names the run's display they watch or
+ * type on, on a computer with a display per run; their control is machine-wide.
+ */
 export type ComputerPrincipal =
   | { kind: "agent"; agentId?: string; runId?: string }
-  | { kind: "human"; userId: string };
+  | { kind: "human"; userId: string; runId?: string };
 
 /** Why a request got no answer from the computer. A client's own error is `client_error`, with its `code`. */
 export type ComputerFailureReason =

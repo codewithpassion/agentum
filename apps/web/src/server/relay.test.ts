@@ -912,12 +912,13 @@ describe("MachineRelay with a daemon and a computer on one object", () => {
 
   const dialViewer = async (
     identity: { machineId: string; workspaceId: string },
-    userId: string
+    userId: string,
+    runId?: string
   ) => {
     await relay.connect("viewer", identity);
     const socket = new ViewerSocket();
     live.push(socket);
-    relay.acceptViewer(socket, userId);
+    relay.acceptViewer(socket, userId, runId);
     await settleViewers();
     return socket;
   };
@@ -996,6 +997,29 @@ describe("MachineRelay with a daemon and a computer on one object", () => {
     await relay.message(viewer, input);
     await settleViewers();
     expect(sentOps()).toContain("desktop_input");
+  });
+
+  test("a viewer of a run's display asks the computer for that run's display", async () => {
+    const identity = await enrolBoth();
+    const computerSocket = await dialComputer(identity);
+    await relay.message(
+      computerSocket,
+      JSON.stringify({
+        ...JSON.parse(desktopHelloFrame),
+        capabilities: {
+          ...JSON.parse(desktopHelloFrame).capabilities,
+          desktop_runs: 4,
+        },
+      })
+    );
+
+    await dialViewer(identity, "user_1", "r1");
+
+    const shot = computerSocket.sent
+      .map((raw) => JSON.parse(raw))
+      .find((frame) => frame.op === "desktop_screenshot");
+    expect(shot).toMatchObject({ run_id: "r1" });
+    expect(shot?.create_display).toBeUndefined();
   });
 
   test("the alarm takes viewers that outlived the object's memory back into the pump", async () => {

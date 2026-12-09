@@ -233,4 +233,44 @@ describe("agent-desktop ops", () => {
       }).capabilities.agent_desktop
     ).toBe(true);
   });
+
+  test("a hello may report desktop_runs, and an old hello leaves it absent", () => {
+    const base = {
+      arch: "amd64",
+      capabilities: { desktop: true, git: true, python3: true },
+      hostname: "box",
+      os: "linux",
+      protocol_version: 1,
+      run_as_user: "agentum",
+      type: "hello",
+      version: "agentum-rs@1",
+      workdir: "/var/lib/agentum/work",
+    };
+    expect(
+      HelloMessageSchema.parse(base).capabilities.desktop_runs
+    ).toBeUndefined();
+    expect(
+      HelloMessageSchema.parse({
+        ...base,
+        capabilities: { ...base.capabilities, desktop_runs: 4 },
+      }).capabilities.desktop_runs
+    ).toBe(4);
+    expect(
+      HelloMessageSchema.safeParse({
+        ...base,
+        capabilities: { ...base.capabilities, desktop_runs: 0 },
+      }).success
+    ).toBe(false);
+  });
+
+  test("desktop_release names a run and is not a lease-gated desktop op", () => {
+    expect(
+      ClientOpRequestSchema.parse({ op: "desktop_release", run_id: "run-1" })
+    ).toEqual({ op: "desktop_release", run_id: "run-1" });
+    expect(
+      ClientOpRequestSchema.safeParse({ op: "desktop_release", run_id: "" })
+        .success
+    ).toBe(false);
+    expect(isDesktopOp("desktop_release")).toBe(false);
+  });
 });
