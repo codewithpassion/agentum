@@ -409,7 +409,7 @@ A client that starts sweeps the run folders the same way, so nothing leaks acros
 - One pending takeover per computer stays, for the same reason (`requests.ts`).
 - A takeover shows the display of the run that asked: the viewer gets the request's `runId`.
 - The clipboard clear after a person carries `all_displays: true`, so every display's selections are emptied. An old client ignores the field and clears its one display.
-- The viewer, the status route and the clipboard routes take `?run=<runId>`. The services check that the run is in the workspace and that its agent uses this computer. The route passes it to the relay as a header, as it does the viewer's user.
+- The viewer and the clipboard routes take `?run=<runId>`. The status route doesn't need it, because control is machine-wide. The services check that the run is in the workspace and that its agent uses this computer. The route passes it to the relay as a header, as it does the viewer's user.
 - Without `?run`, the viewer shows the base desktop. The viewer pump captures each display separately and sends each frame only to the people watching that display.
 
 **Not in this task.** Isolation between runs, promoting logins back, Chromium memory measurement (the cap stays configurable), and Browser Run per conversation.
