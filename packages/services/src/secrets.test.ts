@@ -1158,7 +1158,7 @@ test("subagents refuse ungranted secrets and apply the parent intersection on ev
 });
 
 describe("live runs of a shared Linux VM (PR.11)", () => {
-  const setStatus = (runId: string, status: "finished" | "waiting") =>
+  const setStatus = (runId: string, status: "done" | "waiting") =>
     db.update(runRows).set({ status }).where(eq(runRows.id, runId)).run();
 
   test("liveRunsOf keeps only running or waiting runs of that agent in that workspace", async () => {
@@ -1167,7 +1167,7 @@ describe("live runs of a shared Linux VM (PR.11)", () => {
     seedRun(agentA, "a-done");
     seedRun(agentB, "b-running");
     setStatus("a-waiting", "waiting");
-    setStatus("a-done", "finished");
+    setStatus("a-done", "done");
     const ids = ["a-running", "a-waiting", "a-done", "b-running", "missing"];
     expect(
       [...(await service.liveRunsOf(WORKSPACE, agentA, ids))].sort()

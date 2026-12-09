@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
   createVmCore,
   INSTALL_ENV,
+  MAX_EGRESS_RUNS,
   type VmBackups,
   type VmContainer,
   type VmFiles,
@@ -9,7 +10,12 @@ import {
   type VmProcess,
   type VmStorage,
 } from "./vm-core.ts";
-import type { VmEgress, VmEgressRun, VmExecInput } from "./vm-port.ts";
+import type {
+  VmEgress,
+  VmEgressProps,
+  VmEgressRun,
+  VmExecInput,
+} from "./vm-port.ts";
 
 const IDLE_MS = 300_000;
 const LABEL = "session-1";
@@ -24,7 +30,23 @@ const OTHER_RUN: VmEgressRun = { ...RUN, runId: "run-other" };
 const EGRESS: VmEgress = {
   hosts: ["api.example.test", "*.example.test"],
   run: RUN,
+  tokenHash: "hash-fake",
 };
+const OTHER_EGRESS: VmEgress = {
+  hosts: ["other.example.test"],
+  run: OTHER_RUN,
+  tokenHash: "hash-other",
+};
+
+/** The props the intercepts carry for these runs, in the order they registered. */
+const propsOf = (...entries: VmEgress[]): VmEgressProps => ({
+  agentId: RUN.agentId,
+  runs: entries.map((entry) => ({
+    runId: entry.run.runId,
+    tokenHash: entry.tokenHash,
+  })),
+  workspaceId: RUN.workspaceId,
+});
 
 type ExecOptions = NonNullable<Parameters<VmContainer["exec"]>[1]>;
 
@@ -75,11 +97,11 @@ type FakeContainer = ReturnType<typeof createFakeContainer>;
 
 /** A fake network. `hooks.fail` makes every intercept reject. */
 const createFakeNetwork = () => {
-  const calls: { hosts: readonly string[]; run: VmEgressRun }[] = [];
+  const calls: { hosts: readonly string[]; props: VmEgressProps }[] = [];
   const hooks: { fail: Error | null } = { fail: null };
   const network: VmNetwork = {
-    intercept: (hosts, run) => {
-      calls.push({ hosts: [...hosts], run });
+    intercept: (hosts, props) => {
+      calls.push({ hosts: [...hosts], props: structuredClone(props) });
       return hooks.fail === null
         ? Promise.resolve()
         : Promise.reject(hooks.fail);
@@ -129,7 +151,7 @@ const createFakeStorage = () => {
   return { map, storage };
 };
 
-const setup = (withNetwork = true, drainMs?: number) => {
+const setup = (withNetwork = true) => {
   const clock = { now: 1_000_000 };
   const container = createFakeContainer();
   const network = createFakeNetwork();
@@ -139,7 +161,6 @@ const setup = (withNetwork = true, drainMs?: number) => {
     backups: backups.backups,
     container,
     deleteAlarm: () => Promise.resolve(),
-    ...(drainMs === undefined ? {} : { drainMs }),
     files: createFakeFiles(),
     idleMs: IDLE_MS,
     label: LABEL,
@@ -187,13 +208,15 @@ afterEach(() => {
 });
 
 describe("createVmCore: setEgress", () => {
-  test("on a cold VM it starts the VM, intercepts the hosts once and trusts the CA once", async () => {
+  test("on a cold VM it starts the VM, intercepts the run's hosts once and trusts the CA once", async () => {
     const env = setup();
 
     await env.core.setEgress(EGRESS);
 
     expect(env.container.starts).toBe(1);
-    expect(env.network.calls).toEqual([{ hosts: EGRESS.hosts, run: RUN }]);
+    expect(env.network.calls).toEqual([
+      { hosts: EGRESS.hosts, props: propsOf(EGRESS) },
+    ]);
     expect(trustCalls(env.container)).toHaveLength(1);
     expect(trustCalls(env.container)[0]?.command).toEqual([
       "sh",
@@ -202,45 +225,60 @@ describe("createVmCore: setEgress", () => {
     ]);
   });
 
-  test("a second call with the same hosts for another run intercepts again, with no restart and no second trust step", async () => {
+  test("a second run adds its entry: the union of hosts is intercepted with both runs, with no restart and no second trust step", async () => {
     const env = setup();
     await env.core.setEgress(EGRESS);
 
-    await env.core.setEgress({ ...EGRESS, run: OTHER_RUN });
+    await env.core.setEgress(OTHER_EGRESS);
 
-    expect(env.network.calls).toEqual([
-      { hosts: EGRESS.hosts, run: RUN },
-      { hosts: EGRESS.hosts, run: OTHER_RUN },
-    ]);
+    expect(env.network.calls.at(-1)).toEqual({
+      hosts: [...EGRESS.hosts, ...OTHER_EGRESS.hosts],
+      props: propsOf(EGRESS, OTHER_EGRESS),
+    });
     expect(env.container.destroyed).toEqual([]);
     expect(env.container.starts).toBe(1);
     expect(trustCalls(env.container)).toHaveLength(1);
   });
 
-  test("a second call that adds a host intercepts again with no restart", async () => {
+  test("the same run again replaces only its own entry, and a host it dropped stays intercepted with no restart", async () => {
     const env = setup();
     await env.core.setEgress(EGRESS);
+    await env.core.setEgress(OTHER_EGRESS);
+    const again: VmEgress = {
+      hosts: ["api.example.test"],
+      run: RUN,
+      tokenHash: "hash-new",
+    };
 
-    await env.core.setEgress({
-      hosts: [...EGRESS.hosts, "more.example.test"],
-      run: OTHER_RUN,
-    });
+    await env.core.setEgress(again);
 
     expect(env.network.calls.at(-1)).toEqual({
-      hosts: [...EGRESS.hosts, "more.example.test"],
-      run: OTHER_RUN,
+      hosts: [...EGRESS.hosts, ...OTHER_EGRESS.hosts],
+      props: propsOf(OTHER_EGRESS, again),
     });
     expect(env.container.destroyed).toEqual([]);
-    expect(env.container.starts).toBe(1);
   });
 
-  test("empty hosts intercept nothing and run no trust step", async () => {
+  test("a run with no hosts on a VM with nothing intercepted intercepts nothing and runs no trust step", async () => {
     const env = setup();
 
-    await env.core.setEgress({ hosts: [], run: RUN });
+    await env.core.setEgress({ ...EGRESS, hosts: [] });
 
     expect(env.network.calls).toEqual([]);
     expect(trustCalls(env.container)).toEqual([]);
+  });
+
+  test("a run with no hosts on a VM with intercepts registers the hosts again with it named", async () => {
+    const env = setup();
+    await env.core.setEgress(EGRESS);
+    const bare: VmEgress = { ...OTHER_EGRESS, hosts: [] };
+
+    await env.core.setEgress(bare);
+
+    expect(env.network.calls.at(-1)).toEqual({
+      hosts: EGRESS.hosts,
+      props: propsOf(EGRESS, bare),
+    });
   });
 
   test("with no network dependency it resolves and changes nothing", async () => {
@@ -273,12 +311,93 @@ describe("createVmCore: setEgress", () => {
       HOME: "/root",
     });
   });
+
+  test("past the cap the oldest entries are dropped, so runs that never released cannot grow it for ever", async () => {
+    const env = setup();
+    const entries = Array.from(
+      { length: MAX_EGRESS_RUNS + 2 },
+      (_, index): VmEgress => ({
+        hosts: [],
+        run: { ...RUN, runId: `run-${index}` },
+        tokenHash: `hash-${index}`,
+      })
+    );
+    for (const entry of entries) {
+      // biome-ignore lint/performance/noAwaitInLoops: each run registers in turn
+      await env.core.setEgress(entry);
+    }
+    await env.core.setEgress(EGRESS);
+
+    expect(env.network.calls.at(-1)?.props.runs).toHaveLength(MAX_EGRESS_RUNS);
+    expect(env.network.calls.at(-1)?.props.runs.at(-1)?.runId).toBe(RUN.runId);
+    expect(
+      env.network.calls.at(-1)?.props.runs.some((run) => run.runId === "run-0")
+    ).toBe(false);
+  });
 });
 
-describe("createVmCore: egress across sleep and exec", () => {
-  test("after the VM sleeps, the next exec starts it and applies the stored egress and trust again", async () => {
+describe("createVmCore: releaseEgress", () => {
+  test("a run that ends leaves the props, and its hosts stay intercepted with no restart", async () => {
     const env = setup();
     await env.core.setEgress(EGRESS);
+    await env.core.setEgress(OTHER_EGRESS);
+
+    await env.core.releaseEgress(RUN.runId);
+
+    expect(env.network.calls.at(-1)).toEqual({
+      hosts: [...EGRESS.hosts, ...OTHER_EGRESS.hosts],
+      props: propsOf(OTHER_EGRESS),
+    });
+    expect(env.container.destroyed).toEqual([]);
+    expect(env.container.starts).toBe(1);
+  });
+
+  test("when the last run ends the intercepts name no run, so a request from the VM gets no credential", async () => {
+    const env = setup();
+    await env.core.setEgress(EGRESS);
+
+    await env.core.releaseEgress(RUN.runId);
+
+    expect(env.network.calls.at(-1)).toEqual({
+      hosts: EGRESS.hosts,
+      props: propsOf(),
+    });
+  });
+
+  test("on a sleeping VM it does not start the VM, and the next start intercepts only the runs still there", async () => {
+    const env = setup();
+    await env.core.setEgress(EGRESS);
+    await env.core.setEgress(OTHER_EGRESS);
+    await env.core.sleepNow();
+    const before = env.network.calls.length;
+
+    await env.core.releaseEgress(RUN.runId);
+    expect(env.container.running).toBe(false);
+    expect(env.network.calls).toHaveLength(before);
+
+    await env.core.exec(input("true"));
+    expect(env.network.calls.at(-1)).toEqual({
+      hosts: OTHER_EGRESS.hosts,
+      props: propsOf(OTHER_EGRESS),
+    });
+  });
+
+  test("a run that was never registered changes nothing", async () => {
+    const env = setup();
+    await env.core.setEgress(EGRESS);
+    const before = env.network.calls.length;
+
+    await env.core.releaseEgress("run-unknown");
+
+    expect(env.network.calls).toHaveLength(before);
+  });
+});
+
+describe("createVmCore: egress across sleep, wake and exec", () => {
+  test("after the VM sleeps, the next exec starts it and applies every run's egress and the trust again", async () => {
+    const env = setup();
+    await env.core.setEgress(EGRESS);
+    await env.core.setEgress(OTHER_EGRESS);
 
     await expect(env.core.sleepNow()).resolves.toBe(true);
     expect(env.container.running).toBe(false);
@@ -286,11 +405,62 @@ describe("createVmCore: egress across sleep and exec", () => {
     await env.core.exec(input("true"));
 
     expect(env.container.starts).toBe(2);
-    expect(env.network.calls).toEqual([
-      { hosts: EGRESS.hosts, run: RUN },
-      { hosts: EGRESS.hosts, run: RUN },
-    ]);
+    expect(env.network.calls.at(-1)).toEqual({
+      hosts: [...EGRESS.hosts, ...OTHER_EGRESS.hosts],
+      props: propsOf(EGRESS, OTHER_EGRESS),
+    });
     expect(trustCalls(env.container)).toHaveLength(2);
+  });
+
+  test("a wake of the object while the container runs registers the stored egress again", async () => {
+    const env = setup();
+    await env.core.setEgress(EGRESS);
+    const before = env.network.calls.length;
+
+    await env.core.wake();
+
+    expect(env.network.calls).toHaveLength(before + 1);
+    expect(env.network.calls.at(-1)).toEqual({
+      hosts: EGRESS.hosts,
+      props: propsOf(EGRESS),
+    });
+    expect(env.container.starts).toBe(1);
+  });
+
+  test("a wake while the container is down registers nothing", async () => {
+    const env = setup();
+    await env.core.setEgress(EGRESS);
+    await env.core.sleepNow();
+    const before = env.network.calls.length;
+
+    await env.core.wake();
+
+    expect(env.network.calls).toHaveLength(before);
+  });
+
+  test("an egress stored before run tokens loads as one run with no token hash", async () => {
+    const env = setup();
+    env.storage.set("egress", { hosts: ["old.example.test"], run: RUN });
+    await env.core.exec(input("true"));
+
+    expect(env.network.calls).toEqual([
+      {
+        hosts: ["old.example.test"],
+        props: { ...propsOf(), runs: [{ runId: RUN.runId }] },
+      },
+    ]);
+
+    await env.core.setEgress(OTHER_EGRESS);
+    expect(env.network.calls.at(-1)).toEqual({
+      hosts: ["old.example.test", ...OTHER_EGRESS.hosts],
+      props: {
+        ...propsOf(),
+        runs: [
+          { runId: RUN.runId },
+          { runId: OTHER_RUN.runId, tokenHash: OTHER_EGRESS.tokenHash },
+        ],
+      },
+    });
   });
 
   test("exec env holds NODE_EXTRA_CA_CERTS only after the CA is trusted", async () => {
@@ -325,173 +495,5 @@ describe("createVmCore: egress across sleep and exec", () => {
     expect(result.exitCode).toBe(0);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.join(" ")).toContain("intercept is down");
-  });
-});
-
-/** Lets pending promise callbacks and zero-delay timers run. */
-const settle = async () => {
-  for (let i = 0; i < 10; i += 1) {
-    // biome-ignore lint/performance/noAwaitInLoops: each round lets the next callbacks run
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-};
-
-/** A promise the test resolves by hand. */
-const deferred = <T>() => {
-  let resolve: (value: T) => void = () => undefined;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
-
-describe("createVmCore: setEgress replaces the egress", () => {
-  test("dropping a host snapshots the home folder, restarts the VM and intercepts only the new hosts", async () => {
-    const env = setup();
-    await env.core.setEgress(EGRESS);
-
-    await env.core.setEgress({ hosts: ["other.example.test"], run: OTHER_RUN });
-
-    expect(env.backups.made).toBe(1);
-    expect(env.container.destroyed).toEqual(["egress changed"]);
-    expect(env.container.starts).toBe(2);
-    expect(env.container.running).toBe(true);
-    expect(env.network.calls).toEqual([
-      { hosts: EGRESS.hosts, run: RUN },
-      { hosts: ["other.example.test"], run: OTHER_RUN },
-    ]);
-    expect(trustCalls(env.container)).toHaveLength(2);
-  });
-
-  test("an empty list clears every intercept by restarting the VM, and intercepts nothing", async () => {
-    const env = setup();
-    await env.core.setEgress(EGRESS);
-
-    await env.core.setEgress({ hosts: [], run: OTHER_RUN });
-
-    expect(env.container.destroyed).toEqual(["egress changed"]);
-    expect(env.container.running).toBe(true);
-    expect(env.network.calls).toEqual([{ hosts: EGRESS.hosts, run: RUN }]);
-    expect(trustCalls(env.container)).toHaveLength(1);
-
-    await env.core.exec(input("true"));
-    expect(lastCall(env.container).options?.env).toEqual({
-      ...INSTALL_ENV,
-      HOME: "/root",
-    });
-  });
-
-  test("an empty list on a VM with nothing intercepted neither restarts nor intercepts", async () => {
-    const env = setup();
-    await env.core.exec(input("true"));
-
-    await env.core.setEgress({ hosts: [], run: RUN });
-    await env.core.setEgress({ hosts: [], run: OTHER_RUN });
-
-    expect(env.container.destroyed).toEqual([]);
-    expect(env.container.starts).toBe(1);
-    expect(env.network.calls).toEqual([]);
-    expect(trustCalls(env.container)).toEqual([]);
-  });
-
-  test("a restart re-applies the stored egress after the VM sleeps and starts again", async () => {
-    const env = setup();
-    await env.core.setEgress(EGRESS);
-    await env.core.setEgress({ hosts: ["other.example.test"], run: OTHER_RUN });
-
-    await env.core.sleepNow();
-    await env.core.exec(input("true"));
-
-    expect(env.container.starts).toBe(3);
-    expect(env.network.calls.slice(1)).toEqual([
-      { hosts: ["other.example.test"], run: OTHER_RUN },
-      { hosts: ["other.example.test"], run: OTHER_RUN },
-    ]);
-  });
-
-  test("on a sleeping VM a dropped host needs no restart, and the next start intercepts only the new hosts", async () => {
-    const env = setup();
-    await env.core.setEgress(EGRESS);
-    await env.core.sleepNow();
-
-    await env.core.setEgress({ hosts: ["other.example.test"], run: OTHER_RUN });
-
-    expect(env.container.destroyed).toEqual(["idle"]);
-    expect(env.network.calls).toEqual([
-      { hosts: EGRESS.hosts, run: RUN },
-      { hosts: ["other.example.test"], run: OTHER_RUN },
-    ]);
-  });
-
-  test("the restart waits until no command is in flight, and calls that arrive meanwhile run after it", async () => {
-    const env = setup();
-    await env.core.setEgress(EGRESS);
-    const running = deferred<number>();
-    env.container.answer = (command) =>
-      command.includes("long") ? running.promise : 0;
-    const long = env.core.exec(input("long"));
-    await settle();
-
-    const change = env.core.setEgress({ hosts: [], run: OTHER_RUN });
-    await settle();
-    const later = env.core.exec(input("later"));
-    await settle();
-
-    expect(env.container.destroyed).toEqual([]);
-    expect(
-      env.container.calls.some((call) => call.command.includes("later"))
-    ).toBe(false);
-
-    running.resolve(0);
-    await Promise.all([long, change, later]);
-
-    expect(env.container.destroyed).toEqual(["egress changed"]);
-    const order = env.container.calls.map((call) => call.command.join(" "));
-    const startsAfter = order.lastIndexOf("true");
-    const laterAt = order.findIndex((command) => command.includes("later"));
-    expect(laterAt).toBeGreaterThan(startsAfter);
-  });
-
-  test("a command still running after the drain bound does not hold the restart back", async () => {
-    const env = setup(true, 20);
-    await env.core.setEgress(EGRESS);
-    const running = deferred<number>();
-    env.container.answer = (command) =>
-      command.includes("long") ? running.promise : 0;
-    const long = env.core.exec(input("long"));
-    await settle();
-    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
-
-    await env.core.setEgress({ hosts: [], run: OTHER_RUN });
-
-    expect(env.container.destroyed).toEqual(["egress changed"]);
-    expect(warn.mock.calls[0]?.join(" ")).toContain("still running");
-    running.resolve(0);
-    await long;
-  });
-
-  test("a failed snapshot before the restart rejects and leaves the VM up with its intercepts", async () => {
-    const env = setup();
-    await env.core.setEgress(EGRESS);
-    env.backups.fail = new Error("bucket down");
-    spyOn(console, "error").mockImplementation(() => undefined);
-
-    await expect(
-      env.core.setEgress({ hosts: ["other.example.test"], run: OTHER_RUN })
-    ).rejects.toThrow("home folder");
-
-    expect(env.container.destroyed).toEqual([]);
-    expect(env.container.running).toBe(true);
-    expect(env.network.calls).toEqual([{ hosts: EGRESS.hosts, run: RUN }]);
-  });
-
-  test("a warm VM from before this change, with egress stored but no record of the intercepts, restarts when a host is dropped", async () => {
-    const env = setup();
-    await env.core.setEgress(EGRESS);
-    env.storage.delete("egress-applied");
-
-    await env.core.setEgress({ hosts: [], run: OTHER_RUN });
-
-    expect(env.container.destroyed).toEqual(["egress changed"]);
   });
 });

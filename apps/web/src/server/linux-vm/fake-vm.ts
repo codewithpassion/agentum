@@ -20,6 +20,8 @@ export interface FakeVm extends LinuxVm {
   checkpointCalls: VmEgressRun[];
   /** Every `setEgress` call, in order. */
   egressCalls: VmEgress[];
+  /** Every `releaseEgress` call's run id, in order. */
+  egressReleases: string[];
   /** Every `exec` call, in order. */
   execCalls: VmExecInput[];
   /** Files by absolute path. */
@@ -111,6 +113,7 @@ export const createFakeVm = (): FakeVm => {
   const files = new Map<string, Uint8Array>();
   const execCalls: VmExecInput[] = [];
   const egressCalls: VmEgress[] = [];
+  const egressReleases: string[] = [];
   const checkpointCalls: VmEgressRun[] = [];
   const runCalls: VmEgressRun[] = [];
   const missing = (path: string) =>
@@ -145,6 +148,7 @@ export const createFakeVm = (): FakeVm => {
     },
     checkpointCalls,
     egressCalls,
+    egressReleases,
     exec: async (input) => {
       execCalls.push(input);
       return await fake.onExec(input);
@@ -221,6 +225,10 @@ export const createFakeVm = (): FakeVm => {
         );
       }
       return Promise.reject(missing(path));
+    },
+    releaseEgress: (runId) => {
+      egressReleases.push(runId);
+      return Promise.resolve();
     },
     remove: (path, options) => {
       if (files.delete(path)) {

@@ -7,8 +7,8 @@
  * the VM), a minimal PATH and the run's TMPDIR, the command sees only the
  * variables in `input.env`.
  * `input.proxy` needs no action here: the platform routes the VM's HTTPS
- * requests through the proxy for the whole session, so the script never sees
- * a proxy secret. Output is masked by the caller, not here. A VM that fails
+ * requests through the proxy, so the script never sees a proxy secret. The
+ * run token the proxy books a request by comes in `input.env`. Output is masked by the caller, not here. A VM that fails
  * rejects the run, which the caller reports as a failed sandbox.
  */
 

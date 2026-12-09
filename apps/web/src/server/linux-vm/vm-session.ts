@@ -44,8 +44,8 @@ const idleMsOf = (env: Env): number => {
  * the alarm. Nothing of the Worker's `env` goes into the container: it starts
  * with no environment variables, and commands run with the ones they are given
  * and a HOME folder. It has HTTPS intercepts for the hosts of a proxy secret,
- * which the Worker's `SecretsOutbound` answers, so the secret value never enters
- * the VM.
+ * which the Worker's `SecretsOutbound` answers for the run whose token the
+ * request carries, so the secret value never enters the VM.
  */
 export class VmSession extends DurableObject<Env> {
   readonly #core: ReturnType<typeof createVmCore>;
@@ -94,8 +94,10 @@ export class VmSession extends DurableObject<Env> {
       idleMs: idleMsOf(env),
       label: ctx.id.name ?? ctx.id.toString(),
       network: {
-        intercept: async (hosts, run) => {
-          const entrypoint = ctx.exports.SecretsOutbound({ props: run });
+        intercept: async (hosts, props) => {
+          const entrypoint = ctx.exports.SecretsOutbound({
+            props: { source: "vm", ...props },
+          });
           await Promise.all(
             hosts.map((host) =>
               container.interceptOutboundHttps(host, entrypoint)
@@ -184,6 +186,10 @@ export class VmSession extends DurableObject<Env> {
 
   setEgress(...args: Parameters<LinuxVm["setEgress"]>) {
     return this.#core.setEgress(...args);
+  }
+
+  releaseEgress(...args: Parameters<LinuxVm["releaseEgress"]>) {
+    return this.#core.releaseEgress(...args);
   }
 
   setRun(...args: Parameters<LinuxVm["setRun"]>) {

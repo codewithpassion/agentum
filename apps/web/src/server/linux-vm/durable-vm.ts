@@ -28,6 +28,7 @@ export const durableVm = (
     lockLibrary: (owner, ttlMs) => stub.lockLibrary(owner, ttlMs),
     mkdir: (path, options) => unwrap(stub.mkdir(path, options)),
     readFile: (path) => unwrap(stub.readFile(path)),
+    releaseEgress: (runId) => stub.releaseEgress(runId),
     remove: (path, options) => unwrap(stub.remove(path, options)),
     rename: (from, to) => unwrap(stub.rename(from, to)),
     setEgress: (egress) => stub.setEgress(egress),

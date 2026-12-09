@@ -100,12 +100,26 @@ export interface VmEgressRun {
 }
 
 /**
- * The hosts whose HTTPS requests the platform handles for the VM, so a `proxy`
- * secret's header is added outside the VM. A host is exact or a `*.` wildcard.
+ * One run's part of the VM's egress: the hosts whose HTTPS requests the
+ * platform handles for it, so a `proxy` secret's header is added outside the
+ * VM, and the SHA-256 of the run token its commands send. A host is exact or
+ * a `*.` wildcard.
  */
 export interface VmEgress {
   hosts: string[];
   run: VmEgressRun;
+  tokenHash: string;
+}
+
+/**
+ * What the VM's intercepts carry: every run that uses the VM, by run id and
+ * token hash. A run stored before run tokens existed has no hash. The outbound
+ * entrypoint books each request to the run its token names.
+ */
+export interface VmEgressProps {
+  agentId: string;
+  runs: { runId: string; tokenHash?: string }[];
+  workspaceId: string;
 }
 
 /** The payload of a `workspace.snapshot` event: one restore or one snapshot of the home folder. */
@@ -144,19 +158,23 @@ export interface LinuxVm {
   lockLibrary: (owner: string, ttlMs: number) => Promise<boolean>;
   mkdir: (path: string, options?: { recursive?: boolean }) => Promise<void>;
   readFile: (path: string) => Promise<Uint8Array>;
+  /**
+   * Takes the run out of the VM's egress, once it has ended. Its hosts stay
+   * intercepted until the container stops: the platform cannot remove an
+   * intercept, and one names no run that may use it. Does not start the VM.
+   */
+  releaseEgress: (runId: string) => Promise<void>;
   remove: (
     path: string,
     options?: { force?: boolean; recursive?: boolean }
   ) => Promise<void>;
   rename: (from: string, to: string) => Promise<void>;
   /**
-   * Routes the VM's HTTPS requests to `egress.hosts` through the platform's
-   * outbound entrypoint for `egress.run`, and keeps doing so when the VM sleeps
-   * and wakes. It replaces the egress before it: a host that is no longer
-   * listed is routed no more, and a call with no hosts clears them all. The
-   * platform cannot remove an intercept, so dropping a host waits for the calls
-   * in flight, snapshots the home folder and restarts the VM. No secret value
-   * is passed.
+   * Adds the run to the VM's egress, or replaces its entry, and leaves the
+   * other runs' entries. The union of every run's hosts is routed through the
+   * platform's outbound entrypoint, with every run named in its props, and
+   * stays so when the VM sleeps and wakes. No secret value is passed, and no
+   * change restarts the VM.
    */
   setEgress: (egress: VmEgress) => Promise<void>;
   /**

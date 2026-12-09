@@ -15,6 +15,7 @@ import {
   VM_HOME_DIR,
   VM_WORKDIR,
   type VmEgress,
+  type VmEgressProps,
   type VmEgressRun,
   type VmEntry,
   type VmErrorCode,
@@ -32,11 +33,11 @@ const READY_POLL_MS = 250;
 /** One readiness probe that has not answered after this long counts as failed. */
 const PROBE_TIMEOUT_MS = 5000;
 /**
- * How long an egress change that needs a restart waits for the calls in
- * flight. A run's start has 120 s in all, and a command can run for 10
- * minutes, so after this the restart goes ahead and ends what is still running.
+ * The most runs the egress keeps. A run that ended without releasing its
+ * entry stays until this pushes it out, the oldest first. It is far above the
+ * live run limit, and an entry of an ended run grants nothing.
  */
-export const EGRESS_DRAIN_MS = 60_000;
+export const MAX_EGRESS_RUNS = 64;
 /**
  * How long a run-end checkpoint waits for other runs' calls in flight, so the
  * snapshot does not catch a file half written. After this it skips, and the
@@ -67,14 +68,31 @@ interface LibraryLease {
 }
 /** Set once the container has started and its workdir is ready, and cleared when it is destroyed. A Durable Object that restarts while the container runs reads it to tell a finished start from a cut-off one. */
 const PREPARED_KEY = "prepared";
-/** The last `VmEgress` given to `setEgress`. A start that happens later applies it again. */
-const EGRESS_KEY = "egress";
+/** The one `VmEgress` an object stored before runs shared the VM. Read once, as a registry of one run. */
+const LEGACY_EGRESS_KEY = "egress";
+/** Every run's egress (`EgressRegistry`). A start that happens later applies it again. */
+const EGRESS_KEY = "egress-runs";
 /**
  * The hosts the current container has HTTPS intercepts for, written before
  * they are added and cleared when the container is destroyed. The platform has
- * no call that removes an intercept, so dropping a host means a new container.
+ * no call that removes an intercept, so each change registers these again
+ * with the new props.
  */
 const APPLIED_KEY = "egress-applied";
+
+/** One run's entry. An entry stored before run tokens has no hash. */
+interface EgressEntry {
+  hosts: string[];
+  runId: string;
+  tokenHash?: string;
+}
+
+/** Every run that uses the VM, oldest first. */
+interface EgressRegistry {
+  agentId: string;
+  runs: EgressEntry[];
+  workspaceId: string;
+}
 /** Set once the platform's CA is trusted in the current container, and cleared when the container is destroyed. */
 const TRUSTED_KEY = "trusted";
 /** Written by the platform once the container has an HTTPS intercept. */
@@ -171,7 +189,7 @@ export interface VmStorage {
 
 /** The part of the platform's outbound HTTPS routing the core uses. */
 export interface VmNetwork {
-  intercept: (hosts: readonly string[], run: VmEgressRun) => Promise<void>;
+  intercept: (hosts: readonly string[], props: VmEgressProps) => Promise<void>;
 }
 
 export interface VmCoreDeps<TSnapshot extends VmSnapshot = VmSnapshot> {
@@ -180,8 +198,6 @@ export interface VmCoreDeps<TSnapshot extends VmSnapshot = VmSnapshot> {
   checkpointWaitMs?: number;
   container: VmContainer;
   deleteAlarm: () => Promise<void>;
-  /** How long an egress change waits for the calls in flight before it restarts the VM anyway. */
-  drainMs?: number;
   files: VmFiles;
   /** How long the VM sits idle before it snapshots and sleeps. */
   idleMs: number;
@@ -292,7 +308,6 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
   checkpointWaitMs = CHECKPOINT_WAIT_MS,
   container,
   deleteAlarm,
-  drainMs = EGRESS_DRAIN_MS,
   files,
   idleMs,
   label,
@@ -429,17 +444,53 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
     }
   };
 
-  /** Routes the egress hosts through the platform, and trusts its CA the first time in each container. */
-  const applyEgress = async (egress: VmEgress): Promise<void> => {
+  /** The stored registry, or one built from an egress stored before runs shared the VM. */
+  const loadRegistry = async (): Promise<EgressRegistry | undefined> => {
+    const stored = await storage.get<EgressRegistry>(EGRESS_KEY);
+    if (stored !== undefined) {
+      return stored;
+    }
+    const legacy = await storage.get<{ hosts: string[]; run: VmEgressRun }>(
+      LEGACY_EGRESS_KEY
+    );
+    if (legacy === undefined) {
+      return;
+    }
+    const { agentId, runId, workspaceId } = legacy.run;
+    return { agentId, runs: [{ hosts: legacy.hosts, runId }], workspaceId };
+  };
+
+  const saveRegistry = async (registry: EgressRegistry): Promise<void> => {
+    await storage.put(EGRESS_KEY, registry);
+    await storage.delete(LEGACY_EGRESS_KEY);
+  };
+
+  /**
+   * Registers the union of every run's hosts, and the hosts this container
+   * already intercepts, with props that name every run. Registering a host
+   * again replaces its props. Trusts the platform's CA the first time in each
+   * container.
+   */
+  const applyEgress = async (registry: EgressRegistry): Promise<void> => {
     if (network === undefined) {
       return;
     }
+    const applied = (await storage.get<string[]>(APPLIED_KEY)) ?? [];
+    const hosts = [
+      ...new Set([...applied, ...registry.runs.flatMap((run) => run.hosts)]),
+    ];
     // Written first: an intercept that fails part way may still have added some hosts.
-    await storage.put<string[]>(APPLIED_KEY, egress.hosts);
-    if (egress.hosts.length === 0) {
+    await storage.put<string[]>(APPLIED_KEY, hosts);
+    if (hosts.length === 0) {
       return;
     }
-    await network.intercept(egress.hosts, egress.run);
+    await network.intercept(hosts, {
+      agentId: registry.agentId,
+      runs: registry.runs.map(({ runId, tokenHash }) =>
+        tokenHash === undefined ? { runId } : { runId, tokenHash }
+      ),
+      workspaceId: registry.workspaceId,
+    });
     if (!(await storage.get<boolean>(TRUSTED_KEY))) {
       await trustCa();
       await storage.put(TRUSTED_KEY, true);
@@ -473,9 +524,9 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
       await prepareWorkdir();
       // A VM whose requests go out without the platform's headers is better than no VM, so a failure here only warns.
       try {
-        const egress = await storage.get<VmEgress>(EGRESS_KEY);
-        if (applyStored && egress !== undefined) {
-          await applyEgress(egress);
+        const registry = await loadRegistry();
+        if (applyStored && registry !== undefined) {
+          await applyEgress(registry);
         }
       } catch (error) {
         console.warn(
@@ -661,63 +712,53 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
   const rename: LinuxVm["rename"] = (from, to) =>
     active(() => files.rename(from, to));
 
-  /** True when the running container has an intercept for a host that `egress` does not list. */
-  const dropsAHost = async (egress: VmEgress): Promise<boolean> => {
-    if (network === undefined || !(await isPrepared())) {
-      return false;
-    }
-    // A container started before the record existed has the stored egress applied.
-    const applied =
-      (await storage.get<string[]>(APPLIED_KEY)) ??
-      (await storage.get<VmEgress>(EGRESS_KEY))?.hosts ??
-      [];
-    const next = new Set(egress.hosts);
-    return applied.some((host) => !next.has(host));
-  };
-
-  /**
-   * Snapshots the home folder and destroys the container, so the next start
-   * has no intercepts. The caller holds the turn and has waited for the calls
-   * in flight. A failed snapshot throws and leaves the VM up: the home folder
-   * must not be lost.
-   */
-  const restartFor = async (run: VmEgressRun): Promise<void> => {
-    const saved = await saveHome();
-    if (saved !== undefined) {
-      await record(saved, run);
-      if (!saved.ok) {
-        console.error(
-          `LinuxVm ${label}: the egress change needs a restart, and the snapshot before it failed: ${saved.error}`
-        );
-        throw new Error(
-          "The VM could not save its home folder before a restart to change its outbound routing"
-        );
-      }
-    }
-    await forgetContainer();
-    await container.destroy("egress changed");
+  /** `registry` with `egress`'s run added or replaced, newest last, and no more than MAX_EGRESS_RUNS runs. */
+  const withRun = (
+    registry: EgressRegistry | undefined,
+    egress: VmEgress
+  ): EgressRegistry => {
+    const { agentId, runId, workspaceId } = egress.run;
+    const previous = registry === undefined ? [] : registry.runs;
+    const others = previous.filter((run) => run.runId !== runId);
+    const runs = [
+      ...others,
+      { hosts: egress.hosts, runId, tokenHash: egress.tokenHash },
+    ];
+    return { agentId, runs: runs.slice(-MAX_EGRESS_RUNS), workspaceId };
   };
 
   const setEgress: LinuxVm["setEgress"] = (egress) =>
     call(
       async () => {
-        // Within one turn, so a call that arrives now waits for the new container.
-        if (await dropsAHost(egress)) {
-          await drained(noneInFlight(), drainMs);
-          if (inFlight > 0) {
-            console.warn(
-              `LinuxVm ${label}: ${inFlight} call(s) still running after ${drainMs} ms, restarting for the egress change anyway`
-            );
-          }
-          await restartFor(egress.run);
-        }
-        await storage.put(EGRESS_KEY, egress);
+        // Within one turn, so a call that arrives now waits for the new intercepts.
+        const registry = withRun(await loadRegistry(), egress);
+        await saveRegistry(registry);
         // The start must not apply the stored egress as well: this call applies it once, and its failure must reach the caller.
         await start(false);
-        await applyEgress(egress);
+        await applyEgress(registry);
       },
       () => Promise.resolve()
     );
+
+  /** Not a call: it neither starts the VM nor counts as activity. */
+  const releaseEgress: LinuxVm["releaseEgress"] = (runId) =>
+    inTurn(async () => {
+      const registry = await loadRegistry();
+      if (
+        registry === undefined ||
+        !registry.runs.some((run) => run.runId === runId)
+      ) {
+        return;
+      }
+      const next = {
+        ...registry,
+        runs: registry.runs.filter((run) => run.runId !== runId),
+      };
+      await saveRegistry(next);
+      if (await isPrepared()) {
+        await applyEgress(next);
+      }
+    });
 
   /** The size of the home folder in bytes, or undefined when `du` could not tell. */
   const measureHome = async (): Promise<number | undefined> => {
@@ -940,10 +981,22 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
   };
 
   /** Called when the Durable Object starts. A restarted object has lost the inactivity timeout of a container that is still running. */
+  /**
+   * Called when the object starts, after a deploy too. A running container
+   * gets its inactivity timeout back, and its intercepts get the stored props
+   * again, since ones registered by older code may carry another shape.
+   */
   const wake = async (): Promise<void> => {
-    if (container.running) {
-      await container.setInactivityTimeout(inactivityMs);
+    if (!container.running) {
+      return;
     }
+    await container.setInactivityTimeout(inactivityMs);
+    await inTurn(async () => {
+      const registry = await loadRegistry();
+      if (registry !== undefined && (await isPrepared())) {
+        await applyEgress(registry);
+      }
+    });
   };
 
   return {
@@ -954,6 +1007,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
     lockLibrary,
     mkdir,
     readFile,
+    releaseEgress,
     remove,
     rename,
     setEgress,

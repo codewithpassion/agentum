@@ -101,6 +101,11 @@ import {
 import { createStartQueue } from "./pi-run-start.ts";
 import { RunStartAlarm } from "./pi-run-start-alarm.ts";
 import { compactionPolicyFor } from "./pi-run-tuning.ts";
+import {
+  EGRESS_TOKEN_ENV,
+  hashEgressToken,
+  mintEgressToken,
+} from "./secrets-outbound-run.ts";
 import { streamPublisher } from "./session-stream-port.ts";
 import { dynamicWorkerSandbox } from "./skill-scripts/dynamic-worker-sandbox.ts";
 import type { RunScriptDeps } from "./skill-scripts/run-script.ts";
@@ -132,6 +137,8 @@ const TASK_FOLDER_KEY = "task-folder";
 const SKILLS_KEY = "skills";
 /** The agent id, stored only when the agent runs in a Linux VM: the VM is named by it, so every session of the agent shares one VM. Absent means the isolate. */
 const VM_KEY = "linux-vm";
+/** The run token of the session's newest VM run (`StoredEgressToken`). Its commands send it so the VM's proxy books their requests to it. */
+const EGRESS_TOKEN_KEY = "vm-egress-token";
 /** The agent's computer as the newest run's `CloudStart` gave it, so the wake path installs the same computer tools and prompt paragraph. Absent means none. */
 const COMPUTER_KEY = "computer";
 /** Whether the isolate's agent may reach the network, so the wake path installs the same `web_fetch` the run did. Absent means true. */
@@ -178,6 +185,11 @@ const runRefOf = (input: CloudStart): RunRef => ({
 });
 
 type Servers = CloudStart["mcpServers"];
+
+interface StoredEgressToken {
+  runId: string;
+  token: string;
+}
 type Faux = ReturnType<typeof import("./pi-run-faux.ts")["createFaux"]>;
 
 /**
@@ -883,7 +895,9 @@ export class PiRun extends DurableObject<Env> {
       ? vmSkillSandbox(this.#vm, run.runId)
       : dynamicWorkerSandbox(this.env.LOADER, () =>
           // The isolate's requests go through here, where the rules add the credentials. Ids only: the entrypoint reads the secrets itself.
-          this.ctx.exports.SecretsOutbound({ props: run })
+          this.ctx.exports.SecretsOutbound({
+            props: { ...run, source: "isolate" },
+          })
         );
   }
 
@@ -916,9 +930,19 @@ export class PiRun extends DurableObject<Env> {
             error instanceof Error ? error.name : "unknown error"
           );
         }
+        const egress = this.#vm
+          ? await this.ctx.storage.get<StoredEgressToken>(EGRESS_TOKEN_KEY)
+          : undefined;
         return {
-          // The run's own id, so a skill script can name its run in a report.
-          env: { ...granted.env, HM_RUN_ID: run.runId },
+          env: {
+            ...granted.env,
+            // The run's own id, so a skill script can name its run in a report.
+            HM_RUN_ID: run.runId,
+            // A VM command sends it so the VM's proxy books its request to this run.
+            ...(egress?.runId === run.runId
+              ? { [EGRESS_TOKEN_ENV]: egress.token }
+              : {}),
+          },
           mask: granted.masker.mask,
           proxy: granted.proxy.length > 0,
         };
@@ -1013,26 +1037,49 @@ export class PiRun extends DurableObject<Env> {
   }
 
   /**
-   * Tells the VM which hosts the agent has a `proxy` secret for, so the
-   * platform adds the header to HTTPS requests to them outside the VM. Only
-   * ids and hosts go in. The VM still works without it, and a request to such a
-   * host then goes out without the credential. Sessions of one agent share the
-   * VM and its one egress, so it belongs to the run that set it last, and the
-   * audit of a credential added outside the VM names that run. It is called
-   * with no hosts too, so hosts an earlier run had are routed no more.
+   * Tells the VM which hosts the run has a `proxy` secret for, so the platform
+   * adds the header to HTTPS requests to them outside the VM. Sessions of one
+   * agent share the VM, so each run gets its own token: its commands send it,
+   * and the VM's proxy books each request to the run the token names (see
+   * `docs/v4/parallel-runs.md`, section 4.1). Only ids, hosts and the token's
+   * hash go to the VM. It is called with no hosts too, so the run is named.
+   * The VM still works when this fails, and its requests to such a host are
+   * then refused or go out without the credential.
    */
   async #routeVmEgress(vm: LinuxVm, run: RunRef) {
     try {
+      const token = mintEgressToken();
+      const stored: StoredEgressToken = { runId: run.runId, token };
+      await this.ctx.storage.put(EGRESS_TOKEN_KEY, stored);
       const { proxy } = await this.#services().secrets.resolveForAgent(
         run.workspaceId,
         run.agentId,
         run.runId
       );
       const hosts = [...new Set(proxy.flatMap((entry) => entry.hosts))];
-      await vm.setEgress({ hosts, run });
+      await vm.setEgress({
+        hosts,
+        run,
+        tokenHash: await hashEgressToken(token),
+      });
     } catch (error) {
       console.warn(
         `PiRun: routing the VM's proxied hosts for run ${run.runId} failed`,
+        error instanceof Error ? error.name : "unknown error"
+      );
+    }
+  }
+
+  /**
+   * Takes an ended run out of the VM's egress. Never throws: the VM's proxy
+   * refuses an ended run's requests anyway, so a failure is only logged.
+   */
+  async #releaseVmEgress(vm: LinuxVm, runId: string) {
+    try {
+      await vm.releaseEgress(runId);
+    } catch (error) {
+      console.warn(
+        `PiRun: releasing the VM's egress for run ${runId} failed`,
         error instanceof Error ? error.name : "unknown error"
       );
     }
@@ -1306,6 +1353,7 @@ export class PiRun extends DurableObject<Env> {
           await this.#checkpointVm(runId);
           if (this.#vm) {
             await removeRunScratch(this.#vm, runId);
+            await this.#releaseVmEgress(this.#vm, runId);
           }
         },
         heartbeat: (runId) =>
