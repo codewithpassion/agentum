@@ -93,6 +93,14 @@ const writeSwitched = (artifactId: string, clerkOrgId: string) => {
   }
 };
 
+const clearSwitched = (artifactId: string) => {
+  try {
+    window.sessionStorage.removeItem(switchedKey(artifactId));
+  } catch {
+    // Nothing was stored.
+  }
+};
+
 /**
  * Not available in the active workspace. When the artifact lives in another
  * workspace the person belongs to, switch to it and reload this same URL.
@@ -102,12 +110,13 @@ function ArtifactNotFound() {
   const { artifactId } = Route.useParams();
   const href = useLocation({ select: (location) => location.href });
   const { isLoaded, orgId } = useAuth();
-  const { activate } = useSwitchWorkspace(href);
+  const { activate, ready } = useSwitchWorkspace(href);
   const [state, setState] = useState<LocateState>({ status: "checking" });
   const started = useRef(false);
 
   useEffect(() => {
-    if (!isLoaded || started.current) {
+    // Wait for the switch itself too: before it is ready the switch would fail and the link would read as unavailable.
+    if (!(isLoaded && ready) || started.current) {
       return;
     }
     started.current = true;
@@ -125,10 +134,16 @@ function ArtifactNotFound() {
       }
       writeSwitched(artifactId, found.clerkOrgId);
       setState({ name: found.name, status: "switching" });
-      await activate(found.clerkOrgId);
+      try {
+        await activate(found.clerkOrgId);
+      } catch (error) {
+        // No switch happened, so a later try in this tab may switch.
+        clearSwitched(artifactId);
+        throw error;
+      }
     };
     locate().catch(() => setState({ status: "unavailable" }));
-  }, [activate, artifactId, isLoaded, orgId]);
+  }, [activate, artifactId, isLoaded, orgId, ready]);
 
   return (
     <main className="flex h-dvh items-center justify-center p-6 text-center">

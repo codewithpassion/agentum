@@ -37,5 +37,8 @@ export function useSwitchWorkspace(target = "/home") {
     [activate]
   );
 
-  return { activate, error, switchTo };
+  /** Whether Clerk can switch yet. `setActive` arrives a render or more after sign-in is known. */
+  const ready = setActive !== undefined;
+
+  return { activate, error, ready, switchTo };
 }
