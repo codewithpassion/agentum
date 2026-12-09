@@ -152,6 +152,9 @@ is still `"local"`.
 
 ## Deploy
 
+Use `wrangler` or the `cf` CLI to reach Cloudflare resources (D1 queries,
+logs, deploys). For a command you don't know, run `cf cli search "<task>"`.
+
 Local dev needs no accounts. Deploying needs a Cloudflare account (`bunx wrangler
 login`) and a D1 database (`wrangler d1 create <name>`, its id into `d1_databases`
 in `apps/web/wrangler.jsonc`). Before the first `bun run deploy`, run `wrangler d1
