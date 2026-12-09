@@ -137,9 +137,9 @@ D1 has no unique index or trigger for the rule. `runs_agent_status_idx` is a pla
 ### 1. The field
 
 - New column `agents.live_run_limit INTEGER NOT NULL DEFAULT 1`. Migration `00xx_live_run_limit.sql`. It doesn't touch `events`.
-- `MAX_LIVE_RUN_LIMIT = 4` in `packages/db/src/shared.ts`, next to `MAX_LIVE_SUBAGENTS`. Four because of the VM size and the spend overshoot. Raise it after staging.
+- `MAX_LIVE_RUN_LIMIT = 20` in `packages/db/src/shared.ts`, next to `MAX_LIVE_SUBAGENTS`. The review proposed 4 because of the VM size and the spend overshoot. On 10 Dec 2026 Dom raised it to 20 and accepted the overshoot, and the agent VM moved from `standard-1` to `standard-4` (4 vCPU, 12 GiB, 20 GB disk, the largest Cloudflare instance).
 - Validation in `agents.update` (`packages/services/src/agents.ts:954`). Each refusal says why:
-  - The limit is 1 to 4.
+  - The limit is 1 to 20.
   - Above 1 only for `runtime = 'cloud'`. Changing the runtime away from cloud resets it to 1.
   - Above 1 on a linux-vm agent with a `proxy`-mode secret granted (`secrets.mode`, `packages/db/src/schema/secrets.ts:31`) is refused: every run of that agent needs run-attributed proxy credentials (section 4). Granting a proxy secret to such an agent resets the limit to 1 and says so.
 - Raising the limit triggers a refill (section 3).
@@ -294,6 +294,7 @@ Needs a change:
 - **Now panel:** `activeRun` (`apps/web/src/components/agent/room/now/now-logic.ts:34`) shows one run. List each live run.
 - **Profile header:** `waitingRunOf` (`agent-profile.ts:241`, `.limit(1)`) shows one waiting run. Show the count.
 - **Move guard:** `assertNoLiveRun` (`agents.ts:1108`) names one run. Name the count.
+- **Slack thread notes** (added 10 Dec 2026). A Slack run that has to wait posts "Queued: N tasks ahead of this one" and shows "is queued…" (`runs.queuedAhead`, `slack.ts`). N counts the agent's live lane runs plus its older waiting ones. A failed run, including a turn-limit stop, posts its error in the thread (`slack/run-failure-note.ts`).
 
 ### 10. Kept unchanged
 

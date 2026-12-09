@@ -92,6 +92,10 @@ const SEEN_TTL_MS = 24 * 60 * 60 * 1000;
 /** One `slack.event_refused` per app and reason in this window. */
 const REFUSAL_WINDOW_MS = 10 * 60 * 1000;
 const NO_TEXT_WITH_FILES = "(see the attached files)";
+
+/** The thread note for a run that waits behind `ahead` other runs of its agent. */
+export const queuedNote = (ahead: number): string =>
+  `Queued: ${ahead === 1 ? "1 task" : `${ahead} tasks`} ahead of this one. I'll start on it as soon as I'm free.`;
 const LINKED_REPLY =
   "I linked your Slack account to your Agentum account. Please send your message again.";
 const REGEX_SPECIALS = /[.*+?^${}()|[\]\\]/g;
@@ -127,9 +131,12 @@ export const createSlackService = ({
   fetch: SlackFetch;
   /** Records the messages of a channel linked to a team room. */
   inbox: Pick<InboxService, "postExternal">;
-  runs: Pick<RunsService, "fetchPendingFiles" | "offerQueuedRun" | "startRun">;
+  runs: Pick<
+    RunsService,
+    "fetchPendingFiles" | "offerQueuedRun" | "queuedAhead" | "startRun"
+  >;
   /** Shows the working status in the thread of a Slack-started run. */
-  status: Pick<SlackStatus, "begin">;
+  status: Pick<SlackStatus, "begin" | "queue">;
   /** `SECRETS_KEY`, base64. */
   secretsKey?: string;
 }) => {
@@ -242,6 +249,26 @@ export const createSlackService = ({
         threadTs: event.threadTs ?? event.ts,
       })
     );
+  };
+
+  /**
+   * Tells the thread that its run waits behind others of the agent, and how
+   * many. The post clears the thread status, so the queued status is set
+   * after it, once "is thinking…" is shown. A run that starts at once gets no note.
+   */
+  const tellQueued = async (
+    app: SlackAppRow,
+    event: Mention,
+    runId: string,
+    statusShown: Promise<void>
+  ): Promise<void> => {
+    const ahead = await runs.queuedAhead(SYSTEM_PRINCIPAL, runId);
+    if (ahead === null) {
+      return;
+    }
+    await statusShown;
+    await replyInThread(app, event, queuedNote(ahead));
+    await status.queue(runId, app.workspaceId);
   };
 
   /**
@@ -607,6 +634,11 @@ export const createSlackService = ({
           : runs.offerQueuedRun(SYSTEM_PRINCIPAL, started.runId));
       } catch (error) {
         console.error("Slack run follow-up failed", error);
+      }
+      try {
+        await tellQueued(app, event, started.runId, statusShown);
+      } catch (error) {
+        console.error("Slack queued note failed", error);
       }
       try {
         await nameSession(app, event, started.sessionId);

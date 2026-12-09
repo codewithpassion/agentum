@@ -577,3 +577,107 @@ test("a reply in the thread of a machine run is queued when its daemon does not 
   });
   expect(runRow(runId)?.status).toBe("running");
 });
+
+const postedTexts = () =>
+  callsTo("chat.postMessage").map((call) => String(call.body.text ?? ""));
+
+test("a failed run says so in its thread, with the error", async () => {
+  const runId = await liveRun();
+
+  await composed.services.runs.completeRun(SYSTEM_PRINCIPAL, runId, {
+    error: "The model provider refused the request.\nstack trace here",
+    status: "failed",
+  });
+  await settle();
+
+  expect(callsTo("chat.postMessage").at(-1)?.body).toMatchObject({
+    channel: CHANNEL,
+    text: "I couldn't finish this. The model provider refused the request. Reply in this thread to have me carry on.",
+    thread_ts: THREAD_TS,
+  });
+  expect(callsTo("chat.delete")).toHaveLength(1);
+});
+
+test("a run stopped by its turn limit says so in its thread", async () => {
+  const runId = await liveRun();
+
+  await composed.services.runs.completeRun(SYSTEM_PRINCIPAL, runId, {
+    status: "failed",
+    stop: { kind: "turn_limit", limit: 30 },
+  });
+  await settle();
+
+  expect(postedTexts().at(-1)).toBe(
+    "I couldn't finish this. Stopped after 30 turns, the agent's limit. Reply in this thread to have me carry on."
+  );
+});
+
+test("a finished or cancelled run posts no failure note", async () => {
+  const done = await liveRun();
+  await composed.services.runs.completeRun(SYSTEM_PRINCIPAL, done, {
+    status: "done",
+    text: "Here is the summary.",
+  });
+  await settle();
+  await clickStop(done, SLACK_DOM);
+
+  expect(postedTexts().filter((text) => text.startsWith("I couldn't"))).toEqual(
+    []
+  );
+});
+
+test("a mention that waits behind the agent's running task is told how many are ahead", async () => {
+  await liveRun();
+
+  await sendEvent({
+    text: "<@U0BOT> draft the invite",
+    ts: "1789171400.000100",
+    type: "app_mention",
+    user: SLACK_MIA,
+  });
+  await settle();
+
+  const [, queued] = allRuns();
+  expect(queued?.status).not.toBe("running");
+  expect(callsTo("chat.postMessage").at(-1)?.body).toMatchObject({
+    channel: CHANNEL,
+    text: "Queued: 1 task ahead of this one. I'll start on it as soon as I'm free.",
+    thread_ts: "1789171400.000100",
+  });
+  // The post cleared the thread status, so the queued status follows it.
+  expect(callsTo("assistant.threads.setStatus").at(-1)?.body).toMatchObject({
+    status: "is queued…",
+    thread_ts: "1789171400.000100",
+  });
+});
+
+test("a mention gets no queued note when the agent has a free slot", async () => {
+  await composed.services.agents.update(
+    { kind: "user", userId: OWNER, via: "session", workspaceId },
+    cloudAgentId,
+    { liveRunLimit: 2 }
+  );
+  await liveRun();
+
+  await sendEvent({
+    text: "<@U0BOT> draft the invite",
+    ts: "1789171400.000100",
+    type: "app_mention",
+    user: SLACK_MIA,
+  });
+  await settle();
+
+  expect(postedTexts().filter((text) => text.startsWith("Queued"))).toEqual([]);
+});
+
+test("a follow-up queued behind its own thread's run counts that run as ahead", async () => {
+  steerTaken = false;
+  await liveRun();
+
+  await reply("1789171302.000300", "and then the budget");
+  await settle();
+
+  expect(postedTexts().at(-1)).toBe(
+    "Queued: 1 task ahead of this one. I'll start on it as soon as I'm free."
+  );
+});

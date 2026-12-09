@@ -1725,18 +1725,18 @@ describe("live run limit setting", () => {
     expect((await cloud()).liveRunLimit).toBe(1);
   });
 
-  test("a cloud agent takes 1 to 4 and refuses anything else, saying why", async () => {
+  test("a cloud agent takes 1 to 20 and refuses anything else, saying why", async () => {
     const agent = await cloud();
     expect(
-      (await service.update(user, agent.id, { liveRunLimit: 4 })).liveRunLimit
-    ).toBe(4);
-    for (const liveRunLimit of [0, 5, 2.5]) {
+      (await service.update(user, agent.id, { liveRunLimit: 20 })).liveRunLimit
+    ).toBe(20);
+    for (const liveRunLimit of [0, 21, 2.5]) {
       // biome-ignore lint/performance/noAwaitInLoops: each value is its own refusal
       await expect(
         service.update(user, agent.id, { liveRunLimit })
-      ).rejects.toThrow("1 to 4");
+      ).rejects.toThrow("1 to 20");
     }
-    expect((await service.get(user, agent.id)).liveRunLimit).toBe(4);
+    expect((await service.get(user, agent.id)).liveRunLimit).toBe(20);
   });
 
   test("only a cloud agent goes above 1", async () => {

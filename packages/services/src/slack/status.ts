@@ -21,6 +21,7 @@ import { describeFailure } from "./post.ts";
 
 export const THINKING_STATUS = "is thinking…";
 export const WAITING_STATUS = "is waiting for an answer…";
+export const QUEUED_STATUS = "is queued…";
 /** At most one status update per run in this many ms. */
 export const STATUS_MIN_INTERVAL_MS = 5000;
 
@@ -246,6 +247,20 @@ export const createSlackStatus = ({
     }
   };
 
+  /**
+   * Shows "is queued…" on a run that waits for a free slot. The label differs
+   * from "is thinking…", so the run's start shows that again.
+   */
+  const queue = async (runId: string, workspaceId: string): Promise<void> => {
+    try {
+      await (
+        await update(runId, workspaceId, QUEUED_STATUS, { throttle: false })
+      )?.();
+    } catch (error) {
+      console.warn(`Slack status not set: ${messageOf(error)}`);
+    }
+  };
+
   /** Never throws: a status problem must not fail the write that triggered it. */
   const onEvent = async (event: EventRecord): Promise<void> => {
     const { runId } = event;
@@ -262,7 +277,7 @@ export const createSlackStatus = ({
     }
   };
 
-  return { begin, onEvent };
+  return { begin, onEvent, queue };
 };
 
 export type SlackStatus = ReturnType<typeof createSlackStatus>;

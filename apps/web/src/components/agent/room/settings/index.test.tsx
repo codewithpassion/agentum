@@ -139,8 +139,8 @@ test("a cloud agent's Settings has the tasks-at-once field with its spend note",
   );
   expect(html).toContain("Tasks at once");
   expect(html).toMatch(THREE_SELECTED);
-  expect(html).toContain('value="4"');
-  expect(html).not.toContain('value="5"');
+  expect(html).toContain('value="20"');
+  expect(html).not.toContain('value="21"');
   expect(html).toContain("weekly limit by up to that many tasks");
 });
 

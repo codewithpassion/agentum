@@ -3476,6 +3476,51 @@ export const createRunsService = ({
   };
 
   /**
+   * How many runs a waiting run is behind, for the Slack "queued" note: the
+   * agent's live runs plus its older waiting ones, in the run's lane. Null when
+   * the run is live, has ended, or has a free slot and a free session, so it
+   * starts without waiting on another run.
+   */
+  const queuedAhead = async (
+    principal: Principal,
+    runId: string
+  ): Promise<number | null> => {
+    requireSystem(principal, "runs.offer");
+    const run = await loadRun(db, runId);
+    if (!(run && STARTING.includes(run.status))) {
+      return null;
+    }
+    const [busy, limit, [sessionLive], [olderWaiting]] = await Promise.all([
+      liveLaneCount(run.agentId),
+      liveRunLimitOfAgent(run.agentId),
+      db
+        .select({ id: runs.id })
+        .from(runs)
+        .where(
+          and(eq(runs.sessionId, run.sessionId), inArray(runs.status, LIVE))
+        )
+        .limit(1),
+      db
+        .select({ n: sql<number>`count(*)` })
+        .from(runs)
+        .where(
+          and(
+            inLane(db, runs, sql`${run.agentId}`),
+            inArray(runs.status, STARTING),
+            or(
+              lt(runs.createdAt, run.createdAt),
+              and(eq(runs.createdAt, run.createdAt), lt(runs.id, run.id))
+            )
+          )
+        ),
+    ]);
+    if (busy < limit && !sessionLive) {
+      return null;
+    }
+    return Math.max(busy + Number(olderWaiting?.n ?? 0), 1);
+  };
+
+  /**
    * Fetches the pending files of one run and offers it, for the Slack route's
    * `waitUntil` job (the sweep does the same for a job that did not finish).
    * A failed attempt throws; the third one fails the run and returns
@@ -4314,6 +4359,7 @@ export const createRunsService = ({
     onParked: (listener: ParkedListener) => {
       parkedListeners.push(listener);
     },
+    queuedAhead,
     reapExpiredLeases,
     recordDryRunSkip,
     refillAgent,

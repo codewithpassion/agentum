@@ -184,9 +184,9 @@ describe("admin tools call their port with the input", () => {
     expect(calls.updateAgent).toEqual([{ agent: "scout", liveRunLimit: 3 }]);
   });
 
-  test("update_agent refuses a live run limit outside 1 to 4", async () => {
+  test("update_agent refuses a live run limit outside 1 to 20", async () => {
     const { calls, port } = recordingAdmin();
-    for (const liveRunLimit of [0, 5]) {
+    for (const liveRunLimit of [0, 21]) {
       // biome-ignore lint/performance/noAwaitInLoops: each value is its own refusal
       const result = await callTool(
         portsWith(port),

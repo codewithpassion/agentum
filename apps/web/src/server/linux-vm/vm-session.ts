@@ -9,7 +9,7 @@ import { type LinuxVm, VmFileError } from "./vm-port.ts";
 const SNAPSHOT_BINDING = "FILES";
 const SNAPSHOT_PREFIX = "vm-snapshots/";
 const DEFAULT_IDLE_SECONDS = 180;
-const INSTANCE = "standard-1";
+const INSTANCE = "standard-4";
 
 /** What a call answers. A file error is a value, because an error thrown across RPC loses its code. */
 export type VmReply<T> =

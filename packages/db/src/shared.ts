@@ -101,7 +101,7 @@ export type RunStatus = (typeof RUN_STATUSES)[number];
 export const MAX_LIVE_SUBAGENTS = 5;
 
 /** The most live top-level runs one cloud agent may have at a time. */
-export const MAX_LIVE_RUN_LIMIT = 4;
+export const MAX_LIVE_RUN_LIMIT = 20;
 
 /** Runs in these states may still read the skills and connectors of their agent. */
 export const LIVE_RUN_STATUSES: readonly RunStatus[] = [
