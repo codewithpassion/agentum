@@ -18,6 +18,7 @@ import {
   eventsRequestSchema,
   eventsResponseSchema,
   FEATURE_LIBRARY_LIVE,
+  FEATURE_PARALLEL_RUNS,
   FEATURE_PARKED_QUESTIONS,
   FEATURE_REQUESTS,
   hasDaemonFeature,
@@ -570,5 +571,29 @@ describe("parked questions feature", () => {
         status: "pending",
       }).success
     ).toBe(true);
+  });
+});
+
+describe("parallel runs", () => {
+  test("an offer may carry the agent's live run limit", () => {
+    const offer = { agentId: "a1", runId: "r1", type: "offer" as const };
+    expect(offerSchema.safeParse({ ...offer, liveRunLimit: 3 }).success).toBe(
+      true
+    );
+    expect(offerSchema.safeParse({ ...offer, liveRunLimit: 0 }).success).toBe(
+      false
+    );
+    expect(offerSchema.safeParse({ ...offer, liveRunLimit: 1.5 }).success).toBe(
+      false
+    );
+  });
+
+  test("hasDaemonFeature finds the parallel-runs feature", () => {
+    expect(
+      hasDaemonFeature("library-sync, parallel-runs", FEATURE_PARALLEL_RUNS)
+    ).toBe(true);
+    expect(hasDaemonFeature("parallel-subagents", FEATURE_PARALLEL_RUNS)).toBe(
+      false
+    );
   });
 });

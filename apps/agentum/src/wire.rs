@@ -409,6 +409,7 @@ pub fn daemon_hello(version: &str, claude_version: &str) -> DaemonHello {
         "parallel-subagents",
         "parked-questions",
         "team-room",
+        "parallel-runs",
     ]
     .map(String::from)
     .to_vec();

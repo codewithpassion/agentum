@@ -7,6 +7,7 @@ import {
   type DoctorProblem,
   daemonFrameSchema,
   FEATURE_LIBRARY_LIVE,
+  FEATURE_PARALLEL_RUNS,
   FEATURE_STEER,
   LEASE_SECONDS,
   type RelayFrame,
@@ -52,6 +53,14 @@ export interface RelaySocket {
   deserializeAttachment: () => unknown;
   send: (data: string | ArrayBuffer) => void;
   serializeAttachment: (value: unknown) => void;
+}
+
+/** A run the relay offers to its daemon. */
+interface OfferedRun {
+  agentId: string;
+  liveRunLimit?: number;
+  runId: string;
+  subagent?: boolean;
 }
 
 /** What the socket keeps about its daemon. It survives hibernation. */
@@ -208,11 +217,27 @@ export const createRelayCore = ({
     await storage.delete(LAST_WRITE_KEY);
   };
 
+  /**
+   * An offer as this socket's daemon reads it: the agent's live run limit
+   * only for a daemon that named `parallel-runs`, so an older one keeps its
+   * one run per agent.
+   */
+  const offerFor = (
+    socket: RelaySocket,
+    { liveRunLimit, ...run }: OfferedRun
+  ): RelayFrame => ({
+    ...run,
+    ...(liveRunLimit !== undefined && takes(socket, FEATURE_PARALLEL_RUNS)
+      ? { liveRunLimit }
+      : {}),
+    type: "offer",
+  });
+
   /** Every queued or offered run of the machine's agents, oldest first. */
   const offerPending = async (socket: RelaySocket, who: MachinePrincipal) => {
     try {
       for (const run of await machines.pendingOffers(who)) {
-        send(socket, { ...run, type: "offer" });
+        send(socket, offerFor(socket, run));
       }
     } catch (error) {
       logFailure("offering queued runs", error);
@@ -333,13 +358,9 @@ export const createRelayCore = ({
   };
 
   /** Offers one run to the open sockets. Idempotent: the claim is a conditional write. */
-  const offer = (run: {
-    agentId: string;
-    runId: string;
-    subagent?: boolean;
-  }): void => {
+  const offer = (run: OfferedRun): void => {
     for (const socket of sockets()) {
-      send(socket, { ...run, type: "offer" });
+      send(socket, offerFor(socket, run));
     }
   };
 

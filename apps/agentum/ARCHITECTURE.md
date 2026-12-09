@@ -21,8 +21,14 @@ a reply belongs to its original socket generation and fails after disconnect.
 Never await a reply on the socket's own read loop. Agent-host runs abort on
 replacement; computer commands survive replacement and reconnects.
 
-`runs::Host` queues one run per agent while allowing different agents to work in
-parallel. `runs/executor` prepares files, skills and library, batches sequenced
+`runs::Host` runs as many runs of an agent at once as the agent's latest offer
+allows (`liveRunLimit`, 1 when an offer names none), and different agents work in
+parallel. Runs of one agent share its working folder: `runs/copy` attaches each
+run to it, holds the lock for setup and library syncs, names the other runs' task
+folders, which a push leaves out, and keeps one library watcher per folder. Each
+run has its own `inbox/<run>`, `tmp/<run>` (its `TMPDIR`) and
+`.claude/runs/<run>/.claude/skills`, passed to Claude Code with `--add-dir`.
+`runs/executor` prepares files, skills and library, batches sequenced
 events, maintains the lease, drives Claude, stops timers and completes after
 process exit and final library sync. `claude` owns the stream-json handshake,
 control callbacks, piped I/O and process-group TERM/KILL cleanup. `approvals`

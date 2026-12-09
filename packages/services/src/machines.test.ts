@@ -706,8 +706,8 @@ test("pendingOffers returns the queued and offered runs of this machine's agents
   seedRun("other-workspace", onM3.id, OTHER_WORKSPACE, "queued", at(0));
 
   expect(await service.pendingOffers(machinePrincipal("m1"))).toEqual([
-    { agentId: onM1.id, runId: "queued" },
-    { agentId: onM1.id, runId: "offered" },
+    { agentId: onM1.id, liveRunLimit: 1, runId: "queued" },
+    { agentId: onM1.id, liveRunLimit: 1, runId: "offered" },
   ]);
   await expect(service.pendingOffers(user)).rejects.toBeInstanceOf(
     ForbiddenError

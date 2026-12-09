@@ -1061,7 +1061,14 @@ export const createMachinesService = ({
    */
   const pendingOffers = async (
     principal: Principal
-  ): Promise<{ agentId: string; runId: string; subagent?: boolean }[]> => {
+  ): Promise<
+    {
+      agentId: string;
+      liveRunLimit: number;
+      runId: string;
+      subagent?: boolean;
+    }[]
+  > => {
     const machine = requireMachine(principal, PRESENCE_ACTION);
     authorize(machine, PRESENCE_ACTION, {
       id: machine.machineId,
@@ -1071,6 +1078,7 @@ export const createMachinesService = ({
     const offered = await db
       .select({
         agentId: runs.agentId,
+        liveRunLimit: agents.liveRunLimit,
         runId: runs.id,
         subagentLevel: runs.subagentLevel,
       })

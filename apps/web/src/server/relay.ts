@@ -170,6 +170,7 @@ export class MachineRelay extends DurableObject<Env> {
 
   offer(run: {
     agentId: string;
+    liveRunLimit?: number;
     runId: string;
     subagent?: boolean;
   }): Promise<void> {

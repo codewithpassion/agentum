@@ -83,7 +83,7 @@ describe("workspaceInstructions", () => {
     home: "/home/dom/agents/support",
     homeIsLocal: true,
     library: null,
-    scratch: { lasts: "run-start", path: "./tmp" },
+    scratch: { lasts: "run-end", path: "./tmp/run-1" },
   };
 
   test("names a local or library task folder instead of asking for markers", () => {
@@ -188,11 +188,11 @@ describe("workspaceInstructions", () => {
     expect(text).toContain("deleted when this session ends");
   });
 
-  test("machine: scratch is a folder emptied before each run", () => {
+  test("machine: scratch is the run's own folder, deleted when the run ends", () => {
     const text = workspaceInstructions(machine);
     expect(text).toContain("- Home: /home/dom/agents/support.");
-    expect(text).toContain("- Scratch: ./tmp.");
-    expect(text).toContain("emptied before your next run");
+    expect(text).toContain("- Scratch: ./tmp/run-1.");
+    expect(text).toContain("this run's own folder, deleted when this run ends");
   });
 
   test("never prints /library when the library is not local", () => {

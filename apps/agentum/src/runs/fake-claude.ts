@@ -52,7 +52,22 @@ for await (const line of createInterface({ input: process.stdin })) {
       "--allow-dangerously-skip-permissions",
       ...(frame.request.hooks ? ["--permission-prompt-tool", "stdio"] : []),
     ];
-    assert.deepEqual(process.argv.slice(4), expected.argv ?? argv);
+    // The run's own folder is a temporary path, so it is checked apart from the rest.
+    const given = process.argv.slice(4);
+    const addDir = given.indexOf("--add-dir");
+    assert.ok(addDir >= 0, "the driver passes the run's folder with --add-dir");
+    const runDir = given[addDir + 1] ?? "";
+    assert.ok(
+      existsSync(`${runDir}/.claude/skills`),
+      "the run's folder holds its skills"
+    );
+    assert.equal(
+      process.env.TMPDIR,
+      runDir.replace(/\/\.claude\/runs\/([^/]+)$/, "/tmp/$1"),
+      "TMPDIR is the run's own scratch folder"
+    );
+    given.splice(addDir, 2);
+    assert.deepEqual(given, expected.argv ?? argv);
     if (expected.env) {
       assert.deepEqual(process.env, expected.env);
     }

@@ -336,7 +336,11 @@ Needs a change:
 
 ### Machine runtime (old PR.7)
 
-`agents.update` refuses a limit above 1 for machine agents until this lands. Requirements:
+Built in PR.10 (10 Dec 2026, branch `pr10-machine-parallel`). The client announces `parallel-runs` in its hello and its claim header. A machine agent goes above 1 only while both say so and the stored limit is above 1. The relay passes `liveRunLimit` in an offer only to a socket that announced the feature. `agents.update` allows the limit on a machine agent whose machine has the capability, and checks again on a machine change.
+
+Drain: lowering the limit, or a client that stops announcing the feature, cancels nothing. No claim succeeds and the client starts no run until the live runs are below the new limit. An older client gets no limit in its offers and runs one run per agent.
+
+The requirements it met:
 
 - Announce the capability in `DaemonHello` and store it in `machines.capabilities` (`apps/agentum/src/wire.rs:47`). A per-call `X-Daemon-Features` header is not enough. Enforce it at hello, at reconnect replay (`machines.ts:1044`) and at claim.
 - Re-check the limit when `machineId` changes (`agents.ts:940-942`).

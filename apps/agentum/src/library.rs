@@ -3,6 +3,7 @@ use crate::{
     files::{Disk, safe_path},
     runs::{
         api::{Failure, Http, Result},
+        copy::inside,
         helpers::{encode, text},
     },
 };
@@ -11,7 +12,11 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+use tokio_util::sync::CancellationToken;
 
 pub const MAX_FILE_BYTES: u64 = 10 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -213,11 +218,16 @@ pub fn with_memory_root(roots: Value, slug: &str) -> Value {
 /// the disk, not the manifest, so it also catches a file that was edited, made by hand or left
 /// by an older daemon. When the folders cannot be walked (an agent made a link or a file where
 /// a folder belongs) the whole copy and its manifest are removed instead, so the next sync
-/// starts clean. An error is returned only when even that fails: a run must not start with a
-/// private file in reach.
-pub async fn purge_private(disk: &Disk) -> Result<()> {
+/// starts clean. With `shared`, another run works in the copy, so it is never removed under
+/// that run and the walk's error is returned. An error is returned whenever the walk or the
+/// removal fails: a run must not start with a private file in reach.
+pub async fn purge_private(disk: &Disk, shared: bool) -> Result<()> {
     match purge_private_folders(disk).await {
         Ok(()) => Ok(()),
+        Err(error) if shared => Err(Failure::local(format!(
+            "The library copy could not be checked for private files while another task uses it: {}",
+            error.message
+        ))),
         Err(error) => {
             tracing::warn!(message = %error.message, "Library copy could not be walked; removing it");
             remove_copy(disk).await
@@ -288,32 +298,74 @@ pub fn roots(library: &Value) -> Value {
             )
         })
 }
+/// The folders a sync leaves out of what it sends: the task folders of the other runs
+/// working in the same copy.
+pub type Skip = Arc<dyn Fn() -> Vec<String> + Send + std::marker::Sync>;
+pub const LEASE_LOST: &str = "The run lost its lease, so the library sync stopped";
 pub struct Sync<R: Remote> {
     pub remote: R,
     pub disk: Disk,
     pub roots: Value,
     pub run: String,
     manifest: BTreeMap<String, Manifest>,
+    /// Shared by every run of the copy: one sync at a time, each with the manifest as the
+    /// last one left it.
+    lock: Option<Arc<tokio::sync::Mutex<()>>>,
+    skip: Option<Skip>,
+    /// Cancelled when the run loses its lease: the sync stops before its next write.
+    stop: Option<CancellationToken>,
+}
+async fn read_manifest(disk: &Disk) -> BTreeMap<String, Manifest> {
+    let entries: Vec<Manifest> = disk
+        .read("library.manifest.json")
+        .await
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .filter(|e| safe_path(&e.path))
+        .map(|e| (e.path.clone(), e))
+        .collect()
 }
 impl<R: Remote> Sync<R> {
     pub async fn new(remote: R, disk: Disk, roots: Value, run: String) -> Self {
-        let entries: Vec<Manifest> = disk
-            .read("library.manifest.json")
-            .await
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let manifest = read_manifest(&disk).await;
         Self {
             remote,
             disk,
             roots,
             run,
-            manifest: entries
-                .into_iter()
-                .filter(|e| safe_path(&e.path))
-                .map(|e| (e.path.clone(), e))
-                .collect(),
+            manifest,
+            lock: None,
+            skip: None,
+            stop: None,
         }
+    }
+    /// The copy is shared with other runs: syncs take `lock`, and a push leaves out the
+    /// folders `skip` names when it runs.
+    pub fn shared(mut self, lock: Arc<tokio::sync::Mutex<()>>, skip: Skip) -> Self {
+        self.lock = Some(lock);
+        self.skip = Some(skip);
+        self
+    }
+    /// Stops each sync before its next write once `stop` is cancelled.
+    pub fn stop_on(mut self, stop: CancellationToken) -> Self {
+        self.stop = Some(stop);
+        self
+    }
+    fn check(&self) -> Result<()> {
+        if self
+            .stop
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(Failure::local(LEASE_LOST));
+        }
+        Ok(())
+    }
+    fn skipped(&self) -> Vec<String> {
+        self.skip.as_ref().map(|skip| skip()).unwrap_or_default()
     }
     async fn save(&self) -> Result<()> {
         self.disk
@@ -482,6 +534,15 @@ impl<R: Remote> Sync<R> {
         Ok(())
     }
     pub async fn sync_in(&mut self, only: Option<&[String]>) -> Result<Value> {
+        let lock = self.lock.clone();
+        let _held = match &lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        self.manifest = read_manifest(&self.disk).await;
+        self.sync_in_held(only).await
+    }
+    async fn sync_in_held(&mut self, only: Option<&[String]>) -> Result<Value> {
         let mut result =
             json!({"conflicts":[],"failed":[],"kept":[],"pulled":[],"removed":[],"skipped":[]});
         let files = self.remote_files(only).await?;
@@ -490,6 +551,7 @@ impl<R: Remote> Sync<R> {
             .map(|f| f.path.clone())
             .collect::<BTreeSet<_>>();
         for file in &files {
+            self.check()?;
             if file
                 .path
                 .rsplit('/')
@@ -632,13 +694,27 @@ impl<R: Remote> Sync<R> {
         Ok(())
     }
     pub async fn sync_out(&mut self) -> Result<Value> {
+        let lock = self.lock.clone();
+        let _held = match &lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
+        self.manifest = read_manifest(&self.disk).await;
+        self.sync_out_held().await
+    }
+    async fn sync_out_held(&mut self) -> Result<Value> {
         let mut result = json!({"conflicts":[],"deleted":[],"deleteSkipped":[],"failed":[],"refused":[],"skipped":[],"written":[]});
-        let files = self.local_files().await?;
+        // Another run's task folder holds its half-written files: neither sent nor deleted.
+        let skipped = self.skipped();
+        let outside = |path: &str| !skipped.iter().any(|folder| inside(path, folder));
+        let mut files = self.local_files().await?;
+        files.retain(|(path, _)| outside(path));
         let mut paths = files
             .iter()
             .map(|(p, _)| p.clone())
             .collect::<BTreeSet<_>>();
         for (path, size) in files {
+            self.check()?;
             if let Err(e) = self.push_file(&path, size, &mut result, &mut paths).await {
                 failed(&mut result, &path, &e);
             }
@@ -646,10 +722,13 @@ impl<R: Remote> Sync<R> {
         let gone = self
             .manifest
             .values()
-            .filter(|e| mode(&e.path, &self.roots).is_some() && !paths.contains(&e.path))
+            .filter(|e| {
+                mode(&e.path, &self.roots).is_some() && !paths.contains(&e.path) && outside(&e.path)
+            })
             .cloned()
             .collect::<Vec<_>>();
         for entry in gone {
+            self.check()?;
             if mode(&entry.path, &self.roots) == Some("read") {
                 push(&mut result, "refused", &entry.path);
                 continue;

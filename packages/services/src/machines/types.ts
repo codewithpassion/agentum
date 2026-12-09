@@ -134,7 +134,13 @@ export interface MachineRelayPort {
   /** Offers a run to the daemon. Does nothing when no socket is open. */
   offer: (
     machineId: string,
-    offer: { agentId: string; runId: string; subagent?: boolean }
+    offer: {
+      agentId: string;
+      /** The agent's limit; the relay passes it on only to a daemon that runs several runs at once. */
+      liveRunLimit?: number;
+      runId: string;
+      subagent?: boolean;
+    }
   ) => Promise<void>;
   /**
    * A run ended: lets go of the desktop when that run of that agent holds it.

@@ -38,6 +38,7 @@ import { RELAY_TOKEN_ENV } from "../secrets/relay.ts";
 import type { SecretsService } from "../secrets.ts";
 import { leadRoomOf } from "../teams/room-run.ts";
 import type { Principal } from "../workspaces.ts";
+import { machineParallelStartable } from "./claim-eligibility.ts";
 import { requireOrdinaryMachineRun } from "./guest-scope.ts";
 import { buildLaunchContext } from "./launch-context.ts";
 import { notHeldByPause } from "./pause-hold.ts";
@@ -163,6 +164,8 @@ export const claimForMachine = async (
     requestsForDaemon?: boolean;
     questionsLaterForDaemon?: boolean;
     teamRoomForDaemon?: boolean;
+    /** The claim's header named `parallel-runs`. */
+    parallelRunsForDaemon?: boolean;
     platformUrl: string;
   }
 ): Promise<MachineClaim> => {
@@ -219,8 +222,6 @@ export const claimForMachine = async (
     options.requestsForDaemon === true
       ? await askKeysOf(db, { id: agent.id, workspaceId: run.workspaceId })
       : undefined;
-  const sibling = alias(runs, "sibling");
-  const older = alias(runs, "older");
   const claimed = await db
     .update(runs)
     .set({
@@ -248,57 +249,7 @@ export const claimForMachine = async (
               )
             )
         ),
-        notExists(
-          db
-            .select({ id: sibling.id })
-            .from(sibling)
-            .where(
-              and(
-                or(
-                  and(
-                    eq(sibling.agentId, runs.agentId),
-                    eq(sibling.subagentLevel, 0),
-                    eq(runs.subagentLevel, 0)
-                  ),
-                  eq(sibling.sessionId, runs.sessionId)
-                ),
-                // A run parked on a question has no process, so it holds neither lane.
-                or(
-                  eq(sibling.status, "running"),
-                  and(
-                    eq(sibling.status, "waiting"),
-                    isNotNull(sibling.leaseUntil)
-                  )
-                )
-              )
-            )
-        ),
-        notExists(
-          db
-            .select({ id: older.id })
-            .from(older)
-            .where(
-              and(
-                or(
-                  and(
-                    eq(older.agentId, runs.agentId),
-                    eq(older.subagentLevel, 0),
-                    eq(runs.subagentLevel, 0)
-                  ),
-                  eq(older.sessionId, runs.sessionId)
-                ),
-                inArray(older.status, STARTING),
-                notHeldByPause(db, older),
-                or(
-                  lt(older.createdAt, runs.createdAt),
-                  and(
-                    eq(older.createdAt, runs.createdAt),
-                    lt(older.id, runs.id)
-                  )
-                )
-              )
-            )
-        )
+        laneOf(db, options.parallelRunsForDaemon, agent.liveRunLimit)
       )
     )
     .returning({ id: runs.id });
@@ -408,6 +359,77 @@ export const claimForMachine = async (
       runtimeRef: session.agentId === run.agentId ? session.runtimeRef : null,
     },
   };
+};
+
+/**
+ * The claim's lane rule. Several runs at once only for a daemon that says so
+ * in this claim and whose hello said so too: the stored limit and capability
+ * are read again inside the UPDATE (`effectiveLimitOf`).
+ */
+const laneOf = (
+  db: Database,
+  parallelRunsForDaemon: boolean | undefined,
+  liveRunLimit: number
+) =>
+  parallelRunsForDaemon === true && liveRunLimit > 1
+    ? machineParallelStartable(db)
+    : serialMachineLane(db);
+
+/**
+ * Today's machine lane, unchanged: no live run of the agent's top level or of
+ * the session, and no older queued or offered run in either. The claim uses
+ * it at limit 1 and for a daemon that does not run several runs at once.
+ */
+const serialMachineLane = (db: Database) => {
+  const sibling = alias(runs, "sibling");
+  const older = alias(runs, "older");
+  return and(
+    notExists(
+      db
+        .select({ id: sibling.id })
+        .from(sibling)
+        .where(
+          and(
+            or(
+              and(
+                eq(sibling.agentId, runs.agentId),
+                eq(sibling.subagentLevel, 0),
+                eq(runs.subagentLevel, 0)
+              ),
+              eq(sibling.sessionId, runs.sessionId)
+            ),
+            // A run parked on a question has no process, so it holds neither lane.
+            or(
+              eq(sibling.status, "running"),
+              and(eq(sibling.status, "waiting"), isNotNull(sibling.leaseUntil))
+            )
+          )
+        )
+    ),
+    notExists(
+      db
+        .select({ id: older.id })
+        .from(older)
+        .where(
+          and(
+            or(
+              and(
+                eq(older.agentId, runs.agentId),
+                eq(older.subagentLevel, 0),
+                eq(runs.subagentLevel, 0)
+              ),
+              eq(older.sessionId, runs.sessionId)
+            ),
+            inArray(older.status, STARTING),
+            notHeldByPause(db, older),
+            or(
+              lt(older.createdAt, runs.createdAt),
+              and(eq(older.createdAt, runs.createdAt), lt(older.id, runs.id))
+            )
+          )
+        )
+    )
+  );
 };
 
 const daemonRules = (toolRules: string[] | undefined) =>

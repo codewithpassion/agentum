@@ -50,6 +50,13 @@ export const FEATURE_TEAM_ROOM = "team-room";
  */
 export const FEATURE_STEER = "steer";
 
+/**
+ * The daemon runs several top-level runs of one agent at once, up to the
+ * `liveRunLimit` its offers carry. A machine agent goes above 1 only when its
+ * machine's hello named it and the claim's header names it too.
+ */
+export const FEATURE_PARALLEL_RUNS = "parallel-runs";
+
 /** Whether the value of `DAEMON_FEATURES_HEADER` names `feature`. */
 export const hasDaemonFeature = (
   header: string | null | undefined,
@@ -194,6 +201,8 @@ export type RelayHelloAck = z.infer<typeof relayHelloAckSchema>;
 
 export const offerSchema = z.strictObject({
   agentId: z.string(),
+  /** How many runs of the agent may run at once. Sent only to a daemon that named `FEATURE_PARALLEL_RUNS`. */
+  liveRunLimit: z.number().int().min(1).optional(),
   runId: z.string(),
   subagent: z.boolean().optional(),
   type: z.literal("offer"),

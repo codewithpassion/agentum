@@ -126,7 +126,7 @@ pub fn workspace_instructions(
             "- Home: {home}. It is yours and keeps its files across all your sessions. Relative paths start here. Keep notes, code and data you want to find again here. Other sessions of yours may use it at the same time."
         ),
         format!(
-            "- Scratch: {home}/tmp. Use it for downloads, builds and temporary files. It is emptied before your next run, so never keep anything there that you need later."
+            "- Scratch: {home}/tmp/{run}. Use it for downloads, builds and temporary files. It is this run's own folder, deleted when this run ends, so never keep anything there that you need later."
         ),
     ];
     let root_list = library

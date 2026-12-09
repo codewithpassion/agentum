@@ -84,8 +84,11 @@ import {
 import { validateSubagentAccess } from "./runs/access-scope.ts";
 import { authorizeArtifactRun } from "./runs/artifact-access.ts";
 import {
+  effectiveLimitOf,
   inLane,
   liveInLane,
+  machineParallelStartable,
+  machineStartable,
   parallelClaimable,
   parallelStartable,
   startable,
@@ -1584,6 +1587,7 @@ export const createRunsService = ({
       requestsForDaemon?: boolean;
       questionsLaterForDaemon?: boolean;
       teamRoomForDaemon?: boolean;
+      parallelRunsForDaemon?: boolean;
       platformUrl: string;
     }
   ): Promise<MachineClaim> => {
@@ -1735,14 +1739,18 @@ export const createRunsService = ({
     return row?.limit ?? 1;
   };
 
-  /** An agent's live-run limit; 1 when the agent is not found. */
+  /**
+   * An agent's live-run limit as the offers apply it: 1 for a machine agent
+   * whose machine has not announced `parallel-runs`, and when the agent is
+   * not found.
+   */
   const liveRunLimitOfAgent = async (agentId: string): Promise<number> => {
     const [row] = await db
-      .select({ limit: agentRows.liveRunLimit })
+      .select({ limit: effectiveLimitOf(sql`${agentId}`) })
       .from(agentRows)
       .where(eq(agentRows.id, agentId))
       .limit(1);
-    return row?.limit ?? 1;
+    return Number(row?.limit ?? 1);
   };
 
   /** How many runs of the agent's lane are running or waiting. */
@@ -3303,7 +3311,10 @@ export const createRunsService = ({
         return;
       }
       await ((await liveRunLimitOfAgent(run.agentId)) > 1
-        ? offerParallel(run.agentId, run.workspaceId, run.sessionId)
+        ? offerParallel(run.agentId, run.workspaceId, {
+            machine: adapter.kind === "machine",
+            sessionId: run.sessionId,
+          })
         : offerQueueHeads(run));
     } catch (error) {
       console.error(
@@ -3316,13 +3327,14 @@ export const createRunsService = ({
    * Above limit 1: offers every run of the agent that the claim would take
    * now, which is the oldest startable runs up to the free slots, and the head
    * of `sessionId` when it can start. That head may be another agent's run in
-   * an artifact session; its own agent's limit applies when it claims. Each
-   * offer is logged on failure and never thrown.
+   * an artifact session; its own agent's limit applies when it claims. A
+   * machine agent uses the machine claim's rules. Each offer is logged on
+   * failure and never thrown.
    */
   const offerParallel = async (
     agentId: string,
     workspaceId: string,
-    sessionId?: string
+    { machine, sessionId }: { machine: boolean; sessionId?: string }
   ): Promise<void> => {
     const at = nowIso();
     const lane = await db
@@ -3332,7 +3344,7 @@ export const createRunsService = ({
         and(
           eq(runs.agentId, agentId),
           eq(runs.workspaceId, workspaceId),
-          parallelStartable(db, at)
+          machine ? machineParallelStartable(db) : parallelStartable(db, at)
         )
       )
       .orderBy(asc(runs.createdAt), asc(runs.id))
@@ -3345,7 +3357,9 @@ export const createRunsService = ({
             and(
               eq(runs.sessionId, sessionId),
               eq(runs.workspaceId, workspaceId),
-              startable(db, runs, at, "head")
+              machine
+                ? machineStartable(db, runs, "head")
+                : startable(db, runs, at, "head")
             )
           )
           .orderBy(asc(runs.createdAt), asc(runs.id))
@@ -3377,7 +3391,7 @@ export const createRunsService = ({
     requireSystem(principal, "runs.refill");
     const [agent] = await db
       .select({
-        limit: agentRows.liveRunLimit,
+        limit: effectiveLimitOf(sql`${agentId}`),
         runtime: agentRows.runtime,
         workspaceId: agentRows.workspaceId,
       })
@@ -3386,13 +3400,15 @@ export const createRunsService = ({
       .limit(1);
     if (
       !agent ||
-      agent.limit <= 1 ||
+      Number(agent.limit) <= 1 ||
       !adapterByKind.get(agent.runtime)?.offerNextOnEnd
     ) {
       return;
     }
     try {
-      await offerParallel(agentId, agent.workspaceId);
+      await offerParallel(agentId, agent.workspaceId, {
+        machine: agent.runtime === "machine",
+      });
     } catch (error) {
       console.error(`Refilling agent ${agentId} failed:`, error);
     }
@@ -3407,6 +3423,14 @@ export const createRunsService = ({
    */
   const offerAgainIfFree = async (run: RunRecord): Promise<void> => {
     const limit = await liveRunLimitOfAgent(run.agentId);
+    if (limit > 1 && (await adapterFor(run)).adapter?.kind === "machine") {
+      // The machine offers select only what its claim would take, so they need no pre-check.
+      const current = await loadRun(db, run.id);
+      if (current && STARTING.includes(current.status)) {
+        await offerNextWaiting(current);
+      }
+      return;
+    }
     if (limit > 1) {
       // Above limit 1 the claim needs a free session and a free slot.
       const [sessionLive] = await db
@@ -3589,7 +3613,7 @@ export const createRunsService = ({
     const busy = alias(runs, "busy");
     const sessionBusy = alias(runs, "session_busy");
     const laneEnded = alias(runs, "lane_ended");
-    const limit = sql<number>`(select ${agentRows.liveRunLimit} from ${agentRows} where ${agentRows.id} = ${runs.agentId})`;
+    const limit = effectiveLimitOf(runs.agentId);
     const expired = await db
       .select()
       .from(runs)

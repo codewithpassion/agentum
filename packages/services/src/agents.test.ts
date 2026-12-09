@@ -1628,11 +1628,52 @@ describe("live run limit setting", () => {
       service.update(user, fake.id, { liveRunLimit: 2 })
     ).rejects.toMatchObject({
       code: "invalid",
-      message: expect.stringContaining("Only a cloud agent"),
+      message: expect.stringContaining("Only cloud and machine agents"),
     });
     expect(
       (await service.update(user, fake.id, { liveRunLimit: 1 })).liveRunLimit
     ).toBe(1);
+  });
+
+  test("a machine agent goes above 1 only on a machine whose client runs several tasks at once", async () => {
+    insertMachine("m-old", WORKSPACE);
+    insertMachine("m-new", WORKSPACE);
+    db.update(machines)
+      .set({
+        capabilities: JSON.stringify({ features: ["parallel-runs"] }),
+      })
+      .where(eq(machines.id, "m-new"))
+      .run();
+    const onOld = await service.create(user, {
+      machineId: "m-old",
+      model: "m",
+      name: "Old box",
+      runtime: "machine",
+    });
+    await expect(
+      service.update(user, onOld.id, { liveRunLimit: 2 })
+    ).rejects.toMatchObject({
+      code: "invalid",
+      message: expect.stringContaining("Update the client"),
+    });
+    // Moving it to a machine that can, with the new limit, is fine.
+    const moved = await service.update(user, onOld.id, {
+      liveRunLimit: 3,
+      machineId: "m-new",
+    });
+    expect(moved.liveRunLimit).toBe(3);
+    // Moving it back is checked again, so the limit cannot outlive the move.
+    await expect(
+      service.update(user, onOld.id, { machineId: "m-old" })
+    ).rejects.toThrow("Update the client");
+    expect(
+      (
+        await service.update(user, onOld.id, {
+          liveRunLimit: 1,
+          machineId: "m-old",
+        })
+      ).machineId
+    ).toBe("m-old");
   });
 
   test("a Linux VM agent with a proxy secret goes above 1, and a grant keeps its limit", async () => {
