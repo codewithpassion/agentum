@@ -45,6 +45,9 @@ pub async fn prepare(disk: &Disk, run: &str, alone: bool) -> Result<()> {
         disk.mkdir(path).await?;
     }
     disk.mkdir(&format!("{}/.claude/skills", own[2])).await?;
+    if alone {
+        disk.mkdir(".claude/skills").await?;
+    }
     disk.remove(".mcp.json", false).await?;
     // The copy outlives runs, and a run for another person (or none) can read it.
     library::purge_private(disk, !alone).await
@@ -190,8 +193,14 @@ pub async fn execute(
             tracing::info!("Another task of this agent works in the same folder");
         }
         let [inbox, tmp, run_dir] = run_folders(run);
-        if let Err(e) = files::skills(&http, run, &disk, &format!("{run_dir}/.claude/skills")).await
-        {
+        // A run alone keeps its skills where Claude Code always found them, so an agent at
+        // one task at a time runs as before. Beside another run, skills go in its own folder.
+        let skills_dir = if alone {
+            ".claude/skills".to_owned()
+        } else {
+            format!("{run_dir}/.claude/skills")
+        };
+        if let Err(e) = files::skills(&http, run, &disk, &skills_dir).await {
             tracing::warn!(status = e.status, "Skills did not sync; run continues");
         }
         let mut watch_receive = None;
@@ -265,13 +274,13 @@ pub async fn execute(
         let driver_steer = host.steer.load(Ordering::Relaxed);
         let driver_events = events.clone();
         let driver_cancel = cancel.clone();
-        let driver_run_dir = disk.root.join(&run_dir);
+        let driver_run_dir = (!alone).then(|| disk.root.join(&run_dir));
         let driver_tmp = disk.root.join(&tmp);
         let driver = tokio::spawn(async move {
             claude::drive(Driver {
                 binary: driver_config.claude_binary.as_deref().unwrap_or("claude"),
                 disk: &driver_disk,
-                run_dir: &driver_run_dir,
+                run_dir: driver_run_dir.as_deref(),
                 tmp: &driver_tmp,
                 claim: &driver_claim,
                 machine: &driver_config.machine_id,

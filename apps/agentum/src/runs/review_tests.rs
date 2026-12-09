@@ -69,7 +69,7 @@ touch exited
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
-        run_dir: &run_dir,
+        run_dir: Some(&run_dir),
         tmp: &tmp,
         claim: &c,
         machine: "machine",
@@ -607,7 +607,7 @@ async fn abort_escalates_to_kill_and_reaps_whole_group() {
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
-        run_dir: &run_dir,
+        run_dir: Some(&run_dir),
         tmp: &tmp,
         claim: &c,
         machine: "machine",
@@ -921,7 +921,7 @@ async fn steered_drive(temp: &std::path::Path, turns: &str) -> (Value, Vec<bool>
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
-        run_dir: &run_dir,
+        run_dir: Some(&run_dir),
         tmp: &tmp,
         claim: &c,
         machine: "machine",
@@ -1025,7 +1025,7 @@ cat > rest
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
-        run_dir: &run_dir,
+        run_dir: Some(&run_dir),
         tmp: &tmp,
         claim: &c,
         machine: "machine",
@@ -1090,7 +1090,7 @@ async fn a_steer_whose_asker_gave_up_is_not_written() {
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
-        run_dir: &run_dir,
+        run_dir: Some(&run_dir),
         tmp: &tmp,
         claim: &c,
         machine: "machine",

@@ -55,18 +55,30 @@ for await (const line of createInterface({ input: process.stdin })) {
     // The run's own folder is a temporary path, so it is checked apart from the rest.
     const given = process.argv.slice(4);
     const addDir = given.indexOf("--add-dir");
-    assert.ok(addDir >= 0, "the driver passes the run's folder with --add-dir");
-    const runDir = given[addDir + 1] ?? "";
-    assert.ok(
-      existsSync(`${runDir}/.claude/skills`),
-      "the run's folder holds its skills"
-    );
-    assert.equal(
-      process.env.TMPDIR,
-      runDir.replace(/\/\.claude\/runs\/([^/]+)$/, "/tmp/$1"),
-      "TMPDIR is the run's own scratch folder"
-    );
-    given.splice(addDir, 2);
+    if (addDir >= 0) {
+      // Beside another run: its own folder holds its skills.
+      const runDir = given[addDir + 1] ?? "";
+      assert.ok(
+        existsSync(`${runDir}/.claude/skills`),
+        "the run's folder holds its skills"
+      );
+      assert.equal(
+        process.env.TMPDIR,
+        runDir.replace(/\/\.claude\/runs\/([^/]+)$/, "/tmp/$1"),
+        "TMPDIR is the run's own scratch folder"
+      );
+      given.splice(addDir, 2);
+    } else {
+      // A run alone keeps its skills in the working folder, as before parallel runs.
+      assert.ok(
+        existsSync(".claude/skills"),
+        "the working folder holds the skills"
+      );
+      assert.ok(
+        /\/tmp\/[^/]+$/.test(process.env.TMPDIR ?? ""),
+        "TMPDIR is the run's own scratch folder"
+      );
+    }
     assert.deepEqual(given, expected.argv ?? argv);
     if (expected.env) {
       assert.deepEqual(process.env, expected.env);

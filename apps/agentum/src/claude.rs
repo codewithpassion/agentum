@@ -326,8 +326,9 @@ pub struct Driver<'a> {
     pub binary: &'a str,
     pub disk: &'a Disk,
     /// The run's own folder, passed with `--add-dir` so Claude Code loads the skills in
-    /// its `.claude/skills`. The working folder may hold other runs of the agent.
-    pub run_dir: &'a std::path::Path,
+    /// its `.claude/skills`, when other runs of the agent share the working folder. A run
+    /// alone has none and keeps its skills in the working folder's `.claude/skills`.
+    pub run_dir: Option<&'a std::path::Path>,
     /// The run's own scratch folder, its `TMPDIR`.
     pub tmp: &'a std::path::Path,
     pub claim: &'a Value,
@@ -397,9 +398,10 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
             "--permission-mode",
             "bypassPermissions",
             "--allow-dangerously-skip-permissions",
-        ])
-        .arg("--add-dir")
-        .arg(run_dir);
+        ]);
+    if let Some(dir) = run_dir {
+        command.arg("--add-dir").arg(dir);
+    }
     if steer {
         command.arg("--replay-user-messages");
     }
