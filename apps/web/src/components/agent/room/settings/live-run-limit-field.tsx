@@ -60,7 +60,7 @@ export function LiveRunLimitField({
         How many conversations the agent works on at the same time. Messages in
         one conversation still go one at a time. The weekly limit is checked
         when a task ends, so above 1 the agent can pass its weekly limit by up
-        to that many tasks. A Linux VM agent with a proxy secret stays at 1.
+        to that many tasks. Tasks of a Linux VM agent share its VM.
       </FieldDescription>
       {error === undefined ? null : (
         <p className="text-destructive text-xs" role="alert">

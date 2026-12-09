@@ -31,7 +31,6 @@ import { authorize, ForbiddenError } from "./authz.ts";
 import {
   CLOUD_ENVIRONMENT_KEY,
   cloudEnvironmentError,
-  cloudEnvironmentOf,
 } from "./cloud/environment.ts";
 import { CLOUD_DEFAULT_MODEL, isAnthropicModel } from "./cloud/models.ts";
 import { CLOUD_NETWORK_KEY, networkAccessError } from "./cloud/network.ts";
@@ -43,7 +42,6 @@ import {
   requireAgentOwnerOrAdmin,
   requireUser,
 } from "./guards.ts";
-import { assertLiveRunLimit, hasProxySecret } from "./live-run-limit.ts";
 import { hasAgentHostRole } from "./machines.ts";
 import { NO_KEY_MESSAGE } from "./managed/keys.ts";
 import type { MembersService } from "./members.ts";
@@ -970,28 +968,18 @@ export const createAgentsService = ({
     if (parsed.handsTo !== undefined) {
       await assertHandsTo(db, { handsTo: parsed.handsTo, id, workspaceId });
     }
-    await assertLimitAfterPatch(current, parsed);
+    assertLimitAfterPatch(current, parsed);
   };
 
-  /** The live run limit rules, on the agent as the patch leaves it: cloud only above 1, and the proxy-secret rule. */
-  const assertLimitAfterPatch = async (
+  /** The live run limit rule, on the agent as the patch leaves it: only a cloud agent goes above 1. */
+  const assertLimitAfterPatch = (
     current: AgentRecord,
     parsed: z.output<typeof agentUpdateSchema>
-  ): Promise<void> => {
+  ): void => {
     const liveRunLimit = parsed.liveRunLimit ?? current.liveRunLimit;
-    if (liveRunLimit <= 1) {
-      return;
-    }
-    if (current.runtime !== "cloud") {
+    if (liveRunLimit > 1 && current.runtime !== "cloud") {
       throw new ServiceError("invalid", CLOUD_ONLY_LIMIT_MESSAGE);
     }
-    assertLiveRunLimit({
-      environment: cloudEnvironmentOf(
-        parsed.runtimeConfig ?? current.runtimeConfig
-      ),
-      liveRunLimit,
-      proxySecret: await hasProxySecret(db, current.workspaceId, current.id),
-    });
   };
 
   /** Offers the agent's queued runs when a patch raised its live run limit. */
@@ -1041,7 +1029,7 @@ export const createAgentsService = ({
     }
 
     // The limit is written only when the patch names it, so an unrelated
-    // change never puts back a limit a proxy-secret grant has just reset.
+    // change never puts back a limit another writer has just changed.
     const values: AgentValues = {
       handsTo: JSON.stringify(parsed.handsTo ?? current.handsTo),
       instructions: parsed.instructions ?? current.instructions,

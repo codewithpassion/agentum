@@ -42,10 +42,6 @@ import {
   requireUser,
   type UserPrincipal,
 } from "./guards.ts";
-import {
-  holdProxySecretAgentsAtOne,
-  PROXY_SECRET_LIMIT_MESSAGE,
-} from "./live-run-limit.ts";
 import { effectiveRunScope, scopeAllows } from "./runs/access-scope.ts";
 import type { Clock } from "./runs/types.ts";
 import type { ProxyGrant } from "./secrets/placeholders.ts";
@@ -511,22 +507,6 @@ export const createSecretsService = ({
         version: next.version,
       })
       .where(and(eq(secrets.id, id), eq(secrets.workspaceId, workspaceId)));
-    if (mode === "proxy" && row.mode !== "proxy") {
-      const grantees = await db
-        .select({ agentId: agentSecrets.agentId })
-        .from(agentSecrets)
-        .where(
-          and(
-            eq(agentSecrets.secretId, id),
-            eq(agentSecrets.workspaceId, workspaceId)
-          )
-        );
-      await holdAtOneAfterGrant(
-        user.userId,
-        workspaceId,
-        grantees.map((entry) => entry.agentId)
-      );
-    }
     return toSummary(next);
   };
 
@@ -569,31 +549,6 @@ export const createSecretsService = ({
       throw new ServiceError("not_found", "Agent not found");
     }
     return agent;
-  };
-
-  /**
-   * Puts Linux VM agents that now have a proxy secret back to one live run,
-   * and says so on each agent it changed.
-   */
-  const holdAtOneAfterGrant = async (
-    userId: string,
-    workspaceId: string,
-    agentIds: readonly string[]
-  ): Promise<void> => {
-    const changed = await holdProxySecretAgentsAtOne(db, workspaceId, agentIds);
-    for (const agentId of changed) {
-      // biome-ignore lint/performance/noAwaitInLoops: one event per agent, rarely more than one
-      await events.append({
-        actor: { id: userId, kind: "user" },
-        agentId,
-        payload: {
-          changed: ["liveRunLimit"],
-          reason: PROXY_SECRET_LIMIT_MESSAGE,
-        },
-        type: "agent.updated",
-        workspaceId,
-      });
-    }
   };
 
   /** The ids of the secrets an agent is granted. */
@@ -665,7 +620,6 @@ export const createSecretsService = ({
             ),
           ]),
     ]);
-    await holdAtOneAfterGrant(user.userId, workspaceId, [agentId]);
     return ids.sort();
   };
 
@@ -694,7 +648,6 @@ export const createSecretsService = ({
         workspaceId,
       })
       .onConflictDoNothing();
-    await holdAtOneAfterGrant(user.userId, workspaceId, [agentId]);
   };
 
   /** Takes one secret out of the agent's grants. Does nothing when it was not granted. */
@@ -917,6 +870,34 @@ export const createSecretsService = ({
   ): Promise<ProxyMatch[]> =>
     proxyMatches(await grantedTo(workspaceId, agentId, runId), host);
 
+  /**
+   * The runs among `runIds` that are live (running or waiting) runs of the
+   * agent in the workspace. A Linux VM is shared by the agent's live runs, and
+   * its proxy books a request to one of them only while it is live, so a
+   * command that outlives its run gets no credential.
+   */
+  const liveRunsOf = async (
+    workspaceId: string,
+    agentId: string,
+    runIds: readonly string[]
+  ): Promise<string[]> => {
+    if (runIds.length === 0) {
+      return [];
+    }
+    const rows = await db
+      .select({ id: runs.id })
+      .from(runs)
+      .where(
+        and(
+          inArray(runs.id, [...runIds]),
+          eq(runs.workspaceId, workspaceId),
+          eq(runs.agentId, agentId),
+          inArray(runs.status, ["running", "waiting"])
+        )
+      );
+    return rows.map((row) => row.id);
+  };
+
   /** The proxy rules for `host` of the workspace's secrets called `names`. Unknown names are ignored. */
   const proxyForNames = async (
     workspaceId: string,
@@ -1025,6 +1006,7 @@ export const createSecretsService = ({
     grant,
     grantsOf,
     list,
+    liveRunsOf,
     maskerFor,
     placeholdersFor,
     proxyFor,

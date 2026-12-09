@@ -85,6 +85,8 @@ export const GUEST_SESSION_TOKEN = tokenPrefix("guest");
 export const ROOM_ADMISSION = tokenPrefix("adm");
 /** Live room tickets. */
 export const ROOM_TICKET = tokenPrefix("room");
+/** Linux VM run tokens: name the run a proxied request from the VM belongs to. */
+export const EGRESS_RUN_TOKEN = tokenPrefix("egr");
 
 /** Whether `value` starts with either namespace, so it claims to be a platform token. */
 export const isPlatformToken = (value: string): boolean =>

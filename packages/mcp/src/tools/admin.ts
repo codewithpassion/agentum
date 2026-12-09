@@ -78,7 +78,7 @@ const liveRunLimit = z
   .min(1)
   .max(MAX_LIVE_RUN_LIMIT)
   .describe(
-    `How many tasks a cloud agent may run at once, 1 to ${MAX_LIVE_RUN_LIMIT}. Only cloud agents go above 1, and a Linux VM agent with a proxy secret stays at 1. The weekly spend limit is checked when a task ends, so an agent can pass it by up to this many tasks.`
+    `How many tasks a cloud agent may run at once, 1 to ${MAX_LIVE_RUN_LIMIT}. Only cloud agents go above 1. Tasks of a Linux VM agent share its VM. The weekly spend limit is checked when a task ends, so an agent can pass it by up to this many tasks.`
   );
 
 const secretRule = z.strictObject({

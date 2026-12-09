@@ -1156,3 +1156,64 @@ test("subagents refuse ungranted secrets and apply the parent intersection on ev
     (await service.resolveForAgent(WORKSPACE, agentA, "child")).env
   ).toEqual({});
 });
+
+describe("live runs of a shared Linux VM (PR.11)", () => {
+  const setStatus = (runId: string, status: "finished" | "waiting") =>
+    db.update(runRows).set({ status }).where(eq(runRows.id, runId)).run();
+
+  test("liveRunsOf keeps only running or waiting runs of that agent in that workspace", async () => {
+    seedRun(agentA, "a-running");
+    seedRun(agentA, "a-waiting");
+    seedRun(agentA, "a-done");
+    seedRun(agentB, "b-running");
+    setStatus("a-waiting", "waiting");
+    setStatus("a-done", "finished");
+    const ids = ["a-running", "a-waiting", "a-done", "b-running", "missing"];
+    expect(
+      [...(await service.liveRunsOf(WORKSPACE, agentA, ids))].sort()
+    ).toEqual(["a-running", "a-waiting"]);
+    expect(await service.liveRunsOf(OTHER_WORKSPACE, agentA, ids)).toEqual([]);
+    expect(await service.liveRunsOf(WORKSPACE, agentA, [])).toEqual([]);
+  });
+
+  test("two live runs with different scopes each get their own run's rules", async () => {
+    const openai = await proxySecret();
+    const echo = await service.create(admin, {
+      mode: "proxy",
+      name: "ECHO_KEY",
+      rules: [{ ...rule, host: "echo.example.test" }],
+      value: ECHO,
+    });
+    await service.setGrants(user, agentA, [openai.id, echo.id]);
+    seedRun(agentA, "wide");
+    seedRun(agentA, "narrow");
+    db.update(runRows)
+      .set({ accessScope: JSON.stringify({ secrets: [echo.id] }) })
+      .where(eq(runRows.id, "narrow"))
+      .run();
+    const names = async (runId: string, host: string) =>
+      (await service.proxyFor(WORKSPACE, agentA, host, runId)).map(
+        (match) => match.name
+      );
+    expect(await names("wide", "api.openai.com")).toEqual(["OPENAI_API_KEY"]);
+    expect(await names("narrow", "api.openai.com")).toEqual([]);
+    expect(await names("wide", "echo.example.test")).toEqual(["ECHO_KEY"]);
+    expect(await names("narrow", "echo.example.test")).toEqual(["ECHO_KEY"]);
+  });
+
+  test("a grant revoked while the run is live applies to its next request", async () => {
+    const openai = await proxySecret();
+    await service.grant(user, agentA, openai.id);
+    seedRun(agentA, "live");
+    expect(
+      await service.proxyFor(WORKSPACE, agentA, "api.openai.com", "live")
+    ).toHaveLength(1);
+    await service.revoke(user, agentA, openai.id);
+    expect(
+      await service.proxyFor(WORKSPACE, agentA, "api.openai.com", "live")
+    ).toEqual([]);
+    expect(await service.liveRunsOf(WORKSPACE, agentA, ["live"])).toEqual([
+      "live",
+    ]);
+  });
+});
