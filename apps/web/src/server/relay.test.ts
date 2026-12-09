@@ -360,6 +360,54 @@ describe("MachineRelay connections", () => {
     ]);
   });
 
+  test("a hello that names parallel-runs is offered its queued runs with the agent's limit", async () => {
+    const identity = await enrolMachine();
+    const agent = await services.agents.create(user, {
+      machineId: identity.machineId,
+      model: "claude-sonnet-4-5",
+      name: "Pelican",
+      runtime: "machine",
+    });
+    const started = await services.runs.startRun(user, {
+      agentId: agent.id,
+      input: { text: "hi" },
+      session: { origin: "ui" },
+    });
+    const socket = await dial(identity);
+
+    await core.message(socket, helloWithFeatures(["parallel-runs"]));
+
+    expect(socket.frames()).toEqual([
+      expect.objectContaining({ type: "hello_ack" }),
+      {
+        agentId: agent.id,
+        liveRunLimit: 1,
+        runId: started.runId,
+        type: "offer",
+      },
+    ]);
+  });
+
+  test("an offer carries the limit only to a daemon that named parallel-runs", async () => {
+    const identity = await enrolMachine();
+    const older = await dial(identity);
+    await core.message(older, helloFrame);
+    const newer = new FakeSocket();
+    open.push(newer);
+    await core.message(newer, helloWithFeatures(["parallel-runs"]));
+    older.sent = [];
+    newer.sent = [];
+
+    core.offer({ agentId: "agent_1", liveRunLimit: 3, runId: "run_1" });
+
+    expect(older.frames()).toEqual([
+      { agentId: "agent_1", runId: "run_1", type: "offer" },
+    ]);
+    expect(newer.frames()).toEqual([
+      { agentId: "agent_1", liveRunLimit: 3, runId: "run_1", type: "offer" },
+    ]);
+  });
+
   test("offer and cancel go to the open sockets", async () => {
     const identity = await enrolMachine();
     const socket = await dial(identity);

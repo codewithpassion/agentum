@@ -12,7 +12,7 @@ import { errorMessage } from "#/lib/error-message";
 const ID = "agent-live-run-limit";
 const LIMITS = Array.from({ length: MAX_LIVE_RUN_LIMIT }, (_, at) => at + 1);
 
-/** How many tasks a cloud agent runs at once. Saves on pick and shows the server's refusal under the field. */
+/** How many tasks a cloud or machine agent runs at once. Saves on pick and shows the server's refusal under the field. */
 export function LiveRunLimitField({
   agentId,
   liveRunLimit,
@@ -60,7 +60,9 @@ export function LiveRunLimitField({
         How many conversations the agent works on at the same time. Messages in
         one conversation still go one at a time. The weekly limit is checked
         when a task ends, so above 1 the agent can pass its weekly limit by up
-        to that many tasks. A Linux VM agent with a proxy secret stays at 1.
+        to that many tasks. A Linux VM agent with a proxy secret stays at 1, and
+        a machine agent goes above 1 once its machine runs an agentum client
+        that can.
       </FieldDescription>
       {error === undefined ? null : (
         <p className="text-destructive text-xs" role="alert">

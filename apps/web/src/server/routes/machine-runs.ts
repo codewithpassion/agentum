@@ -13,6 +13,7 @@ import {
   FEATURE_CURRENT_APPROVALS,
   FEATURE_LIBRARY_LIVE,
   FEATURE_LIBRARY_SYNC,
+  FEATURE_PARALLEL_RUNS,
   FEATURE_PARKED_QUESTIONS,
   FEATURE_REQUESTS,
   FEATURE_TEAM_ROOM,
@@ -114,6 +115,11 @@ export const machineRunRoutes = () => {
           teamRoomForDaemon: hasDaemonFeature(
             c.req.header(DAEMON_FEATURES_HEADER),
             FEATURE_TEAM_ROOM
+          ),
+          // Several runs of one agent at once only for a daemon that says so.
+          parallelRunsForDaemon: hasDaemonFeature(
+            c.req.header(DAEMON_FEATURES_HEADER),
+            FEATURE_PARALLEL_RUNS
           ),
           // The address the daemon reached us at is one it can use for /mcp.
           platformUrl: new URL(c.req.url).origin,

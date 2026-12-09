@@ -40,6 +40,7 @@ export const createMachineRuntime = ({
     try {
       await relay.offer(agent.machineId, {
         agentId: agent.id,
+        liveRunLimit: agent.liveRunLimit,
         runId: run.id,
         ...(run.subagentLevel > 0 ? { subagent: true } : {}),
       });

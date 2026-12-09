@@ -11,6 +11,7 @@ import { getTrpc } from "#/integrations/trpc/client";
 import type { RoomTabProps } from "../room-data.ts";
 import { Manage, RoomSection, TabBody } from "../section.tsx";
 import { LiveRunLimitField } from "./live-run-limit-field.tsx";
+import { showsLiveRunLimit } from "./live-run-limit-logic.ts";
 import { PlainChoices } from "./plain-choices.tsx";
 
 const FORM_ID = "room-settings-form";
@@ -59,7 +60,7 @@ export function SettingsTab({ room }: RoomTabProps) {
             model={room.agent.model}
             runtimeConfig={room.agent.runtimeConfig}
           />
-          {room.agent.runtime === "cloud" ? (
+          {showsLiveRunLimit(room.agent.runtime) ? (
             <LiveRunLimitField
               agentId={agentId}
               liveRunLimit={room.agent.liveRunLimit}

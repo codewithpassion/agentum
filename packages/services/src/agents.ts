@@ -43,7 +43,12 @@ import {
   requireAgentOwnerOrAdmin,
   requireUser,
 } from "./guards.ts";
-import { assertLiveRunLimit, hasProxySecret } from "./live-run-limit.ts";
+import {
+  assertLiveRunLimit,
+  hasProxySecret,
+  MACHINE_LIMIT_MESSAGE,
+  machineRunsParallel,
+} from "./live-run-limit.ts";
 import { hasAgentHostRole } from "./machines.ts";
 import { NO_KEY_MESSAGE } from "./managed/keys.ts";
 import type { MembersService } from "./members.ts";
@@ -83,7 +88,7 @@ const liveRunLimitSchema = z
   .min(1, { error: LIMIT_RANGE_MESSAGE })
   .max(MAX_LIVE_RUN_LIMIT, { error: LIMIT_RANGE_MESSAGE });
 const CLOUD_ONLY_LIMIT_MESSAGE =
-  "Only a cloud agent runs more than one task at once. Machine and managed agents run one at a time.";
+  "Only cloud and machine agents run more than one task at once. A managed agent runs one at a time.";
 
 /** Fails an agent whose `runtimeConfig` names a cloud environment that does not exist, or that sets one on an agent that does not run in the cloud, or whose network setting is not a boolean or is set on an agent that does not run in the cloud, or whose library paths are invalid, or whose turn limit is out of range, or that sets a turn limit on a managed agent, which has no turn count. */
 const assertRuntimeConfig = (
@@ -973,13 +978,30 @@ export const createAgentsService = ({
     await assertLimitAfterPatch(current, parsed);
   };
 
-  /** The live run limit rules, on the agent as the patch leaves it: cloud only above 1, and the proxy-secret rule. */
+  /**
+   * The live run limit rules, on the agent as the patch leaves it: above 1
+   * for a cloud agent, or a machine agent whose machine runs several runs at
+   * once (checked again when the patch moves it to another machine), and the
+   * proxy-secret rule.
+   */
   const assertLimitAfterPatch = async (
     current: AgentRecord,
     parsed: z.output<typeof agentUpdateSchema>
   ): Promise<void> => {
     const liveRunLimit = parsed.liveRunLimit ?? current.liveRunLimit;
     if (liveRunLimit <= 1) {
+      return;
+    }
+    if (current.runtime === "machine") {
+      const machineId = parsed.machineId ?? current.machineId;
+      if (
+        !(
+          machineId &&
+          (await machineRunsParallel(db, current.workspaceId, machineId))
+        )
+      ) {
+        throw new ServiceError("invalid", MACHINE_LIMIT_MESSAGE);
+      }
       return;
     }
     if (current.runtime !== "cloud") {

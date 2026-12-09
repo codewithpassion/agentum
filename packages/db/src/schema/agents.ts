@@ -45,7 +45,8 @@ export const agents = sqliteTable(
     id: id(),
     instructions: text("instructions").notNull(),
     // How many top-level runs of this agent may be live at once (1 to
-    // `MAX_LIVE_RUN_LIMIT`). Above 1 only for cloud agents.
+    // `MAX_LIVE_RUN_LIMIT`). Above 1 for cloud agents, and for machine agents
+    // whose machine announced `parallel-runs`.
     liveRunLimit: integer("live_run_limit").notNull().default(1),
     // Set when runtime is 'machine'.
     machineId: text("machine_id").references(() => machines.id),

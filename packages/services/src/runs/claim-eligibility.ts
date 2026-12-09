@@ -7,7 +7,9 @@
  */
 import type { Database } from "@repo/db";
 import { agents } from "@repo/db/schema/agents";
+import { machines } from "@repo/db/schema/machines";
 import { runs } from "@repo/db/schema/runs";
+import { FEATURE_PARALLEL_RUNS } from "@repo/protocol/machine";
 import {
   type AnyColumn,
   and,
@@ -238,6 +240,118 @@ export const parallelStartable = (db: Database, at: string) => {
         or(not(exclusive(db, runs, agentId)), sql`${live} = 0 and ${rank} = 0`),
         sql`${live} + ${rank} < ${limitOf(db, agentId)}`
       )
+    )
+  );
+};
+
+/*
+ * The machine variant (parallel runs on the Rust client, old PR.7). A machine
+ * agent has no computer and no VM, so its lane is its top-level runs, and a
+ * run parked on a question holds no slot: it has no process on the machine
+ * (NV.4). A machine agent goes above limit 1 only while its machine's hello
+ * named `parallel-runs`; otherwise its limit counts as 1, which drains it.
+ */
+
+/** A machine run holds its lane while it runs, or waits on a question with a lease. */
+const isMachineLive = (run: RunTable & Record<"leaseUntil", AnyColumn>) =>
+  sql`(${run.status} = 'running' or (${run.status} = 'waiting' and ${run.leaseUntil} is not null))`;
+
+// A literal, so the claim spends no bound parameter on it.
+const PARALLEL_RUNS_SQL = sql.raw(`'${FEATURE_PARALLEL_RUNS}'`);
+
+/** The agent's machine said `parallel-runs` in its last hello (`machines.capabilities.features`). */
+export const machineRunsParallel = (agentId: AnyColumn | SQL) =>
+  sql`exists (select 1 from ${agents} pa join ${machines} pm on pm.id = pa.machine_id, json_each(case when json_valid(pm.capabilities) then pm.capabilities else '{}' end, '$.features') pf where pa.id = ${agentId} and pf.value = ${PARALLEL_RUNS_SQL})`;
+
+/**
+ * The live-run limit the claim and the offers apply: a machine agent whose
+ * machine has not announced `parallel-runs` counts as 1, every other agent
+ * has its stored limit. 1 when the agent is not found.
+ */
+export const effectiveLimitOf = (agentId: AnyColumn | SQL) =>
+  sql<number>`coalesce((select case when ea.runtime = 'machine' and not ${machineRunsParallel(sql`ea.id`)} then 1 else ea.live_run_limit end from ${agents} ea where ea.id = ${agentId}), 1)`;
+
+/**
+ * `run` heads its session and could start on a machine with a free slot, by
+ * today's machine claim: queued or offered, no files still downloading, not
+ * held by a pause, no live run in its session and no older queued or offered
+ * run of its session free of a pause hold.
+ */
+export const machineStartable = (
+  db: Database,
+  run: RunTable & Record<"leaseUntil", AnyColumn>,
+  name: string
+) => {
+  const head = alias(runs, `${name}_head`);
+  const busy = alias(runs, `${name}_busy`);
+  return and(
+    isStarting(run),
+    isNull(run.pendingFiles),
+    notHeldByPause(db, run),
+    notExists(
+      db
+        .select({ id: busy.id })
+        .from(busy)
+        .where(and(eq(busy.sessionId, run.sessionId), isMachineLive(busy)))
+    ),
+    notExists(
+      db
+        .select({ id: head.id })
+        .from(head)
+        .where(
+          and(
+            eq(head.sessionId, run.sessionId),
+            isStarting(head),
+            notHeldByPause(db, head),
+            olderThan(head, run)
+          )
+        )
+    )
+  );
+};
+
+/** The number of the machine agent's top-level runs that hold a slot. */
+export const machineLiveInLane = (db: Database, agentId: AnyColumn | SQL) => {
+  const live = alias(runs, "m_lane_live");
+  return sql<number>`(${db
+    .select({ n: sql`count(*)` })
+    .from(live)
+    .where(
+      and(
+        eq(live.agentId, agentId),
+        eq(live.subagentLevel, 0),
+        isMachineLive(live)
+      )
+    )})`;
+};
+
+/**
+ * Whether a row of `runs` would be claimed now by a machine that runs several
+ * runs at once. A subagent run is outside the lane and starts on its session's
+ * rules alone, as in today's machine claim. A top-level run starts when the
+ * oldest startable runs of the lane, itself included, fit the free slots.
+ * The machine claim adds its own guard that the agent is on the claiming
+ * machine.
+ */
+export const machineParallelStartable = (db: Database) => {
+  const { agentId } = runs;
+  const ahead = alias(runs, "m_ahead");
+  const rank = sql<number>`(${db
+    .select({ n: sql`count(*)` })
+    .from(ahead)
+    .where(
+      and(
+        eq(ahead.agentId, agentId),
+        eq(ahead.subagentLevel, 0),
+        machineStartable(db, ahead, "m_ahead"),
+        olderThan(ahead, runs)
+      )
+    )})`;
+  return and(
+    machineStartable(db, runs, "m_claim"),
+    or(
+      gt(runs.subagentLevel, 0),
+      sql`${machineLiveInLane(db, agentId)} + ${rank} < ${effectiveLimitOf(agentId)}`
     )
   );
 };

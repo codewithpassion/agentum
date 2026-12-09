@@ -30,7 +30,10 @@ type Db = ReturnType<typeof migrated>;
 let db: Db;
 let nowMs: number;
 let clock: Clock;
-let offers: { machineId: string; offer: { agentId: string; runId: string } }[];
+let offers: {
+  machineId: string;
+  offer: { agentId: string; liveRunLimit?: number; runId: string };
+}[];
 let cancels: [string, string][];
 let offerError: Error | null;
 let steers: { machineId: string; runId: string; text: string }[];
@@ -145,7 +148,7 @@ test("startRun offers the new run to the machine and marks it offered", async ()
   expect(offers).toEqual([
     {
       machineId: MACHINE_ID,
-      offer: { agentId, runId: started.runId },
+      offer: { agentId, liveRunLimit: 1, runId: started.runId },
     },
   ]);
   expect(runRow(started.runId)?.status).toBe("offered");
@@ -229,7 +232,7 @@ test("the minute sweep offers a run queued for over 60 seconds again", async () 
   expect(offers).toHaveLength(2);
   expect(offers[1]).toEqual({
     machineId: MACHINE_ID,
-    offer: { agentId, runId: started.runId },
+    offer: { agentId, liveRunLimit: 1, runId: started.runId },
   });
 });
 
