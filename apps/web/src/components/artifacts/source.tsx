@@ -5,12 +5,13 @@ import {
   isArtifactTextFile,
 } from "@repo/protocol/artifacts";
 import { type MouseEvent, useCallback, useEffect, useState } from "react";
-import { Button } from "#/components/ui/button";
+import { Button, buttonVariants } from "#/components/ui/button";
 import { Spinner } from "#/components/ui/spinner";
 import { Tabs, TabsList, TabsTrigger } from "#/components/ui/tabs";
 import { getTrpc } from "#/integrations/trpc/client";
 import { errorMessage } from "#/lib/error-message";
 import { CallsTabTrigger } from "./calls.tsx";
+import { fileDownloadPath } from "./viewer/viewer-logic.ts";
 
 export function ArtifactTabs({
   canManage,
@@ -101,18 +102,35 @@ export function SourceFiles({
   );
 }
 
-export function SourcePreview({
+function SourceBody({
   file,
+  href,
   read,
 }: {
   file: ArtifactSourceFile;
+  href: string;
   read?: ArtifactsReadFileOutput | null;
 }) {
+  if (file.contentType.startsWith("image/")) {
+    return (
+      // biome-ignore lint/correctness/useImageSize: an artifact file's dimensions are unknown; the box is capped instead
+      <img
+        alt={file.path}
+        className="max-h-[70vh] max-w-full object-contain p-3"
+        src={href}
+      />
+    );
+  }
+  if (file.contentType.startsWith("video/")) {
+    return (
+      // biome-ignore lint/a11y/useMediaCaption: an agent's artifact file has no captions track to offer
+      <video className="max-h-[70vh] max-w-full p-3" controls src={href} />
+    );
+  }
   if (!isArtifactTextFile(file.contentType)) {
     return (
       <p className="p-3 text-muted-foreground text-sm">
-        {file.contentType} · {file.size} bytes. This is a binary file. Download
-        has it.
+        {file.contentType} · {file.size} bytes. This is a binary file.
       </p>
     );
   }
@@ -120,7 +138,7 @@ export function SourcePreview({
     return <Spinner />;
   }
   return (
-    <div className="min-w-0 flex-1 overflow-auto p-3">
+    <div className="p-3">
       {read.truncated ? (
         <p className="mb-3 text-muted-foreground text-sm">
           Showing the first 512 KB. The text was cut. Download has the full
@@ -142,6 +160,32 @@ export function SourcePreview({
           </span>
         ))}
       </pre>
+    </div>
+  );
+}
+
+export function SourcePreview({
+  file,
+  href,
+  read,
+}: {
+  file: ArtifactSourceFile;
+  /** Where the browser fetches this one file, as an attachment. */
+  href: string;
+  read?: ArtifactsReadFileOutput | null;
+}) {
+  return (
+    <div className="min-w-0 flex-1 overflow-auto">
+      <div className="flex justify-end px-3 pt-3">
+        <a
+          className={buttonVariants({ size: "sm", variant: "outline" })}
+          download
+          href={href}
+        >
+          Download {file.path.slice(file.path.lastIndexOf("/") + 1)}
+        </a>
+      </div>
+      <SourceBody file={file} href={href} read={read} />
     </div>
   );
 }
@@ -218,6 +262,7 @@ export function ArtifactSource({
       {file && !error ? (
         <SourcePreview
           file={file}
+          href={fileDownloadPath(artifactId, version, file.path)}
           read={read?.path === selected ? read : null}
         />
       ) : null}

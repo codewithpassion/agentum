@@ -38,6 +38,7 @@ test("source renders escaped read-only text with line numbers and truncation not
   const html = renderToStaticMarkup(
     <SourcePreview
       file={files[4]}
+      href="/f"
       read={{
         ...files[4],
         text: "<h1>Hi</h1>\nnext",
@@ -52,11 +53,40 @@ test("source renders escaped read-only text with line numbers and truncation not
   expect(html).not.toContain("textarea");
 });
 
-test("binary files show metadata and a Download note", () => {
-  const html = renderToStaticMarkup(<SourcePreview file={files[2]} />);
-  expect(html).toContain("image/png");
+test("every file gets a download link named after it", () => {
+  const html = renderToStaticMarkup(
+    <SourcePreview file={files[1]} href="/api/f?path=server%2Fz.js" />
+  );
+  expect(html).toContain('href="/api/f?path=server%2Fz.js"');
+  expect(html).toContain("download");
+  expect(html).toContain("Download z.js");
+});
+
+test("images and videos preview from the download URL", () => {
+  const image = renderToStaticMarkup(
+    <SourcePreview file={files[2]} href="/f/a.png" />
+  );
+  expect(image).toContain("<img");
+  expect(image).toContain('src="/f/a.png"');
+  const video = renderToStaticMarkup(
+    <SourcePreview
+      file={{ contentType: "video/mp4", path: "clip.mp4", size: 9 }}
+      href="/f/clip.mp4"
+    />
+  );
+  expect(video).toContain("<video");
+  expect(video).toContain('src="/f/clip.mp4"');
+});
+
+test("other binary files show their metadata", () => {
+  const html = renderToStaticMarkup(
+    <SourcePreview
+      file={{ contentType: "application/zip", path: "a.zip", size: 3 }}
+      href="/f"
+    />
+  );
+  expect(html).toContain("application/zip");
   expect(html).toContain("3 bytes");
-  expect(html).toContain("Download");
 });
 
 test("readers see Source while Access log stays with managers", () => {

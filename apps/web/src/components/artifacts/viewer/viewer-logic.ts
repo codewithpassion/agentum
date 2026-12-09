@@ -32,6 +32,15 @@ export function downloadPath(artifactId: string, version: number): string {
   return `/api/artifacts/${artifactId}/download?version=${version}`;
 }
 
+/** One file of one version, served as an attachment. */
+export function fileDownloadPath(
+  artifactId: string,
+  version: number,
+  path: string
+): string {
+  return `/api/artifacts/${artifactId}/file?path=${encodeURIComponent(path)}&version=${version}`;
+}
+
 export interface Byline {
   agent: string | null;
   owner: string;
