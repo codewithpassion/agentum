@@ -2938,6 +2938,18 @@ export const createRunsService = ({
     return false;
   };
 
+  /** Whether a run of the calling run's agent, in its workspace, started `run`. */
+  const startedByAgent = async (
+    run: RunRecord,
+    principal: Extract<Principal, { kind: "run" }>
+  ): Promise<boolean> => {
+    if (!run.parentRunId) {
+      return false;
+    }
+    const parent = await loadRun(db, run.parentRunId, principal.workspaceId);
+    return parent?.agentId === principal.agentId;
+  };
+
   const getRun = async (
     principal: Principal,
     runId: string
@@ -2949,12 +2961,14 @@ export const createRunsService = ({
       workspaceId: run.workspaceId,
     });
     await requireVisibleSession(principal, run);
-    // A run reads its own agent's runs and the runs it started.
+    // A run reads its own agent's runs and the hand-offs its agent started,
+    // also from an earlier run: "what's the state?" arrives in a new run.
     if (
       principal.kind === "run" &&
       run.agentId !== principal.agentId &&
       run.parentRunId !== principal.runId &&
-      run.subagentLevel === 0
+      run.subagentLevel === 0 &&
+      !(await startedByAgent(run, principal))
     ) {
       throw new ServiceError("not_found", "Run not found");
     }
