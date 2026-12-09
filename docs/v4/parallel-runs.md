@@ -357,6 +357,62 @@ Only after the staging trial shows the shared desktop is the bottleneck. Require
 - **Isolation.** All displays run under one executor identity. Separate displays give routing, not isolation.
 - **Capacity.** Measure Chromium memory per instance before picking the cap.
 
+#### Design (PR.12)
+
+The computer keeps its base desktop, as today, and can run up to N more displays, one per run. A run that uses the desktop gets its own X display, D-Bus session and Chromium profile copy. Runs stop taking turns.
+
+**Capability and old clients.**
+
+- The client announces `desktop_runs: N` in its computer hello, only while its desktop runs. `agentum run --desktop-runs N` sets the cap. The default is 4, and 0 turns the feature off.
+- The relay uses per-run displays only when the hello carries `desktop_runs`. Without it, the relay runs today's single lease unchanged: one run at a time, and other runs get "desktop busy". The server needs no flag, and an old client keeps working.
+- A new client that gets a frame without a run id uses the base display. That covers an old server and the few callers with no run.
+
+**Who allocates.**
+
+- The client owns allocation. The relay never names a display. It stamps `run_id` on a run's frames from the principal, never from anything the caller sent.
+- Only an agent's desktop op carries `create_display: true`. A person's screenshot, input or clipboard call, and the clipboard clear after a person, never create a display or use capacity. A person asking for a run that has no display gets `desktop_unavailable`.
+- `exec` carries the run id but never creates a display. A command gets the run's `DISPLAY` if the run has one, and no `DISPLAY` otherwise, never another run's. Most runs only run commands. If `exec` allocated, 20 runs at the run limit would take every display before one of them touched the desktop. So the prompt says to call `desktop_screenshot` first, which opens the run's desktop.
+- Each allocation gets a generation number from a counter in the client. `desktop_release` ends the run's generation and leaves a tombstone for its run id, so a late frame can't start a new one.
+- A display that sees no op for 30 minutes is reaped, with no tombstone, so a run that comes back gets a fresh display. This covers a release sent while the client was offline. It is not the 2-minute agent idle, so a run that thinks for a few minutes keeps its pages.
+- When all N displays are in use, a new run's desktop op fails with `desktop_full`: "All N desktops on this computer are in use by other tasks. Try again in a minute."
+
+**Release.** The existing run-end listener (`createDesktopRelease`) calls `relay.releaseDesktop`. On a per-run computer, that also sends `desktop_release {run_id}`. The client then:
+
+1. kills every process whose command line has `--user-data-dir=<the run's profile>`, because `exec` children run in their own `setsid` session and outlive Xvfb;
+2. stops openbox, the D-Bus daemon and Xvfb;
+3. deletes the run's folder, the profile copy with it.
+
+A client that starts sweeps the run folders the same way, so nothing leaks across a crash.
+
+**Desktop processes.**
+
+- Run folders are `<state>/dr/<display>`, named by display number, not run id, so the bus address `unix:path=<state>/dr/91/bus` is no longer than the base one. The 100-byte check still applies.
+- Each run display gets its own `dbus-daemon --session`.
+- openbox starts from `/usr/bin/openbox` when it exists, which skips the packaged wrapper that adds tint2 and xterm.
+- Display numbers start above the base display and skip any with an X lock file or socket, so another instance's display is never taken.
+- Run displays skip the Chromium sandbox self-test. The base desktop already ran it.
+
+**Env.** `exec` applies the request's env first and the display env last. The request can't set `DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS` or `XDG_RUNTIME_DIR` on a computer with a desktop. This is routing, not isolation. Every display runs as one user, and a command can still `export DISPLAY=:90`.
+
+**Profiles.**
+
+- The persistent default profile stays where the packaged `chromium` wrapper puts it: `<state>/desktop/chromium-profile`, beside the base desktop's Xauthority.
+- The wrapper takes the profile folder from `dirname($XAUTHORITY)`, so a run's Chromium opens `<state>/dr/<display>/chromium-profile` with no change to the wrapper. For hosts without the wrapper, the run's env also adds `--user-data-dir` with the same path to `CHROMIUM_FLAGS`.
+- The copy is made when the display is created. The client claims the base profile's `SingletonLock` with an atomic `symlink`. Chromium uses the same lock, so a base browser can't start while the copy runs. If the lock is held by a live process on this host, the base browser is open: the run starts with an empty profile and the client logs it. A stale lock is replaced. No `pgrep`.
+- The copy takes `Local State`, `Default/Preferences`, `Default/Network/Cookies` with its `-wal` and `-journal` files, `Default/IndexedDB`, `Default/Local Storage` and `Default/Session Storage`.
+- Nothing is promoted back. A login a person makes during a takeover lives in that run's copy and ends with it. To keep a login for every run, sign in on the base desktop.
+
+**People.**
+
+- A person's control stays machine-wide. All displays run as one user, so another run's `exec` could read the person's screen and clipboard. A person's hold still refuses every agent op on the computer except `cancel`, as today.
+- One pending takeover per computer stays, for the same reason (`requests.ts`).
+- A takeover shows the display of the run that asked: the viewer gets the request's `runId`.
+- The clipboard clear after a person carries `all_displays: true`, so every display's selections are emptied. An old client ignores the field and clears its one display.
+- The viewer, the status route and the clipboard routes take `?run=<runId>`. The services check that the run is in the workspace and that its agent uses this computer. The route passes it to the relay as a header, as it does the viewer's user.
+- Without `?run`, the viewer shows the base desktop. The viewer pump captures each display separately and sends each frame only to the people watching that display.
+
+**Not in this task.** Isolation between runs, promoting logins back, Chromium memory measurement (the cap stays configurable), and Browser Run per conversation.
+
 ### Browser Run per conversation
 
 `browser_sessions.session_id` already holds the Cloudflare Browser Run session id (`agents.ts:87-96`, `browser/service.ts:114, 149`). So the key change is:
