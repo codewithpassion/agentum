@@ -141,7 +141,7 @@ D1 has no unique index or trigger for the rule. `runs_agent_status_idx` is a pla
 - Validation in `agents.update` (`packages/services/src/agents.ts:954`). Each refusal says why:
   - The limit is 1 to 20.
   - Above 1 only for `runtime = 'cloud'`. Changing the runtime away from cloud resets it to 1.
-  - Above 1 on a linux-vm agent with a `proxy`-mode secret granted (`secrets.mode`, `packages/db/src/schema/secrets.ts:31`) is refused: every run of that agent needs run-attributed proxy credentials (section 4). Granting a proxy secret to such an agent resets the limit to 1 and says so.
+  - A linux-vm agent with a `proxy`-mode secret may go above 1 too, since PR.11 attributes each proxied request to its run (section 4.1). Before PR.11 such an agent was held at 1, and granting it a proxy secret reset the limit.
 - Raising the limit triggers a refill (section 3).
 
 ### 2. The claim
@@ -160,7 +160,7 @@ Definitions, for agent `A` with limit `L`:
    - `notHeldByPause(x)` and `currentGuestRun(x)` hold.
    - It is in `A`'s lane: `x.agent_id = A` and (`x.subagent_level = 0` or `hasComputer`).
 3. **Live.** `live(A)` is the number of `A`'s lane runs in `running` or `waiting`. A cloud run waiting on a question keeps its slot, as today.
-4. **Exclusive.** A run is exclusive when `A` is a linux-vm agent and the run or an ancestor has an access scope. That covers subagents (`runs.ts:1251`), which are refused on such agents today. The validation in section 1 keeps proxy-secret agents at limit 1, so this rule is the backstop.
+4. **Exclusive.** A run is exclusive when `A` is a linux-vm agent and the run or an ancestor has an access scope. That covers subagents (`runs.ts:1251`), which are refused on such agents today. It stays after PR.11: a run token tells the proxy which run sent a request, but every command runs as root in one container, so a scoped run could read an unscoped run's token or env secrets from `/proc` (section 4.1).
 5. **Rank.** `rank(R)` is the number of eligible runs of `A` older than `R`, by `(created_at, id)`.
 
 Claim `R` above limit 1 when `R` is eligible and all of these hold:
@@ -209,6 +209,22 @@ The VM has one egress setting, and its intercepts carry one run's props. Two rul
 - **`setEgress` replaces.** Today `applyEgress` only adds, and an empty host list is skipped. Change `setEgress` and `applyEgress` (`vm-core.ts:405-415, 586-591`) so that the stored egress replaces the old one. Intercepts for hosts that are no longer listed are removed, and an empty list clears them all. `#routeVmEgress` (`pi-run.ts:1004-1029`) calls `setEgress` even when the run has no proxy hosts.
   - If the Sandbox container has no call that removes an intercept, the VM must restart before an exclusive run that needs other grants starts. That is a container destroy after a checkpoint. Check the `@cloudflare/sandbox` API in the task.
 - A run's commands can outlive the run. Commands time out at `MAX_EXEC_TIMEOUT_MS = 600_000` (`vm-env.ts:46`). So the drain barrier waits until the VM has no command in flight (`busy === 0` in `vm-core.ts`) before the exclusive run changes egress. `VmSession` gets `idle(): Promise<void>` for that.
+
+### 4.1 Run-attributed proxy requests (PR.11)
+
+PR.11 lets a linux-vm agent with a proxy secret run several tasks at once. The platform's HTTPS intercept hands `SecretsOutbound` a decrypted request and the props it was registered with. Nothing in it says which process sent it. So the run has to be named inside the request.
+
+- **Run token.** `PiRun` mints a random token for each run when it routes the VM's egress (`ag_egr_` plus 32 random bytes, `EGRESS_RUN_TOKEN` in `token-prefixes`). It keeps the token in its own storage and gives the VM only its SHA-256. The run's commands and skill scripts get it as `$AGENTUM_EGRESS_TOKEN`. No migration and no new Worker secret.
+- **Carrier.** The command sends `X-Agentum-Egress-Token: $AGENTUM_EGRESS_TOKEN` to the credentialed host. No client sends that on its own, and the intercept carries no process identity, so there is no transparent way. A proxy URL with credentials doesn't work either, because HTTPS through a proxy is a `CONNECT` tunnel that a Worker never sees decrypted. The VM prompt says to send the header, and a refusal says how.
+- **Registry in the VM's object.** `VmCore` stores one entry per run: its hosts and its token hash. `setEgress` adds or replaces the calling run's entry and leaves the others. `releaseEgress(runId)` drops it when the run completes. Each change registers the union of all entries' hosts again, plus the hosts already intercepted in this container, with props `{source: "vm", agentId, workspaceId, runs: [{runId, tokenHash}]}`. Registering a host again replaces its handler and props (Cloudflare containers docs, "Change policies at runtime"). A start and a wake of the object register the stored registry again, so a restarted VM and a deploy both get it back.
+- **No restart.** An intercept carries no authority now: every request is checked against its own run's current grants, and a host with no matching rule passes through bare. So a host that no run needs any more stays intercepted until the container stops, and dropping a host never restarts the VM under other runs. PR.4's restart-on-drop is gone.
+- **`SecretsOutbound` on VM props.** It strips the header from every request, then:
+  - A token whose hash is in `props.runs` names that run. A token that isn't, or one that is malformed, is refused with 403. It never falls back to another run.
+  - No token: if exactly one run of `props.runs` is live, the request is that run's. Otherwise it is refused with 403. This keeps a serial agent working with every client, as before PR.11.
+  - The named run must be a `running` or `waiting` run of `props.agentId` in `props.workspaceId`, read from D1 on every request. A token of an ended run is refused, so commands that outlive their run stop using credentials, and a registry entry that a crashed run left behind is harmless.
+  - Then `proxyFor(workspace, agent, host, runId)` reads the grants and the run's access scope as before. A grant revoked mid-run applies to the next request.
+- **Isolate props** get `source: "isolate"` and keep trusting `props.runId`: the isolate holds only the stub and can't forge them. Props without a `source` come from an intercept registered before the deploy and are refused, until the next registration replaces them.
+- **What it does not isolate.** Every command runs as root in one container. A command can read another run's `AGENTUM_EGRESS_TOKEN`, and its env secrets, from `/proc/<pid>/environ` while that run has a process alive. The token stops one run's requests from being booked to another by accident. It is not a boundary against a hostile command. That is why scoped runs stay exclusive (section 2): the only runs that share the VM are unscoped runs of one agent, which hold the same grants anyway.
 
 ### 5. VM isolation per run
 
@@ -307,7 +323,7 @@ Needs a change:
 ## What stays serial
 
 - One live run per session. Pi, Claude Code and Anthropic sessions take one turn at a time, and `PiRun`'s "newest run" keys assume it.
-- Exclusive runs (scoped runs) on a linux-vm agent, and every run of a linux-vm agent with proxy secrets.
+- Exclusive runs (scoped runs) on a linux-vm agent. Since PR.11, runs of a linux-vm agent with proxy secrets share the VM (section 4.1).
 - The desktop of a computer: one run of one agent at a time, or one person.
 - VM start, checkpoint and idle sleep.
 - Library syncs of one working copy, under the lease.
@@ -395,6 +411,7 @@ Each task is small enough for one dispatcher round. 1 comes first; after it, 2, 
 | PR.7 | Several agents per computer: drop the index, `attachComputer`, one pending takeover per machine, computer card text, the "shared logins" note | M | `packages/services/src/machines.test.ts`: two agents attach one computer. `packages/services/src/requests.test.ts`: a second takeover on the same machine is refused, on another machine it is allowed. `packages/services/src/takeover.test.ts`: hand-back frees the desktop for the other agent. `apps/web/src/components/agent/profile/profile-logic.test.ts`: the shared note. |
 | PR.8 | Setting and UI: `agents.update` validation and refill, tRPC, MCP `update_agent` (`packages/mcp/src/tools/admin.ts`), the settings field with the spend note, roster, Now panel, profile header, move guard | M | `packages/services/src/agents.test.ts`: range, cloud only, runtime change resets. `packages/mcp/src/tools/admin.test.ts`. `packages/services/src/roster.test.ts`: counts, active before failed. `apps/web/src/components/agent/room/now/now-logic.test.ts`: several runs. |
 | PR.9 | Staging trial (rollout step 2), go or no-go for production and for the deferred display work | S | Written up in the task log. |
+| PR.11 | Run-attributed proxy requests on linux-vm (section 4.1): run token, egress registry, `SecretsOutbound` checks each request against its own live run, proxy-secret agents above limit 1 | M | `vm-core-egress.test.ts`: union of runs' hosts, release, no restart, start and wake register again. `secrets-outbound-run.test.ts`: own token, another run's token, unknown token, no token with one or two live runs, ended run. `secrets.test.ts`: two runs with different scopes, a grant revoked mid-run. `agents.test.ts`: a proxy secret no longer holds the limit at 1. |
 
 ## Open questions and risks
 
@@ -402,7 +419,7 @@ Each task is small enough for one dispatcher round. 1 comes first; after it, 2, 
 2. **Spend overshoot.** Up to N runs past the cap per agent, and the sum of limits per workspace. Accept it at N = 4, or add a mid-run check?
 3. **`exec` and the lease.** A command can start Chromium while the desktop is free, and another run can then take the lease. Should `exec` take the lease on computers with a desktop? That makes all computer work serial across runs.
 4. **Clipboard between agent holders.** It is cleared after a person, not after an agent. Clear it at every hand-over?
-5. **Removing intercepts.** If the Sandbox container can't remove an HTTPS intercept, PR.4 needs a VM restart before a run with other grants. That restart takes a checkpoint and a cold start.
+5. **Removing intercepts.** The container can't remove an intercept, and PR.4 restarted the VM to drop one. Since PR.11 an intercept carries no authority (section 4.1), so stale intercepts stay until the container stops and nothing restarts.
 6. **Shared home writes.** Two runs editing one file in home: last write wins. The prompt line helps. Whether models cope is unproven.
 7. **Display number.** The prompt says `:99` (`attachments.ts:212`). The client picks from 90 up. Check that they agree on real computers.
 8. **Who may share a computer.** Attaching checks the agent only. Sharing a computer shares its logins, so should attaching to a computer that already serves another agent also need that agent's owner or an admin?
@@ -435,7 +452,7 @@ What changed from the first draft:
 Points I did not take, and why:
 
 - **gpt #7, per-run writable copies of the library published with etag checks.** That is a new sync model. The owner's model is a shared home, like Claude Code sessions in one repo. I kept the shared home and closed the concrete leak instead: sync-out skips other runs' task folders, and a lost lease stops writes. Two runs editing the same home file is accepted as last-write-wins, with conflict copies against the remote (open question 6).
-- **gpt #1, bind each VM request to a run identity.** That needs a per-run proxy inside the VM. I made the runs that need distinct grants run alone instead, which is enough for unscoped, proxy-free agents like the pilot.
+- **gpt #1, bind each VM request to a run identity.** That needs a per-run proxy inside the VM. I made the runs that need distinct grants run alone instead, which is enough for unscoped, proxy-free agents like the pilot. PR.11 later did bind each proxied request to its run, with a run token in a header (section 4.1).
 - **gpt #2, keep parallel computer use off until it works with managed runs.** PR.6 threads the run through the managed screenshot path too. With that, the lease is correct for managed runs, so it doesn't need to wait.
 - **gpt #8, a separate `HOME` per run.** Commands share `HOME=/root` and the default cwd. Installs and caches there are meant to persist across runs (`vm-core.ts` `INSTALL_PREFIX`). Per-run scratch covers the real collisions.
 - **gpt #5, choose strict FIFO.** I chose oldest-eligible-first above limit 1, because strict FIFO is exactly the head-of-line blocking of the incident. Strict FIFO stays at limit 1.
