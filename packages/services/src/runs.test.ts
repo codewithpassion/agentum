@@ -554,6 +554,31 @@ test("a run reads its own agent's runs and the runs it started, not others", asy
   expect(error).toMatchObject({ code: "not_found" });
 });
 
+test("a later run of the agent reads a hand-off an earlier run of it started", async () => {
+  const earlier = await start(user, spyAgentId);
+  await runs.claimRun(SYSTEM_PRINCIPAL, earlier.runId);
+  const handoff = await start(
+    runPrincipal(earlier.runId, spyAgentId),
+    fakeAgentId,
+    { session: { origin: "mcp" } }
+  );
+  // A person asks for the state: a new run of the same agent, with no parent.
+  const later = await start(user, spyAgentId);
+  const principal = runPrincipal(later.runId, spyAgentId);
+
+  expect((await runs.getRun(principal, handoff.runId)).id).toBe(handoff.runId);
+
+  // A third agent's run does not reach it: the hand-off is not its agent's.
+  const thirdAgentId = (
+    await agents.create(user, { model: "m", name: "Third", runtime: "fake" })
+  ).id;
+  const third = await start(user, thirdAgentId);
+  const error = await failure(
+    runs.getRun(runPrincipal(third.runId, thirdAgentId), handoff.runId)
+  );
+  expect(error).toMatchObject({ code: "not_found" });
+});
+
 test("a trigger-started run has a null subject", async () => {
   const trigger: Principal = {
     agentId: spyAgentId,
