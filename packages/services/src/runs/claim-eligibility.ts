@@ -260,7 +260,7 @@ const isMachineLive = (run: RunTable & Record<"leaseUntil", AnyColumn>) =>
 const PARALLEL_RUNS_SQL = sql.raw(`'${FEATURE_PARALLEL_RUNS}'`);
 
 /** The agent's machine said `parallel-runs` in its last hello (`machines.capabilities.features`). */
-export const machineRunsParallel = (agentId: AnyColumn | SQL) =>
+const announcedParallelRuns = (agentId: AnyColumn | SQL) =>
   sql`exists (select 1 from ${agents} pa join ${machines} pm on pm.id = pa.machine_id, json_each(case when json_valid(pm.capabilities) then pm.capabilities else '{}' end, '$.features') pf where pa.id = ${agentId} and pf.value = ${PARALLEL_RUNS_SQL})`;
 
 /**
@@ -269,7 +269,7 @@ export const machineRunsParallel = (agentId: AnyColumn | SQL) =>
  * has its stored limit. 1 when the agent is not found.
  */
 export const effectiveLimitOf = (agentId: AnyColumn | SQL) =>
-  sql<number>`coalesce((select case when ea.runtime = 'machine' and not ${machineRunsParallel(sql`ea.id`)} then 1 else ea.live_run_limit end from ${agents} ea where ea.id = ${agentId}), 1)`;
+  sql<number>`coalesce((select case when ea.runtime = 'machine' and not ${announcedParallelRuns(sql`ea.id`)} then 1 else ea.live_run_limit end from ${agents} ea where ea.id = ${agentId}), 1)`;
 
 /**
  * `run` heads its session and could start on a machine with a free slot, by

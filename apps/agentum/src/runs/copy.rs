@@ -20,12 +20,14 @@ pub struct Copy {
     /// Held while a run prepares the folder and while it syncs the library copy.
     pub lock: Arc<tokio::sync::Mutex<()>>,
     attached: Mutex<Attached>,
+    /// One watcher on `<folder>/library` for every run that watches it. It has its own
+    /// lock because its callback takes `attached`: `attached` is never held while the
+    /// watcher is made, started or dropped.
+    watcher: Mutex<Option<notify::RecommendedWatcher>>,
 }
 #[derive(Default)]
 struct Attached {
     runs: Vec<Member>,
-    /// One watcher on `<folder>/library` for every run that watches it.
-    watcher: Option<notify::RecommendedWatcher>,
 }
 struct Member {
     run: String,
@@ -85,8 +87,8 @@ impl Attachment {
     pub fn watch(&self, library: &Path) -> Option<mpsc::UnboundedReceiver<()>> {
         use notify::Watcher;
         let (send, receive) = mpsc::unbounded_channel();
-        let mut attached = self.copy.attached.lock().unwrap();
-        if attached.watcher.is_none() {
+        let mut watcher_slot = self.copy.watcher.lock().unwrap();
+        if watcher_slot.is_none() {
             let copy = Arc::downgrade(&self.copy);
             let root = library.to_path_buf();
             let mut watcher =
@@ -101,8 +103,9 @@ impl Attachment {
             watcher
                 .watch(library, notify::RecursiveMode::Recursive)
                 .ok()?;
-            attached.watcher = Some(watcher);
+            *watcher_slot = Some(watcher);
         }
+        let mut attached = self.copy.attached.lock().unwrap();
         let member = attached.runs.iter_mut().find(|m| m.run == self.run)?;
         member.wake = Some(send);
         Some(receive)
@@ -111,14 +114,23 @@ impl Attachment {
 impl Drop for Attachment {
     fn drop(&mut self) {
         let mut folders = self.copies.folders.lock().unwrap();
-        let mut attached = self.copy.attached.lock().unwrap();
-        attached.runs.retain(|member| member.run != self.run);
-        if attached.runs.iter().all(|member| member.wake.is_none()) {
-            attached.watcher = None;
-        }
-        if attached.runs.is_empty() {
+        let mut watcher = self.copy.watcher.lock().unwrap();
+        let (empty, unwatched) = {
+            let mut attached = self.copy.attached.lock().unwrap();
+            attached.runs.retain(|member| member.run != self.run);
+            (
+                attached.runs.is_empty(),
+                attached.runs.iter().all(|member| member.wake.is_none()),
+            )
+        };
+        let stopped = if unwatched { watcher.take() } else { None };
+        if empty {
             folders.remove(&self.folder);
         }
+        drop(watcher);
+        drop(folders);
+        // Dropped with no lock held, because stopping waits for the watcher's thread.
+        drop(stopped);
     }
 }
 impl Copy {
@@ -135,7 +147,10 @@ impl Copy {
     }
 }
 /// Sends each changed path to the run whose task folder holds it, or to the first
-/// watching run for any other path.
+/// watching run for any other path. A run that has stopped listening (its work ended,
+/// its final sync is still to come) passes a shared path on to the next run. A new
+/// folder that holds task folders, such as `agents`, also wakes their runs: the watcher
+/// may report only the folder and not the files written into it at once.
 fn route(copy: &Weak<Copy>, library: &Path, paths: &[PathBuf]) {
     let Some(copy) = copy.upgrade() else {
         return;
@@ -152,12 +167,18 @@ fn route(copy: &Weak<Copy>, library: &Path, paths: &[PathBuf]) {
             .ok()
             .and_then(Path::to_str)
             .unwrap_or("");
-        let target = watching
+        if let Some((_, wake)) = watching
             .iter()
             .find(|(m, _)| inside(relative, &m.task_folder))
-            .or_else(|| watching.first());
-        if let Some((_, wake)) = target {
+        {
             let _ = wake.send(());
+        } else {
+            for (member, wake) in &watching {
+                if relative.is_empty() || inside(&member.task_folder, relative) {
+                    let _ = wake.send(());
+                }
+            }
+            let _ = watching.iter().find(|(_, wake)| wake.send(()).is_ok());
         }
     }
 }
@@ -231,6 +252,10 @@ mod tests {
         // A shared path goes to the first run that watches.
         std::fs::write(library.join("agents/ada/notes.md"), "shared").unwrap();
         assert!(woke(&mut wake_a).await);
+        // a stopped listening: a shared change goes on to b.
+        drop(wake_a);
+        std::fs::write(library.join("agents/ada/other.md"), "shared").unwrap();
+        assert!(woke(&mut wake_b).await);
         drop(a);
         drop(b);
         assert!(copies.folders.lock().unwrap().is_empty());

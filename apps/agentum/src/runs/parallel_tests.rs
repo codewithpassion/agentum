@@ -321,3 +321,69 @@ async fn a_run_beside_another_touches_only_its_own_folders() {
     assert!(!temp.path().join(".claude/runs/a").exists());
     assert!(temp.path().join("tmp/c").is_dir());
 }
+
+/// The library paths `run` wrote through its own run's library API.
+fn library_writes(server: &Server, run: &str) -> Vec<String> {
+    let prefix = format!("/api/runs/{run}/library/file");
+    server
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(uri, _)| uri.starts_with(&prefix))
+        .filter_map(|(uri, _)| {
+            url::Url::parse(&format!("http://test{uri}"))
+                .ok()?
+                .query_pairs()
+                .find(|(key, _)| key == "path")
+                .map(|(_, path)| path.into_owned())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn two_live_runs_share_the_copy_and_each_pushes_only_its_own_task_folder() {
+    let (url, server, task) = server().await;
+    *server.library_claim.lock().unwrap() = Some(
+        json!({"paths":["agents/ada"],"roots":[{"path":"agents/ada","mode":"write"}],"conflicts":[]}),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let host = host(&url, temp.path());
+    let library = temp.path().join("work/WS/A/work/library/agents/ada/tasks");
+    host.on_offer(&offer("hold-1", Some(2)));
+    host.on_offer(&offer("hold-2", Some(2)));
+    until(|| claimed(&server, "hold-1") && claimed(&server, "hold-2")).await;
+    // Both runs have synced in and watch the copy once their scratch is there.
+    until(|| {
+        let work = temp.path().join("work/WS/A/work");
+        work.join("tmp/hold-1").is_dir() && work.join("tmp/hold-2").is_dir()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    std::fs::create_dir_all(library.join("hold-2")).unwrap();
+    std::fs::write(library.join("hold-2/out.md"), "two").unwrap();
+    until(|| library_writes(&server, "hold-2").contains(&"agents/ada/tasks/hold-2/out.md".into()))
+        .await;
+    std::fs::create_dir_all(library.join("hold-1")).unwrap();
+    std::fs::write(library.join("hold-1/out.md"), "one").unwrap();
+    until(|| library_writes(&server, "hold-1").contains(&"agents/ada/tasks/hold-1/out.md".into()))
+        .await;
+    host.cancel("hold-1");
+    host.cancel("hold-2");
+    until(|| completed(&server, "hold-1") && completed(&server, "hold-2")).await;
+    assert!(
+        library_writes(&server, "hold-1")
+            .iter()
+            .all(|path| !path.contains("tasks/hold-2")),
+        "{:?}",
+        library_writes(&server, "hold-1")
+    );
+    assert!(
+        library_writes(&server, "hold-2")
+            .iter()
+            .all(|path| !path.contains("tasks/hold-1")),
+        "{:?}",
+        library_writes(&server, "hold-2")
+    );
+    task.abort();
+}

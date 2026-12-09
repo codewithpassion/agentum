@@ -63,6 +63,8 @@ async fn work_disk_refuses_escapes_and_skips_links() {
 #[derive(Clone, Default)]
 struct Server {
     claim_override: Arc<Mutex<Option<Value>>>,
+    /// When set, every claim carries this library, with the run's own task folder.
+    library_claim: Arc<Mutex<Option<Value>>>,
     library: MemoryRemote,
     calls: Arc<Mutex<Vec<(String, Value)>>>,
     conflict: Arc<std::sync::atomic::AtomicBool>,
@@ -138,7 +140,15 @@ async fn server() -> (String, Server, tokio::task::JoinHandle<()>) {
                     .lock()
                     .unwrap()
                     .clone()
-                    .unwrap_or_else(|| claim(run)),
+                    .unwrap_or_else(|| {
+                        let mut claimed = claim(run);
+                        if let Some(library) = state.library_claim.lock().unwrap().clone() {
+                            claimed["library"] = library;
+                            claimed["library"]["taskFolder"] =
+                                json!(format!("agents/ada/tasks/{run}"));
+                        }
+                        claimed
+                    }),
             )
             .into_response();
         }
