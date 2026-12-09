@@ -77,8 +77,11 @@ const setup = () => {
       },
     },
   });
-  /** Books a request the way `SecretsOutbound` does, with every run live. */
-  const book = async (token?: string) => {
+  /** Books a request the way `SecretsOutbound` does, with `live` as the agent's live runs. */
+  const book = async (
+    token?: string,
+    live: string[] = [RUN_A.runId, RUN_B.runId]
+  ) => {
     if (props === undefined) {
       throw new Error("nothing is intercepted");
     }
@@ -87,7 +90,7 @@ const setup = () => {
         headers: token === undefined ? {} : { [EGRESS_TOKEN_HEADER]: token },
       }),
       { source: "vm", ...props },
-      (ids) => Promise.resolve([...ids])
+      () => Promise.resolve(live)
     );
     return result.ok ? result.run.runId : result.status;
   };
@@ -115,12 +118,15 @@ describe("a VM shared by two runs", () => {
     expect(await book(mintEgressToken())).toBe(403);
     expect(await book()).toBe(403);
 
+    // A ends: its row is no longer live, and its entry is released.
+    const onlyB = [RUN_B.runId];
+    expect(await book(tokenA, onlyB)).toBe(403);
     await core.releaseEgress(RUN_A.runId);
 
-    expect(await book(tokenA)).toBe(403);
-    expect(await book(tokenB)).toBe(RUN_B.runId);
-    // B is now the only run, so a request without a token is B's.
-    expect(await book()).toBe(RUN_B.runId);
+    expect(await book(tokenA, onlyB)).toBe(403);
+    expect(await book(tokenB, onlyB)).toBe(RUN_B.runId);
+    // B is now the only live run, so a request without a token is B's.
+    expect(await book(undefined, onlyB)).toBe(RUN_B.runId);
   });
 
   test("a run that routes its egress again gets a new token, and the old one is refused", async () => {
@@ -138,7 +144,7 @@ describe("a VM shared by two runs", () => {
       tokenHash: await hashEgressToken(second),
     });
 
-    expect(await book(second)).toBe(RUN_A.runId);
-    expect(await book(first)).toBe(403);
+    expect(await book(second, [RUN_A.runId])).toBe(RUN_A.runId);
+    expect(await book(first, [RUN_A.runId])).toBe(403);
   });
 });

@@ -126,7 +126,7 @@ D1 has no unique index or trigger for the rule. `runs_agent_status_idx` is a pla
 | Skills and skill scripts | per session | `/workspace/skills`, **per agent**, with a gap in the swap and unstaged script runs |
 | Library copy and manifest | none (live) | per agent, lease for syncs |
 | Snapshot | none | home, per agent, taken while other commands write |
-| Egress for proxy secrets | per script call | **one per VM, intercepts only added** |
+| Egress for proxy secrets | per script call | **one per VM, intercepts only added** (before PR.4; per run since PR.11, section 4.1) |
 | Desktop on the attached computer | one per machine, lease per agent | same |
 | Browser Run | one per agent | one per agent |
 | Memory writes | etag plus retry | same |
@@ -203,6 +203,8 @@ Both offer functions use the claim's eligibility, so they never offer a run that
 
 ### 4. Egress: runs that need their own egress run alone, and `setEgress` replaces
 
+PR.11 replaced most of this section with section 4.1: proxy-secret agents go above 1, and `setEgress` adds a run instead of replacing, with no restart. Scoped runs still run alone.
+
 The VM has one egress setting, and its intercepts carry one run's props. Two rules follow.
 
 - **Who shares.** Runs of an agent with no proxy secret, and with no access scope, resolve to the same grants, so they can share the VM. Proxy-secret agents stay at limit 1 (section 1). Scoped runs are exclusive (section 2), and the drain barrier gives them the VM to themselves.
@@ -220,7 +222,7 @@ PR.11 lets a linux-vm agent with a proxy secret run several tasks at once. The p
 - **No restart.** An intercept carries no authority now: every request is checked against its own run's current grants, and a host with no matching rule passes through bare. So a host that no run needs any more stays intercepted until the container stops, and dropping a host never restarts the VM under other runs. PR.4's restart-on-drop is gone.
 - **`SecretsOutbound` on VM props.** It strips the header from every request, then:
   - A token whose hash is in `props.runs` names that run. A token that isn't, or one that is malformed, is refused with 403. It never falls back to another run.
-  - No token: if exactly one run of `props.runs` is live, the request is that run's. Otherwise it is refused with 403. This keeps a serial agent working with every client, as before PR.11.
+  - No token: if the agent has exactly one live run and `props.runs` names it, the request is that run's. Otherwise it is refused with 403. This keeps a serial agent working with every client, as before PR.11, and a run whose egress failed to register is never taken for another.
   - The named run must be a `running` or `waiting` run of `props.agentId` in `props.workspaceId`, read from D1 on every request. A token of an ended run is refused, so commands that outlive their run stop using credentials, and a registry entry that a crashed run left behind is harmless.
   - Then `proxyFor(workspace, agent, host, runId)` reads the grants and the run's access scope as before. A grant revoked mid-run applies to the next request.
 - **Isolate props** get `source: "isolate"` and keep trusting `props.runId`: the isolate holds only the stub and can't forge them. Props without a `source` come from an intercept registered before the deploy and are refused, until the next registration replaces them.

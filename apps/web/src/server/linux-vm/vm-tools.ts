@@ -54,7 +54,7 @@ const sectionText = (state: VmLibraryState | undefined): string =>
 export const VM_SCRIPT_TEXTS: ScriptTexts = {
   capabilities: `bun runs the script in ${VM_HOME_DIR}, so it can import its own skill files and any package bun can install, read and write the agent's files, and use the network.`,
   granted:
-    "The script runs with bun in the Linux VM, with network access. The environment variables the agent was granted are set in process.env, and HTTPS requests to hosts the agent has a credential for get that credential added for it. It runs for at most",
+    'The script runs with bun in the Linux VM, with network access. The environment variables the agent was granted are set in process.env, and HTTPS requests to hosts the agent has a credential for get that credential added for it. Send the header "X-Agentum-Egress-Token" with process.env.AGENTUM_EGRESS_TOKEN on each such request: while another task of yours shares the VM, a request without it is refused. It runs for at most',
   plain:
     "The script runs with bun in the Linux VM, with network access and no secrets, and runs for at most",
 };

@@ -109,16 +109,17 @@ const runOfToken = async (
 };
 
 /**
- * The run a request is for, or why it is refused. `liveAmong` answers which of
- * the given run ids are live runs of the props' agent. A request from the VM
- * with a token is that token's run, and it must be live. One without a token
- * is the VM's only live run, and is refused when there are several or none. It
- * is never booked to a run other than the one its token names.
+ * The run a request is for, or why it is refused. `liveRuns` answers the ids
+ * of every live run of the props' agent. A request from the VM with a token is
+ * that token's run, and it must be live. One without a token is booked only
+ * when the agent has exactly one live run and the VM's props name it, so a run
+ * whose egress failed to register is never mistaken for another. Otherwise it
+ * is refused. A request is never booked to a run other than its token's.
  */
 export const attributeRequest = async (
   request: Request,
   props: OutboundProps | StaleOutboundProps,
-  liveAmong: (runIds: readonly string[]) => Promise<string[]>
+  liveRuns: () => Promise<string[]>
 ): Promise<Attribution> => {
   const token = request.headers.get(EGRESS_TOKEN_HEADER);
   if (props.source === "isolate") {
@@ -143,14 +144,16 @@ export const attributeRequest = async (
     if (runId === undefined) {
       return refuse(UNKNOWN_TOKEN);
     }
-    const live = await liveAmong([runId]);
+    const live = await liveRuns();
     return live.includes(runId) ? booked(runId) : refuse(ENDED);
   }
-  const ids = [...new Set(runs.map((run) => run.runId))];
-  const live = ids.length === 0 ? [] : await liveAmong(ids);
+  const live = await liveRuns();
   const [only] = live;
-  if (live.length === 1 && only !== undefined) {
-    return booked(only);
+  if (live.length > 1) {
+    return refuse(NEEDS_TOKEN);
   }
-  return refuse(live.length === 0 ? NO_RUN : NEEDS_TOKEN);
+  if (only === undefined || !runs.some((run) => run.runId === only)) {
+    return refuse(NO_RUN);
+  }
+  return booked(only);
 };

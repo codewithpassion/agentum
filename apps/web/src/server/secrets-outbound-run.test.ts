@@ -36,11 +36,11 @@ const request = (token?: string) =>
     headers: token === undefined ? {} : { [EGRESS_TOKEN_HEADER]: token },
   });
 
-/** Every run it is asked about is live, unless listed in `ended`. */
+/** The agent's live runs: A and B, less those listed in `ended`. */
 const liveExcept =
   (...ended: string[]) =>
-  (ids: readonly string[]) =>
-    Promise.resolve(ids.filter((id) => !ended.includes(id)));
+  () =>
+    Promise.resolve([RUN_A, RUN_B].filter((id) => !ended.includes(id)));
 
 describe("mintEgressToken", () => {
   test("issues distinct ag_egr_ tokens", () => {
@@ -144,8 +144,23 @@ describe("attributeRequest: VM props", () => {
   test("a run registered without a token is reached only as the one live run", async () => {
     // An egress stored before PR.11 has no token hash.
     const props = await vmProps([{ runId: RUN_A }]);
-    const result = await attributeRequest(request(), props, liveExcept());
+    const result = await attributeRequest(request(), props, liveExcept(RUN_B));
     expect(result.ok && result.run.runId).toBe(RUN_A);
+  });
+});
+
+describe("attributeRequest: a live run the VM does not name", () => {
+  test("no token is refused while another live run's egress failed to register, never booked to the registered run", async () => {
+    // B is live, but only A is in the props.
+    const props = await vmProps([{ runId: RUN_A, token: tokenA }]);
+    const result = await attributeRequest(request(), props, liveExcept());
+    expect(result).toMatchObject({ ok: false, status: 403 });
+  });
+
+  test("no token is refused when the agent's only live run is not in the props", async () => {
+    const props = await vmProps([{ runId: RUN_A, token: tokenA }]);
+    const result = await attributeRequest(request(), props, liveExcept(RUN_A));
+    expect(result).toMatchObject({ ok: false, status: 403 });
   });
 });
 

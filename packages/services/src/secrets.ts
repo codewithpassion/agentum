@@ -871,25 +871,20 @@ export const createSecretsService = ({
     proxyMatches(await grantedTo(workspaceId, agentId, runId), host);
 
   /**
-   * The runs among `runIds` that are live (running or waiting) runs of the
-   * agent in the workspace. A Linux VM is shared by the agent's live runs, and
-   * its proxy books a request to one of them only while it is live, so a
-   * command that outlives its run gets no credential.
+   * The ids of the agent's live (running or waiting) runs in the workspace. A
+   * Linux VM is shared by the agent's live runs, and its proxy books a request
+   * to one of them only while it is live, so a command that outlives its run
+   * gets no credential.
    */
   const liveRunsOf = async (
     workspaceId: string,
-    agentId: string,
-    runIds: readonly string[]
+    agentId: string
   ): Promise<string[]> => {
-    if (runIds.length === 0) {
-      return [];
-    }
     const rows = await db
       .select({ id: runs.id })
       .from(runs)
       .where(
         and(
-          inArray(runs.id, [...runIds]),
           eq(runs.workspaceId, workspaceId),
           eq(runs.agentId, agentId),
           inArray(runs.status, ["running", "waiting"])

@@ -1161,19 +1161,18 @@ describe("live runs of a shared Linux VM (PR.11)", () => {
   const setStatus = (runId: string, status: "done" | "waiting") =>
     db.update(runRows).set({ status }).where(eq(runRows.id, runId)).run();
 
-  test("liveRunsOf keeps only running or waiting runs of that agent in that workspace", async () => {
+  test("liveRunsOf lists only the running or waiting runs of that agent in that workspace", async () => {
     seedRun(agentA, "a-running");
     seedRun(agentA, "a-waiting");
     seedRun(agentA, "a-done");
     seedRun(agentB, "b-running");
     setStatus("a-waiting", "waiting");
     setStatus("a-done", "done");
-    const ids = ["a-running", "a-waiting", "a-done", "b-running", "missing"];
-    expect(
-      [...(await service.liveRunsOf(WORKSPACE, agentA, ids))].sort()
-    ).toEqual(["a-running", "a-waiting"]);
-    expect(await service.liveRunsOf(OTHER_WORKSPACE, agentA, ids)).toEqual([]);
-    expect(await service.liveRunsOf(WORKSPACE, agentA, [])).toEqual([]);
+    expect([...(await service.liveRunsOf(WORKSPACE, agentA))].sort()).toEqual([
+      "a-running",
+      "a-waiting",
+    ]);
+    expect(await service.liveRunsOf(OTHER_WORKSPACE, agentA)).toEqual([]);
   });
 
   test("two live runs with different scopes each get their own run's rules", async () => {
@@ -1212,8 +1211,6 @@ describe("live runs of a shared Linux VM (PR.11)", () => {
     expect(
       await service.proxyFor(WORKSPACE, agentA, "api.openai.com", "live")
     ).toEqual([]);
-    expect(await service.liveRunsOf(WORKSPACE, agentA, ["live"])).toEqual([
-      "live",
-    ]);
+    expect(await service.liveRunsOf(WORKSPACE, agentA)).toEqual(["live"]);
   });
 });

@@ -20,8 +20,8 @@ export class SecretsOutbound extends WorkerEntrypoint<Env, OutboundProps> {
   override async fetch(request: Request): Promise<Response> {
     const { services } = compose(this.env, import.meta.env.DEV);
     const { agentId, workspaceId } = this.ctx.props;
-    const attributed = await attributeRequest(request, this.ctx.props, (ids) =>
-      services.secrets.liveRunsOf(workspaceId, agentId, ids)
+    const attributed = await attributeRequest(request, this.ctx.props, () =>
+      services.secrets.liveRunsOf(workspaceId, agentId)
     );
     if (!attributed.ok) {
       return new Response(attributed.message, { status: attributed.status });
