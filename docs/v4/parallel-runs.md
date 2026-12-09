@@ -389,8 +389,9 @@ A client that starts sweeps the run folders the same way, so nothing leaks acros
 - Run folders are `<state>/dr/<display>`, named by display number, not run id, so the bus address `unix:path=<state>/dr/91/bus` is no longer than the base one. The 100-byte check still applies.
 - Each run display gets its own `dbus-daemon --session`.
 - openbox starts from `/usr/bin/openbox` when it exists, which skips the packaged wrapper that adds tint2 and xterm.
-- Display numbers start above the base display and skip any with an X lock file or socket, so another instance's display is never taken.
+- Display numbers start 100 above the base display, clear of the base displays instances take from 90 up, and skip any with an X lock file or socket, so another instance's display is never taken.
 - Run displays skip the Chromium sandbox self-test. The base desktop already ran it.
+- Each desktop process is spawned on its supervisor thread. `PR_SET_PDEATHSIG` fires when the spawning thread exits, and a run display is launched from a pool thread that can end before the display does.
 
 **Env.** `exec` applies the request's env first and the display env last. The request can't set `DISPLAY`, `XAUTHORITY`, `DBUS_SESSION_BUS_ADDRESS` or `XDG_RUNTIME_DIR` on a computer with a desktop. This is routing, not isolation. Every display runs as one user, and a command can still `export DISPLAY=:90`.
 

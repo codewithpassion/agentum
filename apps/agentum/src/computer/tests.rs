@@ -796,7 +796,7 @@ fn sweep_ignores_missing_stale_and_gone_process_identity() {
 #[test]
 fn detect_capabilities_reports_skills_only_when_the_import_succeeds() {
     if let Ok(case) = std::env::var("RC5_CAP_CASE") {
-        let c = detect_capabilities(false, false, None);
+        let c = detect_capabilities(false, false, 0, None);
         let values: Vec<bool> = case.split(',').map(|v| v == "1").collect();
         assert_eq!(
             (c.python3, c.git, c.skills),
@@ -1097,4 +1097,61 @@ fn an_action_refusal_that_quotes_the_typed_text_keeps_only_its_code_in_the_audit
     }
     let timeout = Fault::new("op_failed", "desktop helper timed out");
     assert_eq!(audited_error(&timeout, "desktop_act"), timeout.message);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_computer_without_run_displays_treats_a_run_frame_as_the_base_desktop() {
+    // No desktop runs here, so no run display can exist: the frame falls back to today's path.
+    let (_dir, e) = setup(Default::default());
+    assert!(e.runs.is_none());
+    let error = e
+        .dispatch(json!({"id":"s","op":"desktop_screenshot","run_id":"r1","create_display":true}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "desktop_unavailable");
+    assert_eq!(
+        e.dispatch(json!({"id":"x","op":"desktop_release","run_id":"r1"}))
+            .await
+            .unwrap(),
+        json!({"released": false})
+    );
+    // A command that names a run gets no display env from the request either way.
+    let out = e
+        .dispatch(json!({"id":"e","op":"exec","command":"printf '%s' \"${DISPLAY:-none}\"","run_id":"r1","env":{"DISPLAY":":90"}}))
+        .await
+        .unwrap();
+    assert_eq!(
+        out["stdout"], ":90",
+        "with no desktop the request env passes as before"
+    );
+}
+
+#[test]
+fn the_hello_names_run_displays_only_when_there_are_some() {
+    let with = serde_json::to_value(detect_capabilities(true, false, 4, None)).unwrap();
+    assert_eq!(with["desktop_runs"], 4);
+    let without = serde_json::to_value(detect_capabilities(true, false, 0, None)).unwrap();
+    assert!(without.get("desktop_runs").is_none());
+}
+
+#[test]
+fn desktop_runs_defaults_to_four_and_the_cli_sets_it() {
+    let mut config = crate::instance::ComputerConfig::default();
+    assert_eq!(config.desktop_runs, 4);
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from([
+        "agentum",
+        "run",
+        "--desktop-runs",
+        "0",
+    ]);
+    if let Ok(crate::cli::Cli {
+        command: crate::cli::Command::Run(args),
+        ..
+    }) = cli
+    {
+        config.apply(&args.computer);
+        assert_eq!(config.desktop_runs, 0);
+    } else {
+        panic!("`agentum run --desktop-runs 0` should parse");
+    }
 }

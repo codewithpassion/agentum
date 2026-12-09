@@ -251,6 +251,7 @@ impl Worker {
                 skills: false,
                 desktop: false,
                 agent_desktop: false,
+                desktop_runs: 0,
                 desktop_unavailable_reason: Some(
                     s.unavailable
                         .clone()
@@ -386,6 +387,11 @@ fn prepare_worker(
     let capabilities = detect_capabilities(
         desktop.is_some(),
         desktop.is_some() && !config.allow_apps.is_empty(),
+        if desktop.is_some() {
+            config.desktop_runs
+        } else {
+            0
+        },
         reason,
     );
     let mut engine = Engine::prepare(
@@ -477,9 +483,7 @@ async fn serve() -> i32 {
         });
     }
     engine.stop();
-    if let Some(d) = &engine.desktop {
-        d.stop();
-    }
+    engine.stop_desktops();
     writer.abort();
     0
 }
