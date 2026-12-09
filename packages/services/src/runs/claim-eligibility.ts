@@ -81,7 +81,7 @@ export const agentHasComputer = (db: Database, agentId: AnyColumn | SQL) =>
       )
   );
 
-/** The agent is a cloud agent on linux-vm, whose VM has one egress setting. */
+/** The agent is a cloud agent on linux-vm, whose runs share one VM. */
 const agentOnLinuxVm = (db: Database, agentId: AnyColumn | SQL) =>
   exists(
     db
@@ -107,7 +107,10 @@ export const inLane = (db: Database, run: RunTable, agentId: AnyColumn | SQL) =>
  * A run that needs the VM to itself: on a linux-vm agent, a run with an
  * access scope. Every subagent run stores its scope (`runs.ts`, `insertOnce`),
  * narrowed from its parent's, so a run whose ancestor has a scope has one too.
- * `subagent_level > 0` is kept as a backstop for that rule.
+ * `subagent_level > 0` is kept as a backstop for that rule. Run tokens book
+ * each proxied request to its run, but every command runs as root in one
+ * container and can read another run's token and env secrets, so runs with
+ * different grants still never share the VM (parallel-runs.md, section 4.1).
  */
 export const exclusive = (
   db: Database,
