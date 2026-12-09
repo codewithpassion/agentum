@@ -12,6 +12,7 @@ export type ScratchLifetime =
   /** The run's own folder in a VM shared by several runs: removed when the run ends, or sooner when the VM sleeps. */
   | "task-end"
   /** The runtime empties the folder before the next run. */
+  | "run-end"
   | "run-start"
   /** The runtime's own disk goes when the session ends or rotates. */
   | "session"
@@ -48,6 +49,7 @@ export interface WorkspaceInstructionsInput {
 
 const SCRATCH_ENDS: Record<ScratchLifetime, string> = {
   call: "kept for one tool call only",
+  "run-end": "this run's own folder, deleted when this run ends",
   "run-start": "emptied before your next run",
   session: "deleted when this session ends",
   "task-end":

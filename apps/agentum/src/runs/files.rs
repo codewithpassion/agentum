@@ -6,7 +6,13 @@ use super::{
 use crate::files::{self, Disk};
 use std::collections::HashSet;
 
-pub async fn input_files(http: &Http, disk: &Disk, ids: &[String]) -> Result<Vec<String>> {
+/// Downloads the run's input files into `inbox`, the run's own folder.
+pub async fn input_files(
+    http: &Http,
+    disk: &Disk,
+    ids: &[String],
+    inbox: &str,
+) -> Result<Vec<String>> {
     let fetched = futures_util::future::try_join_all(ids.iter().map(|id| async move {
         files::download(http, id)
             .await
@@ -26,7 +32,7 @@ pub async fn input_files(http: &Http, disk: &Disk, ids: &[String]) -> Result<Vec
             name = format!("{}-{name}", encode(id));
         }
         names.insert(name.clone());
-        let path = format!("inbox/{name}");
+        let path = format!("{inbox}/{name}");
         disk.write(&path, &bytes).await?;
         paths.push(path);
     }

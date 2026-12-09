@@ -325,6 +325,11 @@ async fn write_frame(
 pub struct Driver<'a> {
     pub binary: &'a str,
     pub disk: &'a Disk,
+    /// The run's own folder, passed with `--add-dir` so Claude Code loads the skills in
+    /// its `.claude/skills`. The working folder may hold other runs of the agent.
+    pub run_dir: &'a std::path::Path,
+    /// The run's own scratch folder, its `TMPDIR`.
+    pub tmp: &'a std::path::Path,
     pub claim: &'a Value,
     pub machine: &'a str,
     pub prompt: String,
@@ -343,6 +348,8 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
     let Driver {
         binary,
         disk,
+        run_dir,
+        tmp,
         claim,
         machine,
         prompt,
@@ -355,7 +362,7 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
         events,
     } = options;
     test_binary_guard(binary)?;
-    let mut preserve = vec!["CLAUDE_CODE_ENTRYPOINT".to_owned()];
+    let mut preserve = vec!["CLAUDE_CODE_ENTRYPOINT".to_owned(), "TMPDIR".to_owned()];
     preserve.extend(
         claim["env"]
             .as_object()
@@ -390,7 +397,9 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
             "--permission-mode",
             "bypassPermissions",
             "--allow-dangerously-skip-permissions",
-        ]);
+        ])
+        .arg("--add-dir")
+        .arg(run_dir);
     if steer {
         command.arg("--replay-user-messages");
     }
@@ -422,7 +431,8 @@ pub async fn drive(options: Driver<'_>) -> Result<Value> {
     command
         .env_clear()
         .envs(agent_env(std::env::vars()))
-        .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
+        .env("CLAUDE_CODE_ENTRYPOINT", "sdk-ts")
+        .env("TMPDIR", tmp);
     for (name, value) in claim["env"].as_object().into_iter().flatten() {
         if let Some(value) = value.as_str() {
             command.env(name, value);

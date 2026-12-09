@@ -1,7 +1,8 @@
 use super::{
     Host,
     api::{Failure, Http, Result, RunApi},
-    helpers::{text, with_library_synced, workspace_instructions},
+    copy::Attachment,
+    helpers::{task_folder, text, with_library_synced, workspace_instructions},
 };
 use crate::{
     approvals::Gate,
@@ -17,6 +18,52 @@ use std::{
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+/// A run's own folders in the working folder. Runs of one agent share the folder, so
+/// each keeps its scratch, its input files and its skills apart.
+pub fn run_folders(run: &str) -> [String; 3] {
+    [
+        format!("inbox/{run}"),
+        format!("tmp/{run}"),
+        format!(".claude/runs/{run}"),
+    ]
+}
+/// Readies the working folder for `run`. A run alone in it empties `.claude`, `inbox`
+/// and `tmp`, as before parallel runs. With another run working there it touches only its
+/// own folders, so the other run keeps its files.
+pub async fn prepare(disk: &Disk, run: &str, alone: bool) -> Result<()> {
+    let own = run_folders(run);
+    let fresh: &[String] = if alone {
+        &[".claude".into(), "inbox".into(), "tmp".into()]
+    } else {
+        &own
+    };
+    for path in fresh {
+        disk.remove(path, true).await?;
+    }
+    for path in &own {
+        disk.mkdir(path).await?;
+    }
+    disk.mkdir(&format!("{}/.claude/skills", own[2])).await?;
+    disk.remove(".mcp.json", false).await?;
+    // The copy outlives runs, and a run for another person (or none) can read it.
+    library::purge_private(disk, !alone).await
+}
+/// Removes the run's own folders once it has ended.
+async fn clean_up(disk: &Disk, run: &str) {
+    for path in run_folders(run) {
+        if disk.remove(&path, true).await.is_err() {
+            tracing::warn!("Could not remove a run folder");
+        }
+    }
+}
+/// The next library change for this run, or never without a watcher.
+async fn next_change(watch: &mut Option<mpsc::UnboundedReceiver<()>>) -> Option<()> {
+    match watch {
+        Some(receiver) => receiver.recv().await,
+        None => std::future::pending().await,
+    }
+}
 
 pub fn valid_claim(c: &Value) -> bool {
     ["id", "agentId", "workspaceId", "inputText"]
@@ -106,13 +153,13 @@ pub async fn execute(
     });
     let mut sync = None;
     let mut live = false;
-    let mut watcher = None;
+    let mut attached: Option<(Attachment, Disk)> = None;
     let mut gate_kept = None;
     let work = async {
         let workspace = text(&claim["run"]["workspaceId"]);
         let agent = text(&claim["run"]["agentId"]);
-        if !id_ok(workspace) || !id_ok(agent) {
-            return Err(Failure::local("Refused workspace or agent id"));
+        if !id_ok(workspace) || !id_ok(agent) || !id_ok(run) {
+            return Err(Failure::local("Refused workspace, agent or run id"));
         }
         let root = host.root.join(workspace).join(agent);
         let workdir = if claim["run"]["subagentLevel"].as_u64().unwrap_or(0) > 0 {
@@ -126,48 +173,48 @@ pub async fn execute(
         };
         let disk = Disk::new(workdir, host.user.clone());
         disk.mkdir("").await?;
-        for path in [".claude", "inbox", "tmp"] {
-            disk.remove(path, true).await?;
-            disk.mkdir(path).await?;
+        let slug = text(&claim["agent"]["slug"]);
+        let own_folder = claim["library"]["taskFolder"]
+            .as_str()
+            .map_or_else(|| task_folder(slug, run), str::to_owned);
+        let attachment = host.copies.attach(&disk.root, run, own_folder);
+        let copy = attachment.copy.clone();
+        let alone = {
+            let _held = copy.lock.lock().await;
+            let alone = attachment.alone();
+            attached = Some((attachment, disk.clone()));
+            prepare(&disk, run, alone).await?;
+            alone
+        };
+        if !alone {
+            tracing::info!("Another task of this agent works in the same folder");
         }
-        disk.remove(".mcp.json", false).await?;
-        // The copy outlives runs, and a run for another person (or none) can read it.
-        library::purge_private(&disk).await?;
-        if let Err(e) = files::skills(&http, run, &disk).await {
+        let [inbox, tmp, run_dir] = run_folders(run);
+        if let Err(e) = files::skills(&http, run, &disk, &format!("{run_dir}/.claude/skills")).await
+        {
             tracing::warn!(status = e.status, "Skills did not sync; run continues");
         }
-        let (watch_send, mut watch_receive) = mpsc::unbounded_channel();
+        let mut watch_receive = None;
         if claim["library"].is_object() {
+            let me = run.to_owned();
+            let others = copy.clone();
             let mut library = Sync::new(
                 WithoutPrivate(LibraryApi::new(http.clone(), run)),
                 disk.clone(),
-                library::with_memory_root(
-                    library::roots(&claim["library"]),
-                    text(&claim["agent"]["slug"]),
-                ),
+                library::with_memory_root(library::roots(&claim["library"]), slug),
                 run.into(),
             )
-            .await;
+            .await
+            .shared(copy.lock.clone(), Arc::new(move || others.others(&me)))
+            .stop_on(cancel.clone());
             match library.sync_in(None).await {
                 Ok(_) => {
                     if host.user.is_none() {
-                        use notify::Watcher;
                         disk.mkdir("library").await?;
-                        if let Ok(mut watch) = notify::recommended_watcher(
-                            move |event: notify::Result<notify::Event>| {
-                                if event
-                                    .is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_)))
-                                {
-                                    let _ = watch_send.send(());
-                                }
-                            },
-                        ) && watch
-                            .watch(&disk.root.join("library"), notify::RecursiveMode::Recursive)
-                            .is_ok()
-                        {
-                            watcher = Some(watch);
-                            live = true;
-                        }
+                        watch_receive = attached
+                            .as_ref()
+                            .and_then(|(a, _)| a.watch(&disk.root.join("library")));
+                        live = watch_receive.is_some();
                     }
                     sync = Some(library);
                 }
@@ -180,7 +227,7 @@ pub async fn execute(
             .iter()
             .map(|id| text(id).to_owned())
             .collect::<Vec<_>>();
-        let paths = super::files::input_files(&http, &disk, &ids).await?;
+        let paths = super::files::input_files(&http, &disk, &ids, &inbox).await?;
         let message = super::files::message_with_files(text(&claim["run"]["inputText"]), &paths);
         let prompt = format!(
             "{}\n\n{}",
@@ -193,7 +240,7 @@ pub async fn execute(
                     None
                 },
                 live,
-                text(&claim["agent"]["slug"]),
+                slug,
                 run
             )
         );
@@ -218,10 +265,14 @@ pub async fn execute(
         let driver_steer = host.steer.load(Ordering::Relaxed);
         let driver_events = events.clone();
         let driver_cancel = cancel.clone();
+        let driver_run_dir = disk.root.join(&run_dir);
+        let driver_tmp = disk.root.join(&tmp);
         let driver = tokio::spawn(async move {
             claude::drive(Driver {
                 binary: driver_config.claude_binary.as_deref().unwrap_or("claude"),
                 disk: &driver_disk,
+                run_dir: &driver_run_dir,
+                tmp: &driver_tmp,
                 claim: &driver_claim,
                 machine: &driver_config.machine_id,
                 prompt,
@@ -248,7 +299,7 @@ pub async fn execute(
                 biased;
                 body=&mut driver=>break body.unwrap_or_else(|_| Err(Failure::local("Claude driver task failed"))),
                 paths=changes.recv()=>{if let Some(paths)=paths && !driver.is_finished() && let Some(sync)=&mut sync && !cancel.is_cancelled() && sync.sync_in(Some(&paths)).await.is_err(){tracing::warn!("Library pull failed");}},
-                _ = watch_receive.recv(), if live=>{dirty=true;let now=tokio::time::Instant::now();let first=*first_edit.get_or_insert(now);quiet=(now+Duration::from_millis(750)).min(first+Duration::from_secs(5));},
+                _ = next_change(&mut watch_receive), if live=>{dirty=true;let now=tokio::time::Instant::now();let first=*first_edit.get_or_insert(now);quiet=(now+Duration::from_millis(750)).min(first+Duration::from_secs(5));},
                 _ = tokio::time::sleep_until(quiet), if dirty=>{dirty=false;first_edit=None;if !cancel.is_cancelled() && let Some(sync)=&mut sync && sync.sync_out().await.is_err(){tracing::warn!("Live library push failed");}},
                 _ = checkpoint.tick()=>{if !cancel.is_cancelled() && let Some(sync)=&mut sync && sync.sync_out().await.is_err(){tracing::warn!("Library checkpoint failed");}}
             }
@@ -257,7 +308,6 @@ pub async fn execute(
     let body: Result<Value> = work.await;
     // drive owns the process and must reap it before releasing the slot. Cancellation is
     // handled inside drive; preparation is cancelled by its HTTP token.
-    drop(watcher);
     drop(events);
     let _ = batcher.await;
     if !cancel.is_cancelled()
@@ -265,6 +315,10 @@ pub async fn execute(
         && sync.sync_out().await.is_err()
     {
         tracing::warn!("Final library sync failed");
+    }
+    if let Some((attachment, disk)) = attached {
+        clean_up(&disk, run).await;
+        drop(attachment);
     }
     let mut body = if cancel.is_cancelled() {
         json!({"status":"aborted"})

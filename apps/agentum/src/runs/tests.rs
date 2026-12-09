@@ -275,6 +275,8 @@ async fn server() -> (String, Server, tokio::task::JoinHandle<()>) {
 fn claim(run: &str) -> Value {
     let input = match run {
         "hold" | "fail" | "controls" | "many" | "cancel-control" => run,
+        // Several runs that wait to be cancelled, for parallel runs.
+        _ if run.starts_with("hold-") => "hold",
         _ => "go",
     };
     let mut result = json!({"run":{"id":run,"agentId":if run=="other"{"B"}else{"A"},"workspaceId":"WS","sessionId":"s","inputText":input},"agent":{"id":"A","slug":"ada","model":"fake","name":"Ada","runtimeConfig":{}},"session":{"id":"s","runtimeRef":null,"runtimeMachineId":null},"runToken":"run-secret","inputFileIds":[],"instructions":"Be useful","mcpServers":{},"toolRules":["bash"],"currentApprovals":true});
@@ -325,6 +327,7 @@ fn host(url: &str, temp: &std::path::Path) -> Host {
         credential: "machine-secret".into(),
         user: None,
         state: Arc::new(Mutex::new(State::default())),
+        copies: super::copy::Copies::default(),
         idle: Arc::new(Notify::new()),
         autocompact: Arc::default(),
         steer: Arc::default(),
@@ -915,7 +918,7 @@ async fn library_changed_pulls_and_watcher_pushes_over_library_api() {
     }
     file_is(&file, b"initial").await;
     server.library.put("agents/ada/note", "changed");
-    host.state.lock().unwrap().active["A"]
+    host.state.lock().unwrap().active["hold"]
         .changes
         .send(vec!["agents/ada/note".into(), "outside".into()])
         .unwrap();
@@ -1048,28 +1051,43 @@ async fn files_and_skills_use_run_bearer_preserve_bytes_and_stage_writes() {
     );
     let temp = tempfile::tempdir().unwrap();
     let disk = crate::files::Disk::new(temp.path().into(), None);
-    assert_eq!(crate::files::skills(&http, "r", &disk).await.unwrap(), 2);
+    let skills = ".claude/runs/r/.claude/skills";
     assert_eq!(
-        disk.read(".claude/skills/good/SKILL.md").await.unwrap(),
+        crate::files::skills(&http, "r", &disk, skills)
+            .await
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        disk.read(&format!("{skills}/good/SKILL.md")).await.unwrap(),
         vec![0, 255]
     );
     bad.store(true, std::sync::atomic::Ordering::SeqCst);
     let before = requests.lock().unwrap().len();
-    assert!(crate::files::skills(&http, "r", &disk).await.is_err());
+    assert!(
+        crate::files::skills(&http, "r", &disk, skills)
+            .await
+            .is_err()
+    );
     assert_eq!(requests.lock().unwrap().len(), before + 1);
     let inbox_temp = tempfile::tempdir().unwrap();
     let inbox = crate::files::Disk::new(inbox_temp.path().into(), None);
-    let paths = super::files::input_files(&http, &inbox, &["id1".into(), "id2".into()])
+    let paths = super::files::input_files(&http, &inbox, &["id1".into(), "id2".into()], "inbox/r")
         .await
         .unwrap();
-    assert_eq!(paths, vec!["inbox/data.bin", "inbox/id2-data.bin"]);
-    assert!(super::files::message_with_files("task", &paths).contains("- inbox/id2-data.bin"));
+    assert_eq!(paths, vec!["inbox/r/data.bin", "inbox/r/id2-data.bin"]);
+    assert!(super::files::message_with_files("task", &paths).contains("- inbox/r/id2-data.bin"));
     let failure_temp = tempfile::tempdir().unwrap();
     let failure_disk = crate::files::Disk::new(failure_temp.path().into(), None);
     assert!(
-        super::files::input_files(&http, &failure_disk, &["ok".into(), "fail".into()])
-            .await
-            .is_err()
+        super::files::input_files(
+            &http,
+            &failure_disk,
+            &["ok".into(), "fail".into()],
+            "inbox/r"
+        )
+        .await
+        .is_err()
     );
     assert!(failure_disk.list("").await.unwrap().is_empty());
     let calls = requests.lock().unwrap();
@@ -1394,7 +1412,8 @@ async fn relay_offer_reaches_role_executor_and_hello_advertises_cli_features() {
             "current-approvals",
             "parallel-subagents",
             "parked-questions",
-            "team-room"
+            "team-room",
+            "parallel-runs"
         ])
     );
     server_task.abort();
@@ -1430,6 +1449,9 @@ fn sudo_claude_command_uses_instance_user_and_cwd_and_only_environment_names() {
 #[path = "review_tests.rs"]
 mod review;
 
+#[path = "parallel_tests.rs"]
+mod parallel;
+
 #[tokio::test]
 async fn subagent_runs_while_parent_is_live_in_its_own_directory() {
     let (url, server, task) = server().await;
@@ -1439,7 +1461,7 @@ async fn subagent_runs_while_parent_is_live_in_its_own_directory() {
     wait_calls(&server, "claim", 1).await;
     host.offer_subagent("A".into(), "subagent".into());
     wait_calls(&server, "complete", 1).await;
-    assert!(host.state.lock().unwrap().active.contains_key("A"));
+    assert!(host.state.lock().unwrap().active.contains_key("hold"));
     assert!(temp.path().join("work/WS/A/subagents/s/work/pid").exists());
     assert!(
         server
@@ -1659,13 +1681,13 @@ async fn purge_private_removes_every_agents_private_folder_from_the_copy() {
     disk.write("library/agents/ada/memory/people.md", b"shared")
         .await
         .unwrap();
-    crate::library::purge_private(&disk).await.unwrap();
+    crate::library::purge_private(&disk, false).await.unwrap();
     assert_eq!(
         files_under(&temp.path().join("library")),
         vec!["agents/ada/memory/people.md"]
     );
     let empty = tempfile::tempdir().unwrap();
-    crate::library::purge_private(&crate::files::Disk::new(empty.path().into(), None))
+    crate::library::purge_private(&crate::files::Disk::new(empty.path().into(), None), false)
         .await
         .unwrap();
 }
@@ -1687,7 +1709,7 @@ async fn purge_private_resets_a_copy_it_cannot_walk() {
         linked.path().join("library/agents/ada/memory"),
     )
     .unwrap();
-    crate::library::purge_private(&disk).await.unwrap();
+    crate::library::purge_private(&disk, false).await.unwrap();
     assert!(!linked.path().join("library").exists());
     assert!(!linked.path().join("library.manifest.json").exists());
     assert!(outside.path().join("private/user_a.md").exists());
@@ -1695,13 +1717,13 @@ async fn purge_private_resets_a_copy_it_cannot_walk() {
     let plain = tempfile::tempdir().unwrap();
     std::fs::write(plain.path().join("library"), b"not a folder").unwrap();
     let disk = crate::files::Disk::new(plain.path().into(), None);
-    crate::library::purge_private(&disk).await.unwrap();
+    crate::library::purge_private(&disk, false).await.unwrap();
     assert!(!plain.path().join("library").exists());
     // `library` itself is a link.
     let root = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(outside.path(), root.path().join("library")).unwrap();
     let disk = crate::files::Disk::new(root.path().into(), None);
-    crate::library::purge_private(&disk).await.unwrap();
+    crate::library::purge_private(&disk, false).await.unwrap();
     assert!(root.path().join("library").symlink_metadata().is_err());
     assert!(outside.path().join("private/user_a.md").exists());
 }

@@ -1,5 +1,6 @@
 //! RC.4 owns agent_host execution. The transport owns socket lifecycle.
 pub mod api;
+pub mod copy;
 mod executor;
 pub mod files;
 pub mod helpers;
@@ -28,8 +29,13 @@ use tokio_util::sync::CancellationToken;
 /// The relay gives up after 2 s, so this answers first.
 const STEER_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// The most runs of one agent the daemon runs at once, whatever an offer says
+/// (`MAX_LIVE_RUN_LIMIT` on the server).
+const MAX_LIVE_RUN_LIMIT: usize = 20;
 struct Slot {
     run: String,
+    /// The queue the run came from: its agent, or `subagent:<run>` for a subagent.
+    lane: String,
     cancel: CancellationToken,
     changes: mpsc::UnboundedSender<Vec<String>>,
     steers: mpsc::UnboundedSender<crate::claude::Steer>,
@@ -38,8 +44,18 @@ struct Slot {
 struct State {
     known: HashSet<String>,
     queues: HashMap<String, VecDeque<String>>,
+    /// The runs working now, by run id.
     active: HashMap<String, Slot>,
+    /// How many runs of each agent may work at once, from its latest offer. 1 when
+    /// no offer named a limit, as for a server that predates parallel runs.
+    limits: HashMap<String, usize>,
     stopped: bool,
+}
+impl State {
+    /// How many runs of `lane` may work at once: a subagent runs alone in its lane.
+    fn capacity(&self, lane: &str) -> usize {
+        self.limits.get(lane).copied().unwrap_or(1)
+    }
 }
 #[derive(Clone)]
 struct Host {
@@ -48,6 +64,8 @@ struct Host {
     credential: String,
     user: Option<String>,
     state: Arc<Mutex<State>>,
+    /// The working folders the runs share, with their locks and library watchers.
+    copies: copy::Copies,
     idle: Arc<Notify>,
     /// Whether the installed Claude Code takes `--autocompact`. Set once in
     /// `prerequisites`, so runs never read the version.
@@ -82,6 +100,7 @@ pub fn role(paths: &Paths, name: &str, config: &Config) -> Arc<dyn Role> {
                 None
             },
             state: Arc::new(Mutex::new(State::default())),
+            copies: copy::Copies::default(),
             idle: Arc::new(Notify::new()),
             autocompact: Arc::new(AtomicBool::new(false)),
             steer: Arc::new(AtomicBool::new(false)),
@@ -93,6 +112,35 @@ pub fn role(paths: &Paths, name: &str, config: &Config) -> Arc<dyn Role> {
 impl Host {
     fn offer(&self, agent: String, run: String) {
         self.offer_slot(agent.clone(), run, agent);
+    }
+    /// An `offer` frame. A server that runs several runs of an agent at once names the
+    /// agent's limit in it; without one the agent keeps the limit it had, 1 at first.
+    fn on_offer(&self, frame: &Value) {
+        let (Some(agent), Some(run)) = (frame["agentId"].as_str(), frame["runId"].as_str()) else {
+            return;
+        };
+        if let Some(limit) = frame["liveRunLimit"].as_u64() {
+            self.limit(agent, limit);
+        }
+        if frame["subagent"] == true {
+            self.offer_subagent(agent.into(), run.into());
+        } else {
+            self.offer(agent.into(), run.into());
+        }
+    }
+    /// The agent's live run limit, from an offer. A raise starts queued runs at once.
+    /// A lower limit stops nothing: no run of the agent starts until fewer than the
+    /// new limit work.
+    fn limit(&self, agent: &str, limit: u64) {
+        let limit = usize::try_from(limit)
+            .unwrap_or(MAX_LIVE_RUN_LIMIT)
+            .clamp(1, MAX_LIVE_RUN_LIMIT);
+        self.state
+            .lock()
+            .unwrap()
+            .limits
+            .insert(agent.to_owned(), limit);
+        self.pump(agent.to_owned(), agent.to_owned());
     }
     fn offer_subagent(&self, agent: String, run: String) {
         // A subagent has its own session. Ordinary runs keep the per-agent FIFO.
@@ -107,28 +155,38 @@ impl Host {
         drop(state);
         self.pump(agent, slot);
     }
+    /// Starts queued runs of `slot` while it has room.
     fn pump(&self, agent: String, slot: String) {
+        while self.start_next(&agent, &slot) {}
+    }
+    /// Starts the next queued run of `slot` when fewer than its limit work. False when
+    /// it started none.
+    fn start_next(&self, agent: &str, slot: &str) -> bool {
         let mut state = self.state.lock().unwrap();
-        if state.active.contains_key(&slot) {
-            return;
+        let working = state.active.values().filter(|s| s.lane == slot).count();
+        if working >= state.capacity(slot) {
+            return false;
         }
-        let Some(run) = state.queues.get_mut(&slot).and_then(VecDeque::pop_front) else {
-            state.queues.remove(&slot);
-            return;
+        let Some(run) = state.queues.get_mut(slot).and_then(VecDeque::pop_front) else {
+            state.queues.remove(slot);
+            return false;
         };
         let cancel = CancellationToken::new();
         let (changes, receiver) = mpsc::unbounded_channel();
         let (steers, steer_receiver) = mpsc::unbounded_channel();
         state.active.insert(
-            slot.clone(),
+            run.clone(),
             Slot {
                 run: run.clone(),
+                lane: slot.to_owned(),
                 cancel: cancel.clone(),
                 changes,
                 steers,
             },
         );
         drop(state);
+        let agent = agent.to_owned();
+        let slot = slot.to_owned();
         let host = self.clone();
         tokio::spawn(async move {
             let initial = Masker::new(&json!({"machine_credential":host.credential}));
@@ -162,12 +220,13 @@ impl Host {
                 Err(error) => tracing::warn!(status = error.status, "Could not claim run"),
             }
             let mut state = host.state.lock().unwrap();
-            state.active.remove(&slot);
+            state.active.remove(&run);
             state.known.remove(&run);
             drop(state);
             host.idle.notify_waiters();
             host.pump(agent, slot);
         });
+        true
     }
     fn cancel(&self, run: &str) {
         let mut state = self.state.lock().unwrap();
@@ -287,17 +346,7 @@ impl Role for AgentHost {
     }
     fn on_frame(&self, frame: Value, reply: Reply) -> Result<()> {
         match text(&frame["type"]) {
-            "offer" => {
-                if let (Some(agent), Some(run)) =
-                    (frame["agentId"].as_str(), frame["runId"].as_str())
-                {
-                    if frame["subagent"] == true {
-                        self.host.offer_subagent(agent.into(), run.into());
-                    } else {
-                        self.host.offer(agent.into(), run.into());
-                    }
-                }
-            }
+            "offer" => self.host.on_offer(&frame),
             "cancel" => self.host.cancel(text(&frame["runId"])),
             "steer" => {
                 let host = self.host.clone();

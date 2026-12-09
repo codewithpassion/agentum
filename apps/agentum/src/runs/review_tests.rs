@@ -65,9 +65,12 @@ touch exited
         }
         count
     });
+    let (run_dir, tmp) = run_folders(&disk.root);
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
+        run_dir: &run_dir,
+        tmp: &tmp,
         claim: &c,
         machine: "machine",
         prompt: "prompt".into(),
@@ -129,6 +132,7 @@ async fn replacement_returns_before_run_teardown() {
         "A".into(),
         Slot {
             run: "r".into(),
+            lane: "A".into(),
             cancel: cancel.clone(),
             changes,
             steers: mpsc::unbounded_channel().0,
@@ -271,6 +275,7 @@ async fn argv_env_cwd_budget_turns_resume_and_secrets_match_daemon() {
             .map(|(k, v)| (k, json!(v)))
             .collect::<serde_json::Map<String, Value>>();
         env.insert("CLAUDE_CODE_ENTRYPOINT".into(), json!("sdk-ts"));
+        env.insert("TMPDIR".into(), json!(cwd.join("tmp/r")));
         for (k, v) in secrets.as_object().unwrap() {
             env.insert(k.clone(), v.clone());
         }
@@ -318,13 +323,15 @@ fn default_argv() -> Vec<&'static str> {
     ]
 }
 
-/// The env the fake binary should see: the daemon's allowlist, the SDK marker and the claim secrets.
-fn secret_env(secrets: &Value) -> serde_json::Map<String, Value> {
+/// The env the fake binary should see: the daemon's allowlist, the SDK marker, the run's
+/// scratch folder under `cwd` and the claim secrets.
+fn secret_env(secrets: &Value, cwd: &std::path::Path) -> serde_json::Map<String, Value> {
     let mut env = helpers::agent_env(std::env::vars())
         .into_iter()
         .map(|(k, v)| (k, json!(v)))
         .collect::<serde_json::Map<String, Value>>();
     env.insert("CLAUDE_CODE_ENTRYPOINT".into(), json!("sdk-ts"));
+    env.insert("TMPDIR".into(), json!(cwd.join("tmp/r")));
     for (k, v) in secrets.as_object().unwrap() {
         env.insert(k.clone(), v.clone());
     }
@@ -343,7 +350,7 @@ async fn unknown_effort_passes_no_effort_flag() {
     c["env"] = secrets.clone();
     expected(
         temp.path(),
-        &json!({"argv":default_argv(),"env":secret_env(&secrets),"cwd":cwd,"mode":"secrets","secrets":secrets}),
+        &json!({"argv":default_argv(),"env":secret_env(&secrets, &cwd),"cwd":cwd,"mode":"secrets","secrets":secrets}),
     );
     *server.claim_override.lock().unwrap() = Some(c);
     host.offer("A".into(), "r".into());
@@ -379,7 +386,7 @@ async fn autocompact_flag_follows_the_version_and_the_context_budget() {
         }
         expected(
             temp.path(),
-            &json!({"argv":argv,"env":secret_env(&secrets),"cwd":cwd,"mode":"secrets","secrets":secrets}),
+            &json!({"argv":argv,"env":secret_env(&secrets, &cwd),"cwd":cwd,"mode":"secrets","secrets":secrets}),
         );
         *server.claim_override.lock().unwrap() = Some(c);
         host.offer("A".into(), "r".into());
@@ -412,7 +419,7 @@ async fn team_room_claim_adds_read_only_tools_flag_only_when_true() {
         }
         expected(
             temp.path(),
-            &json!({"argv":argv,"env":secret_env(&secrets),"cwd":cwd,"mode":"secrets","secrets":secrets}),
+            &json!({"argv":argv,"env":secret_env(&secrets, &cwd),"cwd":cwd,"mode":"secrets","secrets":secrets}),
         );
         *server.claim_override.lock().unwrap() = Some(c);
         host.offer("A".into(), "r".into());
@@ -596,9 +603,12 @@ async fn abort_escalates_to_kill_and_reaps_whole_group() {
         end.cancel();
         std::time::Instant::now()
     });
+    let (run_dir, tmp) = run_folders(&disk.root);
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
+        run_dir: &run_dir,
+        tmp: &tmp,
         claim: &c,
         machine: "machine",
         prompt: "prompt".into(),
@@ -907,9 +917,12 @@ async fn steered_drive(temp: &std::path::Path, turns: &str) -> (Value, Vec<bool>
         std::fs::write(root.join("answered"), "yes").unwrap();
         answers
     });
+    let (run_dir, tmp) = run_folders(&disk.root);
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
+        run_dir: &run_dir,
+        tmp: &tmp,
         claim: &c,
         machine: "machine",
         prompt: "prompt".into(),
@@ -1008,9 +1021,12 @@ cat > rest
         std::fs::write(root.join("answered"), "yes").unwrap();
         taken
     });
+    let (run_dir, tmp) = run_folders(&disk.root);
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
+        run_dir: &run_dir,
+        tmp: &tmp,
         claim: &c,
         machine: "machine",
         prompt: "prompt".into(),
@@ -1070,9 +1086,12 @@ async fn a_steer_whose_asker_gave_up_is_not_written() {
         std::fs::write(root.join("answered"), "yes").unwrap();
         taken
     });
+    let (run_dir, tmp) = run_folders(&disk.root);
     let body = claude::drive(Driver {
         binary: &binary,
         disk: &disk,
+        run_dir: &run_dir,
+        tmp: &tmp,
         claim: &c,
         machine: "machine",
         prompt: "prompt".into(),
@@ -1095,4 +1114,13 @@ async fn a_steer_whose_asker_gave_up_is_not_written() {
         std::fs::read_to_string(temp.path().join("rest")).unwrap(),
         ""
     );
+}
+
+/// The run's own folder and scratch, as the executor makes them, for a driver test.
+fn run_folders(root: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let run_dir = root.join(".claude/runs/r");
+    let tmp = root.join("tmp/r");
+    std::fs::create_dir_all(run_dir.join(".claude/skills")).unwrap();
+    std::fs::create_dir_all(&tmp).unwrap();
+    (run_dir, tmp)
 }

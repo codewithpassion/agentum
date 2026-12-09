@@ -293,7 +293,8 @@ pub async fn upload(http: &Http, name: &str, bytes: Vec<u8>) -> Result<String> {
         .map(str::to_owned)
         .ok_or_else(|| Failure::local("Upload carries no file id"))
 }
-pub async fn skills(http: &Http, run: &str, disk: &Disk) -> Result<usize> {
+/// Writes the run's skills under `folder`, a `.claude/skills` folder of the run's own.
+pub async fn skills(http: &Http, run: &str, disk: &Disk, folder: &str) -> Result<usize> {
     let base = format!("/api/runs/{}/skills", encode(run));
     let value = http.json(http.request(Method::GET, &base)).await?;
     let files = value["files"]
@@ -325,8 +326,7 @@ pub async fn skills(http: &Http, run: &str, disk: &Disk) -> Result<usize> {
         downloaded.push((path, bytes));
     }
     for (path, bytes) in downloaded {
-        disk.write(&format!(".claude/skills/{path}"), &bytes)
-            .await?;
+        disk.write(&format!("{folder}/{path}"), &bytes).await?;
     }
     Ok(files.len())
 }
