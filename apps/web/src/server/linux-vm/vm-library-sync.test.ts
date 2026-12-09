@@ -90,6 +90,7 @@ const readText = async (path: string) =>
 /** The library calls the sync makes, with the principal bound. */
 const opsFor = (principal: Principal) => ({
   list: (dir: string) => service.list(principal, dir),
+  listTree: (dir: string) => service.listTree(principal, dir),
   read: (path: string) => service.read(principal, path),
   remove: (path: string, options?: { recursive?: boolean }) =>
     service.remove(principal, path, options),
@@ -505,6 +506,7 @@ test("sync in warns and does not throw when the library fails", async () => {
   const failing = {
     ...opsFor(runAs("r1")),
     list: () => Promise.reject(new Error("library down")),
+    listTree: () => Promise.reject(new Error("library down")),
   };
 
   await expect(
@@ -527,6 +529,7 @@ test("the prompt says nothing about a synced copy until a sync in has finished",
     ops: {
       ...opsFor(runAs("r1")),
       list: () => Promise.reject(new Error("down")),
+      listTree: () => Promise.reject(new Error("down")),
     },
     roots: scope(),
     slug: "ada",
@@ -657,6 +660,10 @@ test("a sync holds the library lock while it runs and releases it after", async 
       list: (dir: string) => {
         during.push(vm.libraryLockOwner);
         return ops.list(dir);
+      },
+      listTree: (dir: string) => {
+        during.push(vm.libraryLockOwner);
+        return ops.listTree(dir);
       },
     },
     roots: scope(),

@@ -281,3 +281,61 @@ test("a file above a grant is neither readable nor listed for a run", async () =
     (await service.list(runPrincipal, "")).map((row) => row.path)
   ).not.toContain("reports");
 });
+
+test("listTree shows what walking list shows, in one call", async () => {
+  const { createLibraryAccessService } = await import("./library/access.ts");
+  const access = createLibraryAccessService({
+    atomic: sqliteAtomic(db),
+    clock: systemClock,
+    db,
+    events: createEventsService({
+      blobs: { get: () => Promise.resolve(null), put: () => Promise.resolve() },
+      db,
+    }),
+  });
+  for (const path of [
+    "agents/agent/notes.md",
+    "agents/agent/tasks/r0/out.txt",
+    "agents/agent/tasks/r1/deep/more.txt",
+    "agents/other/secret.md",
+    "reports/2027/q1.md",
+    "reports/2026/q1.md",
+    "reports/top.md",
+    "reports-old/a.md",
+  ]) {
+    // biome-ignore lint/performance/noAwaitInLoops: the writes build one tree
+    await service.write(user(), path, bytes(path));
+  }
+  await access.setGrant(user(), AGENT, "reports/2027", "read");
+
+  const walk = async (principal: Principal, dir: string): Promise<string[]> => {
+    const found: string[] = [];
+    for (const entry of await service.list(principal, dir)) {
+      found.push(entry.path);
+      if (entry.kind === "dir") {
+        // biome-ignore lint/performance/noAwaitInLoops: the reference walk goes a folder at a time
+        found.push(...(await walk(principal, entry.path)));
+      }
+    }
+    return found.sort();
+  };
+  const tree = async (principal: Principal, dir: string) =>
+    (await service.listTree(principal, dir)).map((entry) => entry.path).sort();
+
+  for (const [principal, dir] of [
+    [runPrincipal, ""],
+    [runPrincipal, "agents/agent"],
+    [runPrincipal, "reports"],
+    [user(), ""],
+    [user(), "reports"],
+  ] as const) {
+    // biome-ignore lint/performance/noAwaitInLoops: one comparison at a time reads clearly on failure
+    expect(await tree(principal, dir)).toEqual(await walk(principal, dir));
+  }
+  expect(await tree(runPrincipal, "")).not.toContain("reports/top.md");
+  expect(await tree(runPrincipal, "")).toContain("reports/2027/q1.md");
+  expect(await tree(user(), "reports")).not.toContain("reports-old/a.md");
+  await expect(
+    service.listTree(runPrincipal, "agents/agent/notes.md")
+  ).rejects.toMatchObject({ code: "not_found" });
+});

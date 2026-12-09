@@ -23,6 +23,12 @@ export interface RemotePort {
   delete: (path: string) => Promise<void>;
   /** The entries directly in a folder. A folder that is not there lists as empty. */
   list: (dir: string) => Promise<RemoteEntry[]>;
+  /**
+   * Every entry under a folder at any depth, the same entries walking `list`
+   * down from it finds. Optional: a port without it is walked a folder at a
+   * time. A folder that is not there lists as empty.
+   */
+  listTree?: (dir: string) => Promise<RemoteEntry[]>;
   /** A file's bytes with its current etag, or null when there is no such file. */
   read: (path: string) => Promise<{ bytes: Uint8Array; etag: string } | null>;
   /** The entry at a path, or null when there is none. */

@@ -182,6 +182,14 @@ const canTraverse = (member: AccessMember, path: string): boolean =>
   canReadAt(member, path) ||
   (member.scope ?? []).some((root) => within(root.path, path));
 
+/** A listing shows what the member may read, and the folders it may pass through. */
+const isListed = (
+  member: AccessMember,
+  row: Pick<EntryRow, "kind" | "path">
+): boolean =>
+  canReadAt(member, row.path) ||
+  (row.kind === "dir" && canTraverse(member, row.path));
+
 const actorOf = (member: Member): { id: string; kind: "agent" | "user" } =>
   member.kind === "user"
     ? { id: member.userId, kind: "user" }
@@ -490,10 +498,11 @@ export const createLibraryService = ({
       workspaceId: member.workspaceId,
     });
 
-  const list = async (
+  /** The member and folder a listing reads, after the checks `list` and `listTree` share. */
+  const listableFolder = async (
     principal: Principal,
     dir: string
-  ): Promise<LibraryEntry[]> => {
+  ): Promise<{ member: AccessMember; path: string }> => {
     const member = await resolveMember(
       requireMember(principal, "library.list")
     );
@@ -511,6 +520,14 @@ export const createLibraryService = ({
         throw notFound();
       }
     }
+    return { member, path };
+  };
+
+  const list = async (
+    principal: Principal,
+    dir: string
+  ): Promise<LibraryEntry[]> => {
+    const { member, path } = await listableFolder(principal, dir);
     const rows = await db
       .select()
       .from(libraryEntries)
@@ -521,13 +538,50 @@ export const createLibraryService = ({
         )
       )
       .orderBy(asc(libraryEntries.path));
-    return rows
-      .filter(
-        (row) =>
-          canReadAt(member, row.path) ||
-          (row.kind === "dir" && canTraverse(member, row.path))
+    return rows.filter((row) => isListed(member, row)).map(toEntry);
+  };
+
+  /**
+   * Everything under `dir` at any depth, in path order, in one query. It shows
+   * what walking `list` down from `dir` shows: an entry is left out when it is
+   * hidden, or when a folder above it (below `dir`) is. A sync that walked the
+   * tree a folder at a time made a few database round trips per folder, which
+   * held up the start of runs of agents with many task folders.
+   */
+  const listTree = async (
+    principal: Principal,
+    dir: string
+  ): Promise<LibraryEntry[]> => {
+    const { member, path } = await listableFolder(principal, dir);
+    // Paths under `a` run from `a/` up to, not including, `a0`: "0" follows "/".
+    const rows = await db
+      .select()
+      .from(libraryEntries)
+      .where(
+        and(
+          eq(libraryEntries.workspaceId, member.workspaceId),
+          ...(path === ROOT
+            ? []
+            : [
+                gte(libraryEntries.path, `${path}/`),
+                lt(libraryEntries.path, `${path}0`),
+              ])
+        )
       )
-      .map(toEntry);
+      .orderBy(asc(libraryEntries.path));
+    // A folder comes before what is in it, so its children can ask whether it was shown.
+    const shownDirs = new Set([path]);
+    const shown: LibraryEntry[] = [];
+    for (const row of rows) {
+      const visible = shownDirs.has(row.parent) && isListed(member, row);
+      if (visible) {
+        if (row.kind === "dir") {
+          shownDirs.add(row.path);
+        }
+        shown.push(toEntry(row));
+      }
+    }
+    return shown;
   };
 
   /** The root has no row. It reads as an empty-handed folder dated at the epoch. */
@@ -1642,6 +1696,7 @@ export const createLibraryService = ({
     compare,
     list,
     listConflicts,
+    listTree,
     mkdir,
     move,
     pendingConflicts,

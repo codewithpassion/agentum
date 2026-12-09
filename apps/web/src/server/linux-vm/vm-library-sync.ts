@@ -20,9 +20,11 @@ import {
   type LocalEntry,
   type LocalPort,
   type ManifestStore,
+  type RemoteEntry,
   type RemotePort,
 } from "@repo/library-sync";
 import { isServiceError } from "@repo/services/errors";
+import type { LibraryEntry } from "@repo/services/library";
 import { agentHomePath } from "@repo/services/library/home";
 import type { LibraryOps } from "../library-bash/library-fs.ts";
 import type { RunStorage } from "../pi-run-core.ts";
@@ -159,10 +161,33 @@ export const vmManifestStore = (
     vm.writeFile(path, TEXT_ENCODER.encode(JSON.stringify(entries))),
 });
 
+/** The library calls a sync makes. `listTree` lets it walk a folder in one call. */
+export type SyncOps = Pick<
+  LibraryOps,
+  "list" | "read" | "remove" | "stat" | "write"
+> & { listTree?: (dir: string) => Promise<LibraryEntry[]> };
+
+/** The entries `load` lists, as remote entries. A folder that is not there lists as empty. */
+const remoteEntries = async (
+  load: () => Promise<LibraryEntry[]> | LibraryEntry[]
+): Promise<RemoteEntry[]> => {
+  try {
+    return (await load()).map((entry) => ({
+      etag: entry.etag,
+      kind: entry.kind,
+      path: entry.path,
+      size: entry.size,
+    }));
+  } catch (error) {
+    if (isServiceError(error) && error.code === "not_found") {
+      return [];
+    }
+    throw error;
+  }
+};
+
 /** The remote port of the workspace library, with the caller's principal already bound. */
-export const libraryRemotePort = (
-  ops: Pick<LibraryOps, "list" | "read" | "remove" | "stat" | "write">
-): RemotePort => ({
+export const libraryRemotePort = (ops: SyncOps): RemotePort => ({
   delete: async (path) => {
     try {
       await ops.remove(path);
@@ -172,22 +197,10 @@ export const libraryRemotePort = (
       }
     }
   },
-  list: async (dir) => {
-    try {
-      const entries = await ops.list(dir);
-      return entries.map((entry) => ({
-        etag: entry.etag,
-        kind: entry.kind,
-        path: entry.path,
-        size: entry.size,
-      }));
-    } catch (error) {
-      if (isServiceError(error) && error.code === "not_found") {
-        return [];
-      }
-      throw error;
-    }
-  },
+  list: (dir) => remoteEntries(() => ops.list(dir)),
+  ...(ops.listTree === undefined
+    ? {}
+    : { listTree: (dir) => remoteEntries(() => ops.listTree?.(dir) ?? []) }),
   read: async (path) => {
     try {
       const { bytes, entry } = await ops.read(path);
@@ -405,8 +418,6 @@ export const libraryCopyOf = async (
     : undefined;
 };
 
-type SyncOps = Pick<LibraryOps, "list" | "read" | "remove" | "stat" | "write">;
-
 /**
  * Any `agents/<slug>/memory/private` folder and what is in it, whichever agent's
  * (a grant can cover another agent's home). The same layout as `privateMemoryOwner`
@@ -435,6 +446,16 @@ const withoutPrivateMemory = (remote: RemotePort): RemotePort => ({
       : (await remote.list(dir)).filter(
           (entry) => !isPrivateMemory(entry.path)
         ),
+  ...(remote.listTree === undefined
+    ? {}
+    : {
+        listTree: async (dir: string) =>
+          isPrivateMemory(dir)
+            ? []
+            : ((await remote.listTree?.(dir)) ?? []).filter(
+                (entry) => !isPrivateMemory(entry.path)
+              ),
+      }),
   read: (path) =>
     isPrivateMemory(path) ? Promise.resolve(null) : remote.read(path),
   stat: (path) =>

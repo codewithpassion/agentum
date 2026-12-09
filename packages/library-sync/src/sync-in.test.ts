@@ -21,6 +21,44 @@ const setup = () => {
 const ADA = [{ mode: "write", path: "agents/ada" }] as const;
 
 describe("runSyncIn", () => {
+  test("a port with listTree walks each root in one call and never lists a folder", async () => {
+    const { local, ports, remote } = setup();
+    remote.put("agents/ada/notes.md", "hello");
+    remote.put("agents/ada/tasks/r1/out.md", "one");
+    remote.put("agents/ada/tasks/r2/deep/out.md", "two");
+    const treeCalls: string[] = [];
+    const listTree: NonNullable<typeof remote.listTree> = (dir) => {
+      treeCalls.push(dir);
+      return Promise.resolve(
+        [...remote.files.entries()]
+          .filter(([path]) => path.startsWith(`${dir}/`))
+          .map(([path, file]) => ({
+            etag: file.etag,
+            kind: "file" as const,
+            path,
+            size: file.bytes.byteLength,
+          }))
+      );
+    };
+    const list = () => Promise.reject(new Error("list was called"));
+
+    const result = await runSyncIn(
+      { ...ports, remote: { ...remote, list, listTree } },
+      { roots: ADA }
+    );
+
+    expect(treeCalls).toEqual(["agents/ada"]);
+    expect(result.failed).toEqual([]);
+    expect(result.pulled).toEqual([
+      "agents/ada/notes.md",
+      "agents/ada/tasks/r1/out.md",
+      "agents/ada/tasks/r2/deep/out.md",
+    ]);
+    expect(textOf(local.files.get("agents/ada/tasks/r2/deep/out.md"))).toBe(
+      "two"
+    );
+  });
+
   test("first sync copies the files under the root and writes the manifest", async () => {
     const { local, manifest, ports, remote } = setup();
     const etag = remote.put("agents/ada/notes.md", "hello");

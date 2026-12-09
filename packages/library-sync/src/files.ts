@@ -88,7 +88,16 @@ export const walkRemote = async (
     if (entry?.kind === "file") {
       files.push(entry);
     } else if (entry?.kind === "dir") {
-      await visit(root);
+      if (remote.listTree) {
+        // One call for the whole folder, where the port can.
+        for (const found of await remote.listTree(root)) {
+          if (found.kind === "file") {
+            files.push(found);
+          }
+        }
+      } else {
+        await visit(root);
+      }
     }
   }
   return files;
