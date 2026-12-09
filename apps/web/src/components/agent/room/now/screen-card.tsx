@@ -10,11 +10,14 @@ import { errorMessage } from "#/lib/error-message.ts";
 export function ScreenCard({
   agentName,
   machineId,
+  runId,
   takeover,
 }: {
   agentName: string;
   /** The agent's computer, null when it has none. */
   machineId: string | null;
+  /** The running task, whose display shows on a computer with one per run. */
+  runId?: string | undefined;
   /** The running task's open takeover request, null when the agent has not asked for a person. */
   takeover: TakeoverRequest | null;
 }) {
@@ -93,6 +96,7 @@ export function ScreenCard({
           <DesktopScreen
             key={machineId}
             machineId={machineId}
+            runId={runId}
             takeover={controls}
           />
         ) : null}

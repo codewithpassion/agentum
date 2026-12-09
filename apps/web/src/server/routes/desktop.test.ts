@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { sqliteAtomic } from "@repo/db/atomic";
+import { runs } from "@repo/db/schema/runs";
+import { sessions } from "@repo/db/schema/sessions";
 import { migrated } from "@repo/db/test-db";
 import { memoryFileBlobs } from "@repo/services/files/memory";
 import {
@@ -13,6 +15,7 @@ import { LEASE_REQUIRED_MESSAGE } from "../desktop-failure.ts";
 import {
   RELAY_HEADER_MACHINE_ID,
   RELAY_HEADER_ROLE,
+  RELAY_HEADER_VIEWER_RUN,
   RELAY_HEADER_VIEWER_USER,
   RELAY_HEADER_WORKSPACE_ID,
 } from "../relay-core.ts";
@@ -501,4 +504,94 @@ test("the stream hands the upgrade to the relay as the signed-in viewer", async 
   expect(forwarded?.headers.get("sec-websocket-key")).toBe(
     "dGhlIHNhbXBsZSBub25jZQ=="
   );
+});
+
+/** A run of an agent that uses the computer `machineId`. */
+const runOnComputer = async (machineId: string): Promise<string> => {
+  const agent = await composed.services.agents.create(user(), {
+    model: "claude-sonnet-4-5",
+    name: "Browser",
+    runtime: "cloud",
+  });
+  await composed.services.machines.attachComputer(user(), agent.id, machineId);
+  const at = new Date().toISOString();
+  db.insert(sessions)
+    .values({
+      actorId: "user_1",
+      actorKind: "user",
+      agentId: agent.id,
+      createdAt: at,
+      id: "s-run",
+      origin: "ui",
+      workspaceId,
+    })
+    .run();
+  db.insert(runs)
+    .values({
+      actorId: "user_1",
+      actorKind: "user",
+      agentId: agent.id,
+      createdAt: at,
+      id: "r-run",
+      inputText: "hi",
+      sessionId: "s-run",
+      status: "running",
+      workspaceId,
+    })
+    .run();
+  return "r-run";
+};
+
+test("?run names a run's display: the stream forwards it, and the clipboard acts on it", async () => {
+  const id = await computerMachine();
+  const runId = await runOnComputer(id);
+  let asked: unknown = null;
+  useRelay(
+    connectedRelay(null, {
+      clipboardGet: (_machineId, principal) => {
+        asked = principal;
+        return Promise.resolve({
+          ok: true,
+          resultJson: JSON.stringify({ text: "copied" }),
+        });
+      },
+    })
+  );
+
+  const clipboard = await app.request(
+    `${clipboardUrl(id)}?run=${runId}`,
+    { method: "GET" },
+    env
+  );
+  expect(clipboard.status).toBe(200);
+  expect(asked).toEqual({ kind: "human", runId, userId: "user_1" });
+
+  const stream = await app.request(
+    `${streamUrl(id)}?run=${runId}`,
+    { headers: UPGRADE, method: "GET" },
+    env
+  );
+  expect(stream.status).toBe(200);
+  expect(relayRequests.at(-1)?.headers.get(RELAY_HEADER_VIEWER_RUN)).toBe(
+    runId
+  );
+});
+
+test("a ?run that is not a run on this computer is a 404, and no run header is forwarded without one", async () => {
+  const id = await computerMachine();
+
+  const unknown = await app.request(
+    `${streamUrl(id)}?run=r-elsewhere`,
+    { headers: UPGRADE, method: "GET" },
+    env
+  );
+  expect(unknown.status).toBe(404);
+  expect(relayRequests).toHaveLength(0);
+
+  const base = await getStream(id, {
+    ...UPGRADE,
+    [RELAY_HEADER_VIEWER_RUN]: "spoofed",
+  });
+  expect(base.status).toBe(200);
+  expect(relayRequests.at(-1)?.headers.get(RELAY_HEADER_VIEWER_RUN)).toBeNull();
 });

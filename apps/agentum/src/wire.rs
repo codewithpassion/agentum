@@ -80,7 +80,13 @@ pub struct ComputerCapabilities {
     /// Sent only when on, so a client without the opt-in says what it always said.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_desktop: bool,
+    /// Displays the client runs besides the base desktop, one per run. Sent only when nonzero.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub desktop_runs: u16,
     pub desktop_unavailable_reason: Option<String>,
+}
+fn is_zero(value: &u16) -> bool {
+    *value == 0
 }
 pub fn arch() -> &'static str {
     match std::env::consts::ARCH {
@@ -302,6 +308,10 @@ pub enum ComputerRequest {
         id: String,
         text: String,
         selections: Vec<String>,
+    },
+    DesktopRelease {
+        id: String,
+        run_id: String,
     },
     #[serde(other)]
     Unknown,

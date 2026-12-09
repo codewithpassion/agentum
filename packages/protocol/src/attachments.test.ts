@@ -316,10 +316,9 @@ describe("computerInstructions", () => {
     expect(text).not.toContain(":99");
     expect(text).not.toContain("request_human_takeover");
   });
-  test("desktop display, background launch, screenshot and runtime takeover guidance", () => {
+  test("desktop first screenshot, background launch, screenshot and runtime takeover guidance", () => {
     const text = computerInstructions({ desktop: true });
     for (const part of [
-      ":99",
       "DISPLAY",
       "background",
       "xterm &",

@@ -1261,6 +1261,160 @@ describe("desktop lease per run", () => {
   });
 });
 
+describe("a display per run", () => {
+  /** A client that runs up to `runs` displays besides its base desktop. */
+  const helloRuns = (runs = 4): string => {
+    const parsed = z
+      .object({ capabilities: z.record(z.string(), z.unknown()) })
+      .passthrough()
+      .parse(JSON.parse(hello()));
+    return JSON.stringify({
+      ...parsed,
+      capabilities: { ...parsed.capabilities, desktop_runs: runs },
+    });
+  };
+  const connectRuns = async () => {
+    const identity = await enrolComputer();
+    const socket = await dial(identity);
+    await core.message(socket, helloRuns());
+    return { identity, socket };
+  };
+  const watcher = (userId: string, runId: string): ComputerPrincipal => ({
+    kind: "human",
+    runId,
+    userId,
+  });
+
+  test("runs of one agent and of another use their own displays at once", async () => {
+    const { socket } = await connectRuns();
+    fire(shot(runOf("a1", "r1")));
+    fire(shot(runOf("a1", "r2")));
+    fire(shot(runOf("a2", "r3")));
+    await settle();
+
+    expect(
+      opFrames(socket, "desktop_screenshot").map((frame) => [
+        frame.run_id,
+        frame.create_display,
+      ])
+    ).toEqual([
+      ["r1", true],
+      ["r2", true],
+      ["r3", true],
+    ]);
+    // No run holds the base desktop, so nothing waits on the single lease.
+    expect((await core.status()).control).toBeNull();
+  });
+
+  test("exec carries the run id, never creates a display, and is not refused for another run", async () => {
+    const { socket } = await connectRuns();
+    fire(shot(runOf("a1", "r1")));
+    fire(core.exec(runOf("a2", "r2"), EXEC));
+    await settle();
+
+    const [exec] = opFrames(socket, "exec");
+    expect(exec?.run_id).toBe("r2");
+    expect(exec?.create_display).toBeUndefined();
+  });
+
+  test("a person's hold still refuses every run, exec included", async () => {
+    await connectRuns();
+    await core.takeHumanLease("u1");
+
+    expect(await shot(runOf("a1", "r1"))).toMatchObject({
+      reason: "human_in_control",
+    });
+    expect(await core.exec(runOf("a2", "r2"), EXEC)).toMatchObject({
+      reason: "human_in_control",
+    });
+  });
+
+  test("a person watching a run's display names it but never creates one", async () => {
+    const { socket } = await connectRuns();
+    fire(shot(watcher("u1", "r1")));
+    fire(shot(person("u1")));
+    await settle();
+
+    const [run, base] = opFrames(socket, "desktop_screenshot");
+    expect(run?.run_id).toBe("r1");
+    expect(run?.create_display).toBeUndefined();
+    expect(base?.run_id).toBeUndefined();
+  });
+
+  test("a person in control types on the run's display they watch", async () => {
+    const { socket } = await connectRuns();
+    await core.takeHumanLease("u1");
+    fire(
+      core.desktopInput(watcher("u1", "r1"), {
+        actions: [{ type: "mouse_move", x: 1, y: 1 }],
+      })
+    );
+    await settle();
+
+    expect(lastOp(socket, "desktop_input").run_id).toBe("r1");
+    expect(lastOp(socket, "desktop_input").create_display).toBeUndefined();
+  });
+
+  test("an agent op without a run uses the base display and its single lease", async () => {
+    const { socket } = await connectRuns();
+    fire(shot(agent("a1")));
+    await settle();
+
+    expect(lastOp(socket, "desktop_screenshot").run_id).toBeUndefined();
+    expect(await shot(agent("a2"))).toMatchObject({ reason: "desktop_busy" });
+    fire(shot(runOf("a2", "r9")));
+    await settle();
+    expect(lastOp(socket, "desktop_screenshot").run_id).toBe("r9");
+  });
+
+  test("releaseDesktop tells the computer to end the run's display", async () => {
+    const { socket } = await connectRuns();
+    fire(shot(runOf("a1", "r1")));
+    await settle();
+
+    expect(await core.releaseDesktop({ agentId: "a1", runId: "r1" })).toEqual({
+      released: true,
+    });
+    await settle();
+    expect(opFrames(socket, "desktop_release")).toMatchObject([
+      { op: "desktop_release", run_id: "r1" },
+    ]);
+    expect(
+      ClientOpRequestSchema.safeParse(lastOp(socket, "desktop_release")).success
+    ).toBe(true);
+  });
+
+  test("the clear after a person empties every display's clipboard", async () => {
+    const { socket } = await connectRuns();
+    await core.takeHumanLease("u1");
+    fire(core.releaseHumanLease("u1"));
+    await settle();
+
+    expect(lastOp(socket, "desktop_clipboard_set")).toMatchObject({
+      all_displays: true,
+      text: "",
+    });
+  });
+
+  test("a client without desktop_runs keeps the single lease and gets no run ids", async () => {
+    const { socket } = await connectOnline();
+    fire(shot(runOf("a1", "r1")));
+    fire(core.exec(runOf("a1", "r1"), EXEC));
+    await settle();
+
+    expect(lastOp(socket, "desktop_screenshot").run_id).toBeUndefined();
+    expect(lastOp(socket, "exec").run_id).toBeUndefined();
+    expect(await shot(runOf("a1", "r2"))).toMatchObject({
+      reason: "desktop_busy",
+    });
+    expect(await core.releaseDesktop({ agentId: "a1", runId: "r1" })).toEqual({
+      released: true,
+    });
+    await settle();
+    expect(opFrames(socket, "desktop_release")).toEqual([]);
+  });
+});
+
 describe("typed wrappers", () => {
   test("filePut sends a file_put frame with its fields", async () => {
     const { socket } = await connectOnline();

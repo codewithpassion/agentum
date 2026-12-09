@@ -88,6 +88,8 @@ const NOTHING_TO_CLEAR_CODES: ReadonlySet<string> = new Set([
   "desktop_unavailable",
 ]);
 /** Clears both selections, so nothing a person put there outlives their control. */
+/** Killing a run's browser and stopping its display can take a few seconds. */
+const DESKTOP_RELEASE_TIMEOUT_MS = 15_000;
 const CLEAR_CLIPBOARD = {
   op: "desktop_clipboard_set",
   selections: ["clipboard", "primary"],
@@ -128,7 +130,11 @@ const PrincipalSchema = z.discriminatedUnion("kind", [
     kind: z.literal("agent"),
     runId: z.string().optional(),
   }),
-  z.object({ kind: z.literal("human"), userId: z.string() }),
+  z.object({
+    kind: z.literal("human"),
+    runId: z.string().optional(),
+    userId: z.string(),
+  }),
 ]);
 const StoredLeaseSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -197,10 +203,13 @@ const controlOf = (lease: HeldLease): ComputerControl => ({
 const decideForAgent = ({
   lease,
   op,
+  ownDisplay,
   principal,
 }: {
   lease: StoredLease | undefined;
   op: string;
+  /** The op goes to the run's own display, which no other run shares. */
+  ownDisplay: boolean;
   principal: ComputerPrincipal;
 }): Decision => {
   if (op === "cancel") {
@@ -219,6 +228,10 @@ const decideForAgent = ({
       message: HUMAN_IN_CONTROL_MESSAGE,
       reason: "human_in_control",
     };
+  }
+  // Another run's hold is on the base display, so it never blocks this one.
+  if (ownDisplay) {
+    return SEND;
   }
   const holds = lease !== undefined && holdsControl(lease.holder, principal);
   // A command may open windows on the desktop, so it waits while another run
@@ -575,6 +588,52 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     }
   };
 
+  /** Whether the computer runs a display per run, as its hello says. Old clients don't. */
+  const perRun = (): boolean =>
+    hello?.capabilities.desktop === true &&
+    (hello.capabilities.desktop_runs ?? 0) > 0;
+
+  /**
+   * The run whose display an op goes to, or undefined for the base display.
+   * Only desktop ops and `exec` are routed; file ops have no display.
+   */
+  const displayRunOf = (
+    op: string,
+    principal: ComputerPrincipal
+  ): string | undefined =>
+    perRun() && (isDesktopOp(op) || op === "exec")
+      ? principal.runId
+      : undefined;
+
+  /**
+   * Stamps the run's display on the frame from the principal, never from the
+   * caller's message. Only an agent's desktop op may create a display: a
+   * person, a command and a clipboard clear use one that exists or none.
+   */
+  const routed = (
+    message: Record<string, unknown>,
+    op: string,
+    principal: ComputerPrincipal
+  ): Record<string, unknown> => {
+    const { create_display: _create, run_id: _run, ...rest } = message;
+    const runId = displayRunOf(op, principal);
+    if (runId === undefined) {
+      return rest;
+    }
+    const create = principal.kind === "agent" && isDesktopOp(op);
+    return {
+      ...rest,
+      run_id: runId,
+      ...(create ? { create_display: true } : {}),
+    };
+  };
+
+  /** A person may have used any run's display, so a clear empties every one. */
+  const clearMessage = (): Record<string, unknown> =>
+    perRun()
+      ? { ...CLEAR_CLIPBOARD, all_displays: true }
+      : { ...CLEAR_CLIPBOARD };
+
   const desktopUnavailableMessage = (): string => {
     const reason = hello?.capabilities.desktop_unavailable_reason;
     return `The computer has no desktop running${reason ? `: ${reason}` : ""}`;
@@ -636,7 +695,7 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
   const sendClear = async (): Promise<boolean> => {
     // With no desktop running there is no X server, so no selection is left for anyone to read.
     if (hello?.capabilities.desktop === true) {
-      const outcome = await dispatch({ ...CLEAR_CLIPBOARD });
+      const outcome = await dispatch(clearMessage());
       if (!outcome.ok) {
         const nothingToClear =
           outcome.code !== null && NOTHING_TO_CLEAR_CODES.has(outcome.code);
@@ -738,7 +797,12 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
   ): Decision => {
     const current = currentLease(at);
     return principal.kind === "agent"
-      ? decideForAgent({ lease: current, op, principal })
+      ? decideForAgent({
+          lease: current,
+          op,
+          ownDisplay: displayRunOf(op, principal) !== undefined,
+          principal,
+        })
       : decideForPerson({ lease: current, op, principal });
   };
 
@@ -816,10 +880,11 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
       }
       renewLease(principal, at);
     }
+    const sent = routed(message, op, principal);
     if (op === "exec") {
-      return await runExec(message, principal);
+      return await runExec(sent, principal);
     }
-    return await dispatch(message);
+    return await dispatch(sent);
   };
 
   // Connections.
@@ -1078,6 +1143,19 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     runId: string;
   }): Promise<{ released: boolean }> => {
     await load();
+    // On a computer with a display per run, the run's own display ends too. Not
+    // awaited: the run-end listener need not wait for the browser to close. A
+    // release lost while the computer is away is reaped there after idling.
+    const endsDisplay = perRun() && currentSocket() !== undefined;
+    if (endsDisplay) {
+      background(
+        dispatch({
+          op: "desktop_release",
+          run_id: holder.runId,
+          timeout_ms: DESKTOP_RELEASE_TIMEOUT_MS,
+        })
+      );
+    }
     const current = currentLease(now());
     if (
       current?.kind !== "held" ||
@@ -1085,7 +1163,7 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
       current.holder.agentId !== holder.agentId ||
       current.holder.runId !== holder.runId
     ) {
-      return { released: false };
+      return { released: endsDisplay };
     }
     setLease(undefined);
     return { released: true };

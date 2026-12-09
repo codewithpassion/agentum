@@ -44,6 +44,8 @@ const HASH_ALGORITHM = "SHA-256";
 
 export interface ViewerAttachment {
   readonly kind: "viewer";
+  /** The run whose display this person watches; absent for the base desktop. */
+  readonly runId?: string;
   readonly userId: string;
 }
 
@@ -53,7 +55,10 @@ export const isViewerAttachment = (value: unknown): value is ViewerAttachment =>
   "kind" in value &&
   value.kind === "viewer" &&
   "userId" in value &&
-  typeof value.userId === "string";
+  typeof value.userId === "string" &&
+  (!("runId" in value) ||
+    value.runId === undefined ||
+    typeof value.runId === "string");
 
 /** The part of a WebSocket the hub uses. Tests pass fakes, so the hub never touches a real socket. */
 export interface ViewerSocket {
@@ -101,11 +106,26 @@ interface Viewer<S extends ViewerSocket> {
   lastHash: string | null;
   lastStatus: string | null;
   problem: string | null;
+  /** The run whose display this viewer watches; absent for the base desktop. */
+  readonly runId: string | undefined;
   readonly socket: S;
   /** Ids sent and not yet acked, oldest first. */
   unacked: number[];
   readonly userId: string;
 }
+
+/** Viewers of one display share its captures. The base desktop's key is "". */
+const displayOf = (viewer: { runId: string | undefined }): string =>
+  viewer.runId ?? "";
+
+/** The person a viewer is, on the display it watches. */
+const principalOf = (viewer: {
+  runId: string | undefined;
+  userId: string;
+}): ComputerPrincipal =>
+  viewer.runId === undefined
+    ? { kind: "human", userId: viewer.userId }
+    : { kind: "human", runId: viewer.runId, userId: viewer.userId };
 
 const ClientMessageSchema = z.discriminatedUnion("t", [
   z.object({ id: z.number().int().nonnegative(), t: z.literal("ack") }),
@@ -177,7 +197,10 @@ export const createViewerHub = <S extends ViewerSocket>(
   let running = false;
   let nextFrameId = 1;
   let capturesInFlight = 0;
-  let retryAt = 0;
+  /** When each display may be asked again, after a failure or an unchanged frame. */
+  const retryAt = new Map<string, number>();
+  /** The display captured last, so the next tick starts after it and every display gets a turn. */
+  let lastDisplay = "";
   let statusQueued = false;
 
   const send = (viewer: Viewer<S>, data: string | ArrayBuffer): void => {
@@ -218,6 +241,7 @@ export const createViewerHub = <S extends ViewerSocket>(
       lastHash: null,
       lastStatus: null,
       problem: null,
+      runId: attachment.runId,
       socket,
       unacked: [],
       userId: attachment.userId,
@@ -277,22 +301,31 @@ export const createViewerHub = <S extends ViewerSocket>(
   const hasRoom = (viewer: Viewer<S>): boolean =>
     viewer.unacked.length < MAX_UNACKED_FRAMES;
 
-  const capture = async (waiting: readonly Viewer<S>[]): Promise<void> => {
+  const backOff = (display: string, ms: number): void => {
+    retryAt.set(display, clock() + ms);
+  };
+
+  /** One capture of one display, sent to the viewers of that display only. */
+  const capture = async (
+    display: string,
+    waiting: readonly Viewer<S>[]
+  ): Promise<void> => {
     const [asking] = await allowedAmong(waiting);
     if (!asking) {
       return;
     }
-    const outcome = await host.desktopScreenshot(
-      { kind: "human", userId: asking.userId },
-      { quality: null }
-    );
+    const outcome = await host.desktopScreenshot(principalOf(asking), {
+      quality: null,
+    });
     // Re-read after the wait: control may have changed hands while the frame was on its way.
     const recipients = await allowedAmong(
-      [...viewers.values()].filter(hasRoom)
+      [...viewers.values()].filter(
+        (viewer) => hasRoom(viewer) && displayOf(viewer) === display
+      )
     );
     if (!outcome.ok) {
       const failure = relayFailure(outcome);
-      retryAt = clock() + RETRY_AFTER_FAILURE_MS;
+      backOff(display, RETRY_AFTER_FAILURE_MS);
       for (const viewer of recipients) {
         problemFor(viewer, failure.error, failure.message);
       }
@@ -302,7 +335,7 @@ export const createViewerHub = <S extends ViewerSocket>(
       parseJson(outcome.resultJson)
     );
     if (!payload.success) {
-      retryAt = clock() + RETRY_AFTER_FAILURE_MS;
+      backOff(display, RETRY_AFTER_FAILURE_MS);
       for (const viewer of recipients) {
         problemFor(
           viewer,
@@ -321,11 +354,11 @@ export const createViewerHub = <S extends ViewerSocket>(
     if (changed.length === 0) {
       // Nothing moved on screen: look less often until something does.
       if (recipients.length > 0) {
-        retryAt = clock() + IDLE_INTERVAL_MS;
+        backOff(display, IDLE_INTERVAL_MS);
       }
       return;
     }
-    retryAt = 0;
+    retryAt.delete(display);
     const id = nextFrameId;
     nextFrameId += 1;
     const frame = frameMessage(id, jpeg);
@@ -337,19 +370,40 @@ export const createViewerHub = <S extends ViewerSocket>(
     }
   };
 
+  /** The display to capture next and its waiting viewers, taking displays in turn. */
+  const nextDisplay = ():
+    | { display: string; waiting: Viewer<S>[] }
+    | undefined => {
+    const at = clock();
+    const waiting = new Map<string, Viewer<S>[]>();
+    for (const viewer of viewers.values()) {
+      const display = displayOf(viewer);
+      if (hasRoom(viewer) && at >= (retryAt.get(display) ?? 0)) {
+        waiting.set(display, [...(waiting.get(display) ?? []), viewer]);
+      }
+    }
+    const displays = [...waiting.keys()].sort();
+    const display = displays.find((key) => key > lastDisplay) ?? displays.at(0);
+    if (display === undefined) {
+      return;
+    }
+    return { display, waiting: waiting.get(display) ?? [] };
+  };
+
   const tick = async (): Promise<void> => {
-    if (capturesInFlight >= MAX_CAPTURES_IN_FLIGHT || clock() < retryAt) {
+    if (capturesInFlight >= MAX_CAPTURES_IN_FLIGHT) {
       return;
     }
-    const waiting = [...viewers.values()].filter(hasRoom);
-    if (waiting.length === 0) {
+    const next = nextDisplay();
+    if (!next) {
       return;
     }
+    lastDisplay = next.display;
     capturesInFlight += 1;
     try {
-      await capture(waiting);
+      await capture(next.display, next.waiting);
     } catch {
-      retryAt = clock() + RETRY_AFTER_FAILURE_MS;
+      backOff(next.display, RETRY_AFTER_FAILURE_MS);
     } finally {
       capturesInFlight -= 1;
     }
@@ -380,10 +434,7 @@ export const createViewerHub = <S extends ViewerSocket>(
     viewer: Viewer<S>,
     actions: DesktopInputRequest["actions"]
   ): Promise<void> => {
-    const outcome = await host.desktopInput(
-      { kind: "human", userId: viewer.userId },
-      { actions }
-    );
+    const outcome = await host.desktopInput(principalOf(viewer), { actions });
     if (!outcome.ok) {
       const failure = relayFailure(outcome);
       sendJson(viewer, {
@@ -397,7 +448,7 @@ export const createViewerHub = <S extends ViewerSocket>(
   const statusChanged = (): void => {
     // After a hibernation or eviction the sockets outlive the hub's memory.
     adoptAll(host.viewerSockets());
-    retryAt = 0;
+    retryAt.clear();
     if (statusQueued || viewers.size === 0) {
       return;
     }
@@ -427,7 +478,7 @@ export const createViewerHub = <S extends ViewerSocket>(
         viewer.unacked = viewer.unacked.filter((id) => id > message.id);
         return;
       }
-      retryAt = 0;
+      retryAt.delete(displayOf(viewer));
       viewer.inputChain = viewer.inputChain.then(() =>
         runInput(viewer, message.actions)
       );

@@ -83,6 +83,8 @@ struct Engine {
     process_gate: Mutex<()>,
     handlers: Arc<Semaphore>,
     desktop: Option<Arc<crate::desktop::Desktop>>,
+    /// A display per run beside the base desktop, when the desktop runs and the cap is above 0.
+    runs: Option<Arc<crate::desktop::RunDesktops>>,
 }
 impl Engine {
     fn new(
@@ -129,6 +131,16 @@ impl Engine {
             None
         });
         runner::sweep(&state);
+        let runs = desktop
+            .as_deref()
+            .filter(|_| policy.config.desktop_runs > 0)
+            .map(|base| {
+                Arc::new(crate::desktop::RunDesktops::new(
+                    &state,
+                    base,
+                    policy.config.desktop_runs,
+                ))
+            });
         Ok(Self {
             audit_sink,
             policy,
@@ -141,6 +153,7 @@ impl Engine {
             process_gate: Mutex::new(()),
             handlers: Arc::new(Semaphore::new(64)),
             desktop,
+            runs,
         })
     }
     fn reserve(&self, id: &str) -> OpResult<()> {
@@ -222,9 +235,7 @@ impl Engine {
             },
             "file_put" => self.transfers.put(frame.clone(), &self.policy).await,
             "file_get" => files::get(frame.clone(), &self.policy),
-            op if op.starts_with("desktop_") => {
-                crate::desktop::dispatch(self.desktop.as_deref(), &frame, &self.policy.config).await
-            }
+            op if op.starts_with("desktop_") => self.desktop_op(&frame).await,
             _ => Err(Fault::new(
                 "unknown_op",
                 "this computer does not implement the requested op",
@@ -301,6 +312,75 @@ impl Engine {
             object.remove("_started");
         }
         result
+    }
+    /// A desktop op on the display it names: a run's display when the frame names a run and
+    /// this computer runs one per run, the base desktop otherwise.
+    async fn desktop_op(&self, frame: &Value) -> OpResult<Value> {
+        let op = frame["op"].as_str().unwrap_or("");
+        let run = frame["run_id"].as_str().filter(|run| !run.is_empty());
+        let config = &self.policy.config;
+        match (&self.runs, run) {
+            (Some(runs), Some(run)) if op == "desktop_release" => {
+                let (runs, run) = (runs.clone(), run.to_owned());
+                let released = tokio::task::spawn_blocking(move || runs.release(&run))
+                    .await
+                    .unwrap_or(false);
+                Ok(json!({ "released": released }))
+            }
+            (Some(runs), Some(run)) => {
+                // Only an agent's desktop op creates a display; a person's never does.
+                let create = frame["create_display"] == true;
+                let display =
+                    tokio::task::block_in_place(|| runs.get(run, create))?.ok_or_else(|| {
+                        Fault::new("desktop_unavailable", "this task has no desktop open")
+                    })?;
+                crate::desktop::dispatch(Some(&display.desktop), frame, config).await
+            }
+            (_, _) if op == "desktop_release" => Ok(json!({ "released": false })),
+            (runs, _) => {
+                let result = crate::desktop::dispatch(self.desktop.as_deref(), frame, config).await;
+                // The clear after a person empties every display, since they may have used any.
+                if result.is_ok()
+                    && op == "desktop_clipboard_set"
+                    && frame["all_displays"] == true
+                    && let Some(runs) = runs
+                {
+                    for display in runs.all() {
+                        match crate::desktop::dispatch(Some(&display.desktop), frame, config).await
+                        {
+                            Err(error) if error.code != "desktop_unavailable" => return Err(error),
+                            _ => {}
+                        }
+                    }
+                }
+                result
+            }
+        }
+    }
+    /// The display env a command of `run` gets: the run's display if it has one, nothing if
+    /// it has none, and the base desktop for a command that names no run.
+    fn display_env(&self, run: Option<&str>) -> Vec<(String, String)> {
+        match (&self.runs, run.filter(|run| !run.is_empty())) {
+            (Some(runs), Some(run)) => tokio::task::block_in_place(|| runs.get(run, false))
+                .ok()
+                .flatten()
+                .map(|display| display.environment())
+                .unwrap_or_default(),
+            _ => self
+                .desktop
+                .as_ref()
+                .map(|desktop| desktop.environment())
+                .unwrap_or_default(),
+        }
+    }
+    /// Ends the base desktop and every run display.
+    fn stop_desktops(&self) {
+        if let Some(runs) = &self.runs {
+            runs.stop();
+        }
+        if let Some(desktop) = &self.desktop {
+            desktop.stop();
+        }
     }
     fn stop(&self) {
         let _gate = self.process_gate.lock().unwrap();
@@ -387,6 +467,11 @@ impl Role for Computer {
         let _ = self.capabilities.set(detect_capabilities(
             desktop.is_some(),
             desktop.is_some() && !self.config.computer.allow_apps.is_empty(),
+            if desktop.is_some() {
+                self.config.computer.desktop_runs
+            } else {
+                0
+            },
             reason,
         ));
         let engine=Engine::new(self.config.computer.clone(),state.into(),self.config_dir.clone(),self.workdir.clone(),desktop).map_err(|e|Error::new(5,format!("Prepare computer role: {}. Check ownership and permissions of {} and the --workdir setting.",e.message,state.display())))?;
@@ -416,6 +501,7 @@ impl Role for Computer {
                 skills: c.skills,
                 desktop: c.desktop,
                 agent_desktop: c.agent_desktop,
+                desktop_runs: c.desktop_runs,
                 desktop_unavailable_reason: c.desktop_unavailable_reason.clone(),
             })
             .unwrap_or(ComputerCapabilities {
@@ -424,6 +510,7 @@ impl Role for Computer {
                 skills: false,
                 desktop: false,
                 agent_desktop: false,
+                desktop_runs: 0,
                 desktop_unavailable_reason: None,
             });
         let capabilities = self.worker.get().map_or(capabilities, |w| w.capabilities());
@@ -502,9 +589,7 @@ impl Role for Computer {
             engine.transfers.abandon();
             if matches!(reason, Shutdown::Stopped | Shutdown::Revoked) {
                 engine.stop();
-                if let Some(desktop) = &engine.desktop {
-                    desktop.stop();
-                }
+                engine.stop_desktops();
             }
         }
     }
@@ -527,6 +612,7 @@ pub(crate) fn ensure_directory(path: &std::path::Path) -> std::io::Result<()> {
 fn detect_capabilities(
     desktop: bool,
     agent_desktop: bool,
+    desktop_runs: u16,
     reason: Option<String>,
 ) -> ComputerCapabilities {
     let python3 = on_path("python3");
@@ -545,6 +631,7 @@ fn detect_capabilities(
         skills,
         desktop,
         agent_desktop,
+        desktop_runs,
         desktop_unavailable_reason: reason,
     }
 }

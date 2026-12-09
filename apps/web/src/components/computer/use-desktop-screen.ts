@@ -63,7 +63,10 @@ export interface DesktopScreen {
  * canvas, status and problems into state, and input out through a coalescer.
  * Input is only accepted by the server while this person holds the lease.
  */
-export function useDesktopScreen(machineId: string): DesktopScreen {
+export function useDesktopScreen(
+  machineId: string,
+  runId?: string
+): DesktopScreen {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<DesktopStream | null>(null);
   const [status, setStatus] = useState<DesktopStatus | null>(null);
@@ -125,7 +128,7 @@ export function useDesktopScreen(machineId: string): DesktopScreen {
       },
       url: streamUrl({
         host: window.location.host,
-        pathname: desktopStreamPath(machineId),
+        pathname: desktopStreamPath(machineId, runId),
         protocol: window.location.protocol,
       }),
     });
@@ -136,7 +139,7 @@ export function useDesktopScreen(machineId: string): DesktopScreen {
       streamRef.current = null;
       coalescer?.reset();
     };
-  }, [machineId]);
+  }, [machineId, runId]);
 
   const sendInput = useCallback((actions: DesktopAction[]) => {
     if (actions.length > 0) {

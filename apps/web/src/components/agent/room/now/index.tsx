@@ -74,6 +74,7 @@ export function NowPanelView({
       <ScreenCard
         agentName={agentName}
         machineId={machineId}
+        runId={run?.id}
         takeover={takeover}
       />
       <HelpersCard

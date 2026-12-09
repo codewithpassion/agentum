@@ -1,0 +1,18 @@
+{
+  "type": "hello",
+  "protocol_version": 1,
+  "hostname": "office-box",
+  "os": "linux",
+  "arch": "amd64",
+  "version": "0.1.0",
+  "run_as_user": "agentum",
+  "workdir": "/var/lib/agentum-computer/sessions",
+  "capabilities": {
+    "python3": true,
+    "git": true,
+    "skills": false,
+    "desktop": true,
+    "desktop_runs": 4,
+    "desktop_unavailable_reason": null
+  }
+}

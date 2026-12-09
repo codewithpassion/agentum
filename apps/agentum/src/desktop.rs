@@ -3,7 +3,13 @@ use crate::computer::{Fault, OpResult};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 mod apps;
+mod pool;
+mod profile;
+mod runs;
 pub use apps::valid_app;
+#[cfg(test)]
+pub(crate) use runs::for_test as run_desktops_for_test;
+pub use runs::{RunDesktop, RunDesktops};
 use std::{
     fs,
     io::{Read, Write},
@@ -364,6 +370,10 @@ impl Desktop {
     }
 
     pub fn start(state: &Path, display: u16, agent_apps: bool) -> OpResult<Self> {
+        Self::start_in(state.join("desktop"), display, agent_apps)
+    }
+    /// An X server on `display`, with its Xauthority and bus socket in `dir`.
+    fn start_in(dir: PathBuf, display: u16, agent_apps: bool) -> OpResult<Self> {
         if !cfg!(target_os = "linux") {
             return Err(unavailable("desktop is supported only on Linux"));
         }
@@ -384,7 +394,6 @@ impl Desktop {
                 )));
             }
         }
-        let dir = state.join("desktop");
         crate::instance::private_dir(&dir).map_err(|e| unavailable(e.to_string()))?;
         let auth = dir.join("Xauthority");
         let cookie: Vec<u8> = (0..16).map(|_| rand::random::<u8>()).collect();
@@ -467,6 +476,25 @@ impl Desktop {
         }
         Ok(d)
     }
+    /// A run's display in `dir`: its own X server, session bus and window manager. The base
+    /// desktop already passed the Chromium sandbox self-test, so this one skips it.
+    fn launch_run(dir: PathBuf, display: u16, agent_apps: bool) -> OpResult<Self> {
+        if let Some(binary) = required_binaries(agent_apps)
+            .iter()
+            .find(|b| !crate::privilege::on_path(b))
+        {
+            return Err(missing_package(binary));
+        }
+        let d = Self::start_in(dir, display, agent_apps)?;
+        let started = d
+            .start_bus()
+            .and_then(|()| d.supervise(d.command(openbox_program()), false));
+        if let Err(error) = started {
+            d.stop();
+            return Err(error);
+        }
+        Ok(d)
+    }
     /// One session bus per desktop, at a fixed path in the private directory so a restart keeps the
     /// address. It is the bus agent-desktop and the apps' accessibility bridge meet on.
     fn start_bus(&self) -> OpResult<()> {
@@ -510,17 +538,31 @@ impl Desktop {
         Ok(())
     }
     fn supervise(&self, mut command: Command, xvfb: bool) -> OpResult<()> {
-        let mut child = command.spawn().map_err(failed)?;
         let life = self.life.clone();
         let display = self.display;
         let cookie = self.cookie.clone();
+        let (spawned, first) = std::sync::mpsc::channel();
+        // The child is spawned on the supervisor thread, not the caller's: PR_SET_PDEATHSIG fires
+        // when the spawning thread exits, and a run's display is launched from a pool thread that
+        // may end long before the display does.
         let handle = thread::spawn(move || {
+            let mut child = match command.spawn() {
+                Ok(child) => child,
+                Err(error) => {
+                    let _ = spawned.send(Err(failed(error)));
+                    return;
+                }
+            };
+            let mut spawned = Some(spawned);
             let mut delay = 1;
             loop {
                 let pid = child.id();
                 life.pids.lock().unwrap().push(pid);
                 if xvfb {
                     life.xvfb.store(pid, Ordering::SeqCst);
+                }
+                if let Some(spawned) = spawned.take() {
+                    let _ = spawned.send(Ok(()));
                 }
                 let start = Instant::now();
                 loop {
@@ -583,7 +625,9 @@ impl Desktop {
             }
         });
         self.threads.lock().unwrap().push(handle);
-        Ok(())
+        first
+            .recv()
+            .unwrap_or_else(|_| Err(failed("desktop supervisor stopped before it started")))
     }
     pub fn stop(&self) {
         self.life.xvfb.store(0, Ordering::SeqCst);
@@ -659,6 +703,16 @@ impl Desktop {
 impl Drop for Desktop {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+/// The window manager itself. On packaged images plain `openbox` on PATH is a wrapper that also
+/// starts a panel and a terminal, which a run's display doesn't need.
+fn openbox_program() -> &'static str {
+    const SYSTEM: &str = "/usr/bin/openbox";
+    if Path::new(SYSTEM).exists() {
+        SYSTEM
+    } else {
+        "openbox"
     }
 }
 fn connect_display(

@@ -24,6 +24,7 @@ import {
 import {
   RELAY_HEADER_MACHINE_ID,
   RELAY_HEADER_ROLE,
+  RELAY_HEADER_VIEWER_RUN,
   RELAY_HEADER_VIEWER_USER,
   RELAY_HEADER_WORKSPACE_ID,
   RELAY_ROLES,
@@ -106,7 +107,10 @@ export class MachineRelay extends DurableObject<Env> {
       return new Response("No relay role.", { status: BAD_REQUEST });
     }
     if (role === "viewer") {
-      return this.#acceptViewer(request.headers.get(RELAY_HEADER_VIEWER_USER));
+      return this.#acceptViewer(
+        request.headers.get(RELAY_HEADER_VIEWER_USER),
+        request.headers.get(RELAY_HEADER_VIEWER_RUN) ?? undefined
+      );
     }
     const { generation } = await this.#relay().connect(role, {
       machineId,
@@ -131,7 +135,7 @@ export class MachineRelay extends DurableObject<Env> {
   }
 
   /** A person's socket: frames go out and input comes in. Needs no connect, generation or heartbeat. */
-  #acceptViewer(userId: string | null): Response {
+  #acceptViewer(userId: string | null, runId: string | undefined): Response {
     if (!userId) {
       return new Response("No viewer.", { status: BAD_REQUEST });
     }
@@ -140,7 +144,7 @@ export class MachineRelay extends DurableObject<Env> {
     // biome-ignore lint/style/useDestructuring: WebSocketPair is an indexed object, not an iterable
     const server = pair[1];
     this.ctx.acceptWebSocket(server, ["viewer"]);
-    this.#relay().acceptViewer(server, userId);
+    this.#relay().acceptViewer(server, userId, runId);
     return new Response(null, {
       status: SWITCHING_PROTOCOLS,
       webSocket: pair[0],

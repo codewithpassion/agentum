@@ -119,6 +119,31 @@ pub fn sweep(state: &std::path::Path) {
         let _ = fs::remove_file(path);
     }
 }
+/// The variables that point a command at a display. On a computer with a desktop the client
+/// sets them, so a request can't send a run's command to another run's display.
+const DISPLAY_KEYS: [&str; 4] = [
+    "DISPLAY",
+    "XAUTHORITY",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_RUNTIME_DIR",
+];
+
+/// The env a command gets on top of the base variables, in the order it is applied: the
+/// request's own variables first, then the display's, which win.
+fn command_env(
+    request: &BTreeMap<String, String>,
+    display: Vec<(String, String)>,
+    has_desktop: bool,
+) -> Vec<(String, String)> {
+    request
+        .iter()
+        .filter(|(k, v)| !k.is_empty() && !k.contains(['=', '\0']) && !v.contains('\0'))
+        .filter(|(k, _)| !(has_desktop && DISPLAY_KEYS.contains(&k.as_str())))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .chain(display)
+        .collect()
+}
+
 pub async fn exec(
     engine: &Engine,
     id: &str,
@@ -133,6 +158,9 @@ pub async fn exec(
         env: BTreeMap<String, String>,
         #[serde(default)]
         timeout_ms: i64,
+        /// The run whose display the command gets, on a computer with one per run.
+        #[serde(default)]
+        run_id: Option<String>,
     }
     let request: Exec = serde_json::from_value(frame).map_err(Fault::decode)?;
     engine.policy.exec(&request.command)?;
@@ -185,16 +213,12 @@ pub async fn exec(
             },
         );
     }
-    if let Some(desktop) = &engine.desktop {
-        for (k, v) in desktop.environment() {
-            command.env(k, v);
-        }
-    }
-    for (k, v) in request.env {
-        if !k.is_empty() && !k.contains(['=', '\0']) && !v.contains('\0') {
-            command.env(k, v);
-        }
-    }
+    let display = engine.display_env(request.run_id.as_deref());
+    command.envs(command_env(
+        &request.env,
+        display,
+        engine.desktop.is_some() || engine.runs.is_some(),
+    ));
     // Each command is its own session, including its descendants.
     unsafe {
         command.pre_exec(|| {
@@ -255,4 +279,61 @@ pub async fn exec(
     Ok(
         json!({"_started":true,"exit_code":exit,"stdout":out,"stderr":err,"bytes_total":out_total+err_total,"truncated":out_cut||err_cut,"duration_ms":start.elapsed().as_millis() as u64}),
     )
+}
+
+#[cfg(test)]
+mod env_tests {
+    use super::*;
+
+    fn request(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_request_cannot_point_a_command_at_another_display() {
+        let env = command_env(
+            &request(&[
+                ("DISPLAY", ":90"),
+                ("XAUTHORITY", "/state/desktop/Xauthority"),
+                ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/state/desktop/bus"),
+                ("XDG_RUNTIME_DIR", "/state/desktop"),
+                ("LANG", "de_DE.UTF-8"),
+            ]),
+            vec![
+                ("DISPLAY".into(), ":190".into()),
+                ("XAUTHORITY".into(), "/state/dr/190/Xauthority".into()),
+            ],
+            true,
+        );
+        assert_eq!(
+            env,
+            vec![
+                ("LANG".to_owned(), "de_DE.UTF-8".to_owned()),
+                ("DISPLAY".to_owned(), ":190".to_owned()),
+                (
+                    "XAUTHORITY".to_owned(),
+                    "/state/dr/190/Xauthority".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_display_gets_none_from_the_request_either() {
+        let env = command_env(&request(&[("DISPLAY", ":90")]), vec![], true);
+        assert!(env.is_empty());
+    }
+
+    #[test]
+    fn without_a_desktop_the_request_env_passes_as_before() {
+        let env = command_env(
+            &request(&[("DISPLAY", ":0"), ("BAD=KEY", "x"), ("NUL", "a\0b")]),
+            vec![],
+            false,
+        );
+        assert_eq!(env, vec![("DISPLAY".to_owned(), ":0".to_owned())]);
+    }
 }

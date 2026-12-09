@@ -3,6 +3,7 @@
   "codes": [
     "bad_request",
     "denied",
+    "desktop_full",
     "desktop_unavailable",
     "duplicate_id",
     "frame_too_large",

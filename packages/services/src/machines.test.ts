@@ -1365,6 +1365,77 @@ test("clipboardRead and clipboardWrite act as the caller and return the relay's 
   ]);
 });
 
+test("a person may name a run's display only for a run whose agent uses this computer", async () => {
+  seedMachine("m-computer", { computerStatus: "online" });
+  seedMachine("m-spare", { computerStatus: "online" });
+  const on = await createAgent("cloud", "On");
+  const off = await createAgent("cloud", "Off");
+  await service.attachComputer(user, on.id, "m-computer");
+  await service.attachComputer(user, off.id, "m-spare");
+  const at = "2026-12-10T09:00:00.000Z";
+  for (const [runId, agentId] of [
+    ["r-on", on.id],
+    ["r-off", off.id],
+  ] as const) {
+    db.insert(sessionRows)
+      .values({
+        actorId: "u1",
+        actorKind: "user",
+        agentId,
+        createdAt: at,
+        id: `s-${runId}`,
+        origin: "ui",
+        workspaceId: WORKSPACE,
+      })
+      .run();
+    db.insert(runRows)
+      .values({
+        actorId: "u1",
+        actorKind: "user",
+        agentId,
+        createdAt: at,
+        id: runId,
+        inputText: "hi",
+        sessionId: `s-${runId}`,
+        status: "running",
+        workspaceId: WORKSPACE,
+      })
+      .run();
+  }
+  const gets: unknown[] = [];
+  const sets: unknown[] = [];
+  const outcome = { ok: true, resultJson: "{}" } as const;
+  relay = {
+    ...relay,
+    clipboardGet: (_machineId, principal) => {
+      gets.push(principal);
+      return Promise.resolve(outcome);
+    },
+    clipboardSet: (_machineId, principal) => {
+      sets.push(principal);
+      return Promise.resolve(outcome);
+    },
+  };
+  service = build();
+
+  await service.requireComputer(user, "m-computer", "r-on");
+  await service.clipboardRead(user, "m-computer", "r-on");
+  await service.clipboardWrite(user, "m-computer", "x", "r-on");
+  expect(gets).toEqual([{ kind: "human", runId: "r-on", userId: "u1" }]);
+  expect(sets).toEqual([{ kind: "human", runId: "r-on", userId: "u1" }]);
+
+  for (const runId of ["r-off", "missing"]) {
+    // biome-ignore lint/performance/noAwaitInLoops: each refusal is checked on its own
+    await expect(
+      service.requireComputer(user, "m-computer", runId)
+    ).rejects.toMatchObject({ code: "not_found" });
+    await expect(
+      service.clipboardRead(user, "m-computer", runId)
+    ).rejects.toMatchObject({ code: "not_found" });
+  }
+  expect(gets).toHaveLength(1);
+});
+
 test("concurrent both-role enrol has one winner with a shared hash and revoke ends both roles", async () => {
   const { code } = await service.createEnrollToken(user, {
     machineName: "Office box",

@@ -59,6 +59,7 @@ import type { EventsService } from "./events.ts";
 import { requireUser } from "./guards.ts";
 import type {
   ComputerOutcome,
+  ComputerPrincipal,
   ComputerStatus as ComputerRelayStatus,
   MachineRelayPort,
 } from "./machines/types.ts";
@@ -1109,7 +1110,8 @@ export const createMachinesService = ({
    */
   const requireComputer = async (
     principal: Principal,
-    machineId: string
+    machineId: string,
+    runId?: string
   ): Promise<void> => {
     const user = requireUser(principal, READ_ACTION);
     authorize(user, READ_ACTION, {
@@ -1132,7 +1134,48 @@ export const createMachinesService = ({
     if (!machine) {
       throw new ServiceError("not_found", "Machine not found");
     }
+    if (runId !== undefined) {
+      await requireRunOnComputer(user.workspaceId, machineId, runId);
+    }
   };
+
+  /**
+   * A person names a run's display only for a run of this workspace whose agent
+   * uses this computer, so a viewer can't point the computer at any run id.
+   */
+  const requireRunOnComputer = async (
+    workspaceId: string,
+    machineId: string,
+    runId: string
+  ): Promise<void> => {
+    const [run] = await db
+      .select({ id: runs.id })
+      .from(runs)
+      .innerJoin(
+        agents,
+        and(eq(agents.id, runs.agentId), eq(agents.workspaceId, workspaceId))
+      )
+      .where(
+        and(
+          eq(runs.id, runId),
+          eq(runs.workspaceId, workspaceId),
+          eq(agents.computerMachineId, machineId)
+        )
+      )
+      .limit(1);
+    if (!run) {
+      throw new ServiceError("not_found", "Run not found on this computer");
+    }
+  };
+
+  /** The person, on the run's display they name or on the base desktop. */
+  const personOn = (
+    user: { userId: string },
+    runId: string | undefined
+  ): ComputerPrincipal =>
+    runId === undefined
+      ? { kind: "human", userId: user.userId }
+      : { kind: "human", runId, userId: user.userId };
 
   const desktopStatus = async (
     principal: Principal,
@@ -1144,28 +1187,26 @@ export const createMachinesService = ({
 
   const clipboardRead = async (
     principal: Principal,
-    machineId: string
+    machineId: string,
+    runId?: string
   ): Promise<ComputerOutcome> => {
-    await requireComputer(principal, machineId);
+    await requireComputer(principal, machineId, runId);
     const user = requireUser(principal, READ_ACTION);
-    return await relay.clipboardGet(machineId, {
-      kind: "human",
-      userId: user.userId,
-    });
+    return await relay.clipboardGet(machineId, personOn(user, runId));
   };
 
   const clipboardWrite = async (
     principal: Principal,
     machineId: string,
-    text: string
+    text: string,
+    runId?: string
   ): Promise<ComputerOutcome> => {
-    await requireComputer(principal, machineId);
+    await requireComputer(principal, machineId, runId);
     const user = requireUser(principal, READ_ACTION);
-    return await relay.clipboardSet(
-      machineId,
-      { kind: "human", userId: user.userId },
-      { selections: ["clipboard", "primary"], text }
-    );
+    return await relay.clipboardSet(machineId, personOn(user, runId), {
+      selections: ["clipboard", "primary"],
+      text,
+    });
   };
 
   return {
