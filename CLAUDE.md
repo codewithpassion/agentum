@@ -3,6 +3,8 @@
 
 The build runs as an Opus controller session with Sonnet dispatchers and Haiku workers, tracked as task files in `docs/tasks/`. The controller follows `docs/workflow.md` and runs from this checkout. A subagent follows its brief, which the workflow's templates write, and works in its own worktree under `/home/roboto/devel/harbourmaster-wt/`.
 
+Remove a worktree once its work is merged or deployed (`git worktree remove <path>`, then `git branch -d <branch>` when merged). Deploy worktrees go as soon as the deploy is verified. Never remove one that another agent is still using.
+
 ## Bun
 
 Bun is the package manager, test runner and script runner: `bun install`, `bun test`, `bun run <script>`, `bunx <package>`. `apps/web` is TanStack Start built with Vite and runs on Cloudflare Workers, so Bun runtime APIs (`Bun.file`, `Bun.$`, `bun:sqlite`) stay in scripts and tests and never ship in the Worker. `apps/agentum` is the machine client, a Rust binary built with cargo (`cd apps/agentum && cargo test`). Run tests with `bun run test` from the root, not a bare `bun test`, so each package's `bunfig.toml` applies (`apps/web` preloads a `cloudflare:workers` shim).
