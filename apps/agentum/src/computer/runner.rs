@@ -214,7 +214,11 @@ pub async fn exec(
         );
     }
     let display = engine.display_env(request.run_id.as_deref());
-    command.envs(command_env(&request.env, display, engine.desktop.is_some()));
+    command.envs(command_env(
+        &request.env,
+        display,
+        engine.desktop.is_some() || engine.runs.is_some(),
+    ));
     // Each command is its own session, including its descendants.
     unsafe {
         command.pre_exec(|| {

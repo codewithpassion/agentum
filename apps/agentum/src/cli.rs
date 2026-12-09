@@ -212,7 +212,7 @@ pub struct ComputerArgs {
     /// Use this X display number (90 or higher)
     #[arg(long, value_parser = clap::value_parser!(u16).range(90..))]
     pub desktop_display: Option<u16>,
-    /// Run up to this many desktops besides the base one, one per task (0 shares one desktop)
+    /// Run up to this many desktops besides the base one, one per task (default 0: one shared desktop)
     #[arg(long, value_parser = clap::value_parser!(u16).range(0..=64))]
     pub desktop_runs: Option<u16>,
     /// Let agents read and act on this app through agent-desktop, by `list-apps` name (repeatable)

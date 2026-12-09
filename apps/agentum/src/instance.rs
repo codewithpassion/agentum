@@ -94,7 +94,8 @@ pub struct ComputerConfig {
     pub audit_keep: i32,
     pub desktop: bool,
     pub desktop_display: Option<u16>,
-    /// Displays the computer runs besides its base desktop, one per run. 0 keeps one shared desktop.
+    /// Displays the computer runs besides its base desktop, one per run. 0, the default, keeps one
+    /// shared desktop; the owner opts in with `--desktop-runs 4`.
     pub desktop_runs: u16,
     /// Apps agent-desktop may read and act on, by `list-apps` name. Empty means no agent-desktop.
     pub allow_apps: Vec<String>,
@@ -119,7 +120,7 @@ impl Default for ComputerConfig {
             audit_keep: 3,
             desktop: false,
             desktop_display: None,
-            desktop_runs: 4,
+            desktop_runs: 0,
             allow_apps: vec![],
             allow_headed: false,
             allow: vec![],

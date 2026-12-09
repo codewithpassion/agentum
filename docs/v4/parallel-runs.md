@@ -363,7 +363,8 @@ The computer keeps its base desktop, as today, and can run up to N more displays
 
 **Capability and old clients.**
 
-- The client announces `desktop_runs: N` in its computer hello, only while its desktop runs. `agentum run --desktop-runs N` sets the cap. The default is 4, and 0 turns the feature off.
+- The client announces `desktop_runs: N` in its computer hello, only while its desktop runs. `agentum run --desktop-runs N` sets the cap. The default is 0, which keeps one shared desktop, so nothing changes until a computer's owner opts in. 4 is the suggested cap until Chromium memory is measured.
+- A run's display ends with the run, and a conversation's follow-up is a new run. So on an opted-in computer, open pages and a login a person made during a takeover don't carry to the next message. That is the main cost of opting in, and why the default is off.
 - The relay uses per-run displays only when the hello carries `desktop_runs`. Without it, the relay runs today's single lease unchanged: one run at a time, and other runs get "desktop busy". The server needs no flag, and an old client keeps working.
 - A new client that gets a frame without a run id uses the base display. That covers an old server and the few callers with no run.
 
@@ -399,18 +400,22 @@ A client that starts sweeps the run folders the same way, so nothing leaks acros
 
 - The persistent default profile stays where the packaged `chromium` wrapper puts it: `<state>/desktop/chromium-profile`, beside the base desktop's Xauthority.
 - The wrapper takes the profile folder from `dirname($XAUTHORITY)`, so a run's Chromium opens `<state>/dr/<display>/chromium-profile` with no change to the wrapper. For hosts without the wrapper, the run's env also adds `--user-data-dir` with the same path to `CHROMIUM_FLAGS`.
-- The copy is made when the display is created. The client claims the base profile's `SingletonLock` with an atomic `symlink`. Chromium uses the same lock, so a base browser can't start while the copy runs. If the lock is held by a live process on this host, the base browser is open: the run starts with an empty profile and the client logs it. A stale lock is replaced. No `pgrep`.
+- The copy is made when the display is created, one launch at a time. The client reads the base profile's `SingletonLock`, Chromium's own lock, instead of running `pgrep`. If a live process on this host holds it, the base browser is open and its files are changing: the run starts with an empty profile and the client logs it. Otherwise the client takes the lock with an atomic `symlink` for the copy and removes it after. A stale lock is replaced.
+- The claim does not stop a base browser that starts during the copy. The packaged wrapper deletes a lock when no Chromium uses the profile, and Chromium may treat a lock held by a non-Chromium process as stale. The residual race is a torn copy of the cookie store, for the length of the copy. It is narrow in practice: on an opted-in computer only an agent op without a run, or a person on the base desktop, would start a base browser, and while a person holds the desktop no display is created.
 - The copy takes `Local State`, `Default/Preferences`, `Default/Network/Cookies` with its `-wal` and `-journal` files, `Default/IndexedDB`, `Default/Local Storage` and `Default/Session Storage`.
-- Nothing is promoted back. A login a person makes during a takeover lives in that run's copy and ends with it. To keep a login for every run, sign in on the base desktop.
+- Nothing is promoted back. A login a person makes during a takeover lives in that run's copy and ends with the run.
+- No screen in the app gives a person input on the base desktop yet: both screens now name a run, and input needs a takeover request. So on an opted-in computer, the base profile only gains logins made before opting in, or from an agent op without a run. A way to sign in on the base desktop, or promoting logins back, is follow-up work.
 
 **People.**
 
 - A person's control stays machine-wide. All displays run as one user, so another run's `exec` could read the person's screen and clipboard. A person's hold still refuses every agent op on the computer except `cancel`, as today.
-- One pending takeover per computer stays, for the same reason (`requests.ts`).
+- One pending takeover per computer stays, for the same reason (`requests.ts`). `takeover.ts` and `machines/lease.ts` are unchanged, so one takeover pauses every run on that computer, as today.
 - A takeover shows the display of the run that asked: the viewer gets the request's `runId`.
 - The clipboard clear after a person carries `all_displays: true`, so every display's selections are emptied. An old client ignores the field and clears its one display.
 - The viewer and the clipboard routes take `?run=<runId>`. The status route doesn't need it, because control is machine-wide. The services check that the run is in the workspace and that its agent uses this computer. The route passes it to the relay as a header, as it does the viewer's user.
 - Without `?run`, the viewer shows the base desktop. The viewer pump captures each display separately and sends each frame only to the people watching that display.
+
+**Cold start.** The first desktop op of a run launches Xvfb, the bus and openbox and copies the profile, under one launch lock, inside the relay's 5-second screenshot deadline. That first screenshot is the op the prompt asks for. Its time on a real computer is unmeasured.
 
 **Not in this task.** Isolation between runs, promoting logins back, Chromium memory measurement (the cap stays configurable), and Browser Run per conversation.
 

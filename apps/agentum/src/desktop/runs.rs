@@ -162,6 +162,12 @@ impl RunDesktops {
     }
 }
 
+/// Run displays beside a base desktop with no X server, for tests that must not launch one.
+#[cfg(test)]
+pub(crate) fn for_test(state: &Path) -> RunDesktops {
+    RunDesktops::new(state, &Desktop::for_test(&state.join("desktop")), 4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

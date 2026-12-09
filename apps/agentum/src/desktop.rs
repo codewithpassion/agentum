@@ -7,6 +7,8 @@ mod pool;
 mod profile;
 mod runs;
 pub use apps::valid_app;
+#[cfg(test)]
+pub(crate) use runs::for_test as run_desktops_for_test;
 pub use runs::{RunDesktop, RunDesktops};
 use std::{
     fs,

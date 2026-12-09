@@ -1135,14 +1135,14 @@ fn the_hello_names_run_displays_only_when_there_are_some() {
 }
 
 #[test]
-fn desktop_runs_defaults_to_four_and_the_cli_sets_it() {
+fn desktop_runs_is_off_by_default_and_the_cli_sets_it() {
     let mut config = crate::instance::ComputerConfig::default();
-    assert_eq!(config.desktop_runs, 4);
+    assert_eq!(config.desktop_runs, 0);
     let cli = <crate::cli::Cli as clap::Parser>::try_parse_from([
         "agentum",
         "run",
         "--desktop-runs",
-        "0",
+        "4",
     ]);
     if let Ok(crate::cli::Cli {
         command: crate::cli::Command::Run(args),
@@ -1150,8 +1150,54 @@ fn desktop_runs_defaults_to_four_and_the_cli_sets_it() {
     }) = cli
     {
         config.apply(&args.computer);
-        assert_eq!(config.desktop_runs, 0);
+        assert_eq!(config.desktop_runs, 4);
     } else {
         panic!("`agentum run --desktop-runs 0` should parse");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_run_displays_a_person_never_creates_one_and_a_run_without_one_gets_no_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let work = state.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let mut engine = Engine::new(
+        Default::default(),
+        state.clone(),
+        dir.path().join("config"),
+        work,
+        None,
+    )
+    .unwrap();
+    engine.runs = Some(Arc::new(crate::desktop::run_desktops_for_test(&state)));
+    let e = Arc::new(engine);
+
+    // No create flag: a person's op finds no display and starts none.
+    let error = e
+        .dispatch(json!({"id":"s","op":"desktop_screenshot","run_id":"r1"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "desktop_unavailable");
+    assert!(e.runs.as_ref().unwrap().all().is_empty());
+
+    // A command of a run with no display gets no DISPLAY, whatever the request says.
+    let out = e
+        .dispatch(json!({"id":"e","op":"exec","command":"printf '%s' \"${DISPLAY:-none}\"","run_id":"r1","env":{"DISPLAY":":90"}}))
+        .await
+        .unwrap();
+    assert_eq!(out["stdout"], "none");
+
+    // The release tombstones the run even though it never had a display.
+    assert_eq!(
+        e.dispatch(json!({"id":"x","op":"desktop_release","run_id":"r1"}))
+            .await
+            .unwrap(),
+        json!({"released": false})
+    );
+    let late = e
+        .dispatch(json!({"id":"l","op":"desktop_screenshot","run_id":"r1","create_display":true}))
+        .await
+        .unwrap_err();
+    assert_eq!(late.code, "desktop_unavailable");
 }

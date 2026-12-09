@@ -72,9 +72,10 @@ fn lock_is_live(target: &str, host: &str) -> bool {
         )
 }
 
-/// Claims the base profile with Chromium's own lock, so no browser can open it while the copy
-/// runs. A `symlink` is atomic: either this call made the lock, or a browser holds it. A pgrep
-/// check would race with a browser that starts right after it.
+/// Claims the base profile with Chromium's own lock for the copy. A live lock means a browser has
+/// the profile open, which this reads from the lock itself instead of a racy pgrep. The claim
+/// does not keep out a browser that starts during the copy: the packaged wrapper deletes a lock
+/// no Chromium uses, and Chromium may treat a non-Chromium holder as stale.
 fn claim(base: &Path) -> io::Result<Option<Claim>> {
     let host = hostname();
     let target = format!("{host}-{}", std::process::id());
