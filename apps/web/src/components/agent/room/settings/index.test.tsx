@@ -144,16 +144,16 @@ test("a cloud agent's Settings has the tasks-at-once field with its spend note",
   expect(html).toContain("weekly limit by up to that many tasks");
 });
 
-test("a machine or managed agent has no tasks-at-once field", () => {
+test("a machine agent has the tasks-at-once field and a managed agent does not", () => {
   signedIn = { orgRole: "org:member", userId: "user_1" };
   const room = fixtureRoom();
-  for (const runtime of ["machine", "managed"] as const) {
-    const html = renderInRoom(
+  const settingsOf = (runtime: "machine" | "managed") =>
+    renderInRoom(
       <SettingsTab
         {...fixtureTabProps()}
         room={{ ...room, agent: { ...room.agent, runtime } }}
       />
     );
-    expect(html).not.toContain("Tasks at once");
-  }
+  expect(settingsOf("machine")).toContain("Tasks at once");
+  expect(settingsOf("managed")).not.toContain("Tasks at once");
 });
