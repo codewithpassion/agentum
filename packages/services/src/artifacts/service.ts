@@ -1442,25 +1442,13 @@ export const createArtifactsService = ({
     };
   };
 
-  /** The text of one file of a version (the current one by default; the entry by default). */
-  const readFile = async (
-    principal: Principal,
+  /** One file row of a version (the current one by default; the entry by default). */
+  const fileOf = async (
+    member: Member,
     input: { artifactId: string; path?: string; version?: number }
-  ): Promise<ArtifactFileText> => {
-    const member = reader(principal, "artifacts.read");
+  ) => {
     const row = await visible(member, input.artifactId);
-    const version =
-      input.version === undefined
-        ? await currentOf(member, row)
-        : await findVersionByNumber(
-            db,
-            member.workspaceId,
-            row.id,
-            input.version
-          );
-    if (!version) {
-      throw new ServiceError("not_found", "Version not found");
-    }
+    const version = await versionOf(member, row, input.version);
     const path = input.path ?? version.entry;
     const file = (await versionFiles(db, member.workspaceId, version.id)).find(
       (candidate) => candidate.path === path
@@ -1468,25 +1456,57 @@ export const createArtifactsService = ({
     if (!file) {
       throw new ServiceError("not_found", `File ${path} not found`);
     }
-    if (!isArtifactTextFile(file.contentType)) {
-      throw invalid(`${path} is not a text file (${file.contentType})`);
-    }
+    return { file, version };
+  };
+
+  const bytesOf = async (
+    member: Member,
+    file: { path: string; sha256: string }
+  ) => {
     const blob = await blobs.get(blobKey(member.workspaceId, file.sha256));
     if (!blob) {
-      throw new ServiceError("not_found", `File ${path} not found`);
+      throw new ServiceError("not_found", `File ${file.path} not found`);
+    }
+    return blob.bytes;
+  };
+
+  /** The text of one file of a version (the current one by default; the entry by default). */
+  const readFile = async (
+    principal: Principal,
+    input: { artifactId: string; path?: string; version?: number }
+  ): Promise<ArtifactFileText> => {
+    const member = reader(principal, "artifacts.read");
+    const { file, version } = await fileOf(member, input);
+    if (!isArtifactTextFile(file.contentType)) {
+      throw invalid(`${file.path} is not a text file (${file.contentType})`);
     }
     return {
       contentType: file.contentType,
-      path,
+      path: file.path,
       size: file.size,
-      text: new TextDecoder().decode(blob.bytes),
+      text: new TextDecoder().decode(await bytesOf(member, file)),
       version: version.number,
+    };
+  };
+
+  /** The bytes of any one file of a version (the current one by default), for a single-file download. */
+  const fileBytes = async (
+    principal: Principal,
+    input: { artifactId: string; path: string; version?: number }
+  ): Promise<{ bytes: Uint8Array; contentType: string; path: string }> => {
+    const member = reader(principal, "artifacts.download");
+    const { file } = await fileOf(member, input);
+    return {
+      bytes: await bytesOf(member, file),
+      contentType: file.contentType,
+      path: file.path,
     };
   };
 
   return {
     create,
     download,
+    fileBytes,
     files: listFiles,
     get,
     hasLiveVersion,

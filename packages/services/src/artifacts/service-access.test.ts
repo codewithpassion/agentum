@@ -722,6 +722,53 @@ describe("readFile", () => {
       )
     ).toBe("invalid");
   });
+
+  test("fileBytes returns any file's bytes, binary included", async () => {
+    const { h, id } = await withFiles();
+    const file = await h.service.fileBytes(principals.owner, {
+      artifactId: id,
+      path: "a.png",
+      version: 1,
+    });
+    expect(file.contentType).toBe("image/png");
+    expect(file.path).toBe("a.png");
+    expect([...file.bytes]).toEqual([...bytes("png")]);
+    const current = await h.service.fileBytes(principals.owner, {
+      artifactId: id,
+      path: "notes.txt",
+    });
+    expect(new TextDecoder().decode(current.bytes)).toBe("second notes");
+  });
+
+  test("fileBytes: an unknown path or version, or a stranger, is not_found", async () => {
+    const { h, id } = await withFiles();
+    expect(
+      await code(
+        h.service.fileBytes(principals.owner, {
+          artifactId: id,
+          path: "a.png",
+          version: 2,
+        })
+      )
+    ).toBe("not_found");
+    expect(
+      await code(
+        h.service.fileBytes(principals.owner, {
+          artifactId: id,
+          path: "index.html",
+          version: 9,
+        })
+      )
+    ).toBe("not_found");
+    expect(
+      await code(
+        h.service.fileBytes(principals.stranger, {
+          artifactId: id,
+          path: "index.html",
+        })
+      )
+    ).toBe("not_found");
+  });
 });
 
 describe("user grant on a private live artifact", () => {

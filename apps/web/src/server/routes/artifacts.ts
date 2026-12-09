@@ -1,6 +1,7 @@
 // Artifact HTTP routes outside the content host: the public link open
 // `POST /api/share/:token/open`, and the cookie-session `GET
-// /api/artifacts/:id/thumbnail` and `GET /api/artifacts/:id/download`. Content
+// /api/artifacts/:id/thumbnail`, `GET /api/artifacts/:id/download` (the zip) and
+// `GET /api/artifacts/:id/file?path=` (one file, as an attachment). Content
 // itself is served by `artifact-content/routes.ts`. Mounted once in server.ts.
 
 import {
@@ -14,7 +15,7 @@ import type { Principal } from "@repo/services/workspaces";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
-import { fileResponseHeaders } from "./files.ts";
+import { contentDisposition, fileResponseHeaders } from "./files.ts";
 import type { AppEnv } from "./groups.ts";
 
 const OK = 200;
@@ -325,6 +326,42 @@ export const artifactRoutes = (deps: ArtifactRoutesDeps): Hono<AppEnv> => {
           name: filename,
           size: bytes.byteLength,
         }),
+      });
+    } catch (error: unknown) {
+      return refusal(c, error);
+    }
+  });
+
+  routes.get("/api/artifacts/:id/file", async (c) => {
+    const principal = await sessionPrincipal(c, deps);
+    if (!principal) {
+      return json(c, UNAUTHORIZED, "Sign in required.");
+    }
+    const path = c.req.query("path");
+    const version = versionOf(c);
+    if (!path || version === "bad") {
+      return json(c, BAD_REQUEST, "Bad path or version.");
+    }
+    try {
+      const file = await c
+        .get("composed")
+        .services.artifacts.fileBytes(principal, {
+          artifactId: c.req.param("id"),
+          path,
+          version,
+        });
+      const name = file.path.slice(file.path.lastIndexOf("/") + 1);
+      return new Response(new Uint8Array(file.bytes), {
+        headers: {
+          ...fileResponseHeaders({
+            mime: file.contentType,
+            name,
+            size: file.bytes.byteLength,
+          }),
+          // Always a download, even for a type the browser would render.
+          // <img> and <video> ignore the disposition, so the preview uses it too.
+          "Content-Disposition": contentDisposition("attachment", name),
+        },
       });
     } catch (error: unknown) {
       return refusal(c, error);

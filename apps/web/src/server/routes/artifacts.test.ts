@@ -326,6 +326,78 @@ describe("GET /api/artifacts/:id/download", () => {
   });
 });
 
+describe("GET /api/artifacts/:id/file", () => {
+  const VIDEO = new Uint8Array([0, 0, 0, 24, 102, 116, 121, 112]);
+  const withVideo = () =>
+    composed.services.artifacts.update(owner, {
+      artifactId,
+      baseVersion: 1,
+      files: [
+        { path: "index.html", text: "<h1>hi</h1>" },
+        {
+          base64: Buffer.from(VIDEO).toString("base64"),
+          path: "media/clip.mp4",
+        },
+      ],
+    });
+
+  it("sends one file's bytes as an attachment named after the file", async () => {
+    await withVideo();
+    const res = await request(
+      `/api/artifacts/${artifactId}/file?path=media%2Fclip.mp4&version=2`
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Type")).toBe("video/mp4");
+    expect(res.headers.get("Content-Disposition")).toStartWith(
+      'attachment; filename="clip.mp4"'
+    );
+    expect(res.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(VIDEO);
+  });
+
+  it("serves a file a browser would render inline as an attachment too", async () => {
+    const res = await request(
+      `/api/artifacts/${artifactId}/file?path=index.html`
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Disposition")).toStartWith("attachment");
+    expect(res.headers.get("Content-Security-Policy")).toContain("sandbox");
+  });
+
+  it("refuses a missing path or a malformed version", async () => {
+    expect((await request(`/api/artifacts/${artifactId}/file`)).status).toBe(
+      400
+    );
+    expect(
+      (
+        await request(
+          `/api/artifacts/${artifactId}/file?path=index.html&version=abc`
+        )
+      ).status
+    ).toBe(400);
+  });
+
+  it("is 404 for an unknown file and for another workspace", async () => {
+    expect(
+      (await request(`/api/artifacts/${artifactId}/file?path=nope.txt`)).status
+    ).toBe(404);
+    await composed.services.workspaces.forOrg({ clerkOrgId: "org_b" });
+    session = { orgId: "org_b", userId: "user_b" };
+    expect(
+      (await request(`/api/artifacts/${artifactId}/file?path=index.html`))
+        .status
+    ).toBe(404);
+  });
+
+  it("needs a session", async () => {
+    session = null;
+    expect(
+      (await request(`/api/artifacts/${artifactId}/file?path=index.html`))
+        .status
+    ).toBe(401);
+  });
+});
+
 const newLiveLink = async () => {
   testDb
     .insert(artifactGrants)
