@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
+import { artifacts } from "@repo/db/schema/artifacts";
 import { teams } from "@repo/db/schema/teams";
 import { workspaces } from "@repo/db/schema/workspaces";
 import { migrated } from "@repo/db/test-db";
@@ -471,4 +472,71 @@ test("create gives each workspace one Everyone team, however often it runs", asy
     ].sort()
   );
   expect(rows.every((row) => row.leadAgentId === null)).toBe(true);
+});
+
+const insertArtifact = async (
+  workspaceId: string,
+  deletedAt: string | null = null
+) => {
+  const id = crypto.randomUUID();
+  const at = new Date().toISOString();
+  await db.insert(artifacts).values({
+    audience: "private",
+    createdAt: at,
+    createdById: "user_owner",
+    createdByKind: "user",
+    deletedAt,
+    id,
+    kind: "page",
+    ownerUserId: "user_owner",
+    title: "Report",
+    updatedAt: at,
+    workspaceId,
+  });
+  return id;
+};
+
+test("locateArtifact gives a member the org and name of the artifact's workspace, whatever org is active", async () => {
+  const svc = createWorkspacesService({
+    db,
+    userOrganizations: () =>
+      Promise.resolve([
+        { clerkOrgId: "org_a", role: "org:member" },
+        { clerkOrgId: "org_b", role: "org:member" },
+      ]),
+  });
+  const a = await svc.create({ clerkOrgId: "org_a", name: "Acme" });
+  await svc.create({ clerkOrgId: "org_b", name: "Beta" });
+  const artifactId = await insertArtifact(a.id);
+  expect(await svc.locateArtifact("user_1", artifactId)).toEqual({
+    clerkOrgId: "org_a",
+    name: "Acme",
+  });
+});
+
+test("locateArtifact answers null alike for a non-member, an unknown id, a deleted artifact and an org with no row", async () => {
+  const svc = createWorkspacesService({
+    db,
+    // org_norow is a Clerk membership with no workspace row.
+    userOrganizations: () =>
+      Promise.resolve([
+        { clerkOrgId: "org_b", role: "org:admin" },
+        { clerkOrgId: "org_norow", role: "org:admin" },
+      ]),
+  });
+  const theirs = await svc.create({ clerkOrgId: "org_theirs", name: "Theirs" });
+  const b = await svc.create({ clerkOrgId: "org_b", name: "Beta" });
+  const notMine = await insertArtifact(theirs.id);
+  const deleted = await insertArtifact(b.id, new Date().toISOString());
+  expect(await svc.locateArtifact("user_1", notMine)).toBeNull();
+  expect(await svc.locateArtifact("user_1", crypto.randomUUID())).toBeNull();
+  expect(await svc.locateArtifact("user_1", deleted)).toBeNull();
+});
+
+test("locateArtifact is null without a membership lookup", async () => {
+  const svc = service();
+  const a = await svc.create({ clerkOrgId: "org_a", name: "Acme" });
+  expect(
+    await svc.locateArtifact("user_1", await insertArtifact(a.id))
+  ).toBeNull();
 });

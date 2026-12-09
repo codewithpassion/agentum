@@ -1,6 +1,8 @@
+import { useAuth } from "@clerk/tanstack-react-start";
 import type { ArtifactsOpenOutput } from "@repo/protocol/artifacts";
 import {
   createFileRoute,
+  useLocation,
   useNavigate,
   useRouter,
 } from "@tanstack/react-router";
@@ -32,6 +34,7 @@ import {
 } from "#/components/artifacts/viewer/viewer-menu-model.ts";
 import { LiveDocumentPage } from "#/components/live-artifacts/document-page";
 import { LiveDeckPage } from "#/components/live-decks/deck-page";
+import { useSwitchWorkspace } from "#/components/rail/use-switch-workspace";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -65,12 +68,80 @@ export const Route = createFileRoute("/a/$artifactId")({
   },
 });
 
+type LocateState =
+  | { status: "checking" }
+  | { name: string; status: "switching" }
+  | { status: "unavailable" };
+
+/** Session storage key holding the org a link to this artifact last switched to. */
+const switchedKey = (artifactId: string) => `artifact-org-switch:${artifactId}`;
+
+/** The org this tab already switched to for the artifact, so it never switches twice. */
+const readSwitched = (artifactId: string): string | null => {
+  try {
+    return window.sessionStorage.getItem(switchedKey(artifactId));
+  } catch {
+    return null;
+  }
+};
+
+const writeSwitched = (artifactId: string, clerkOrgId: string) => {
+  try {
+    window.sessionStorage.setItem(switchedKey(artifactId), clerkOrgId);
+  } catch {
+    // Without storage the active-org check alone stops a second switch.
+  }
+};
+
+/**
+ * Not available in the active workspace. When the artifact lives in another
+ * workspace the person belongs to, switch to it and reload this same URL.
+ * After a switch, a link that still fails shows the not-available page.
+ */
 function ArtifactNotFound() {
+  const { artifactId } = Route.useParams();
+  const href = useLocation({ select: (location) => location.href });
+  const { isLoaded, orgId } = useAuth();
+  const { activate } = useSwitchWorkspace(href);
+  const [state, setState] = useState<LocateState>({ status: "checking" });
+  const started = useRef(false);
+
+  useEffect(() => {
+    if (!isLoaded || started.current) {
+      return;
+    }
+    started.current = true;
+    const locate = async () => {
+      const found = await getTrpc()
+        .artifacts.locate.query({ artifactId })
+        .catch(() => null);
+      if (
+        !found ||
+        found.clerkOrgId === orgId ||
+        readSwitched(artifactId) === found.clerkOrgId
+      ) {
+        setState({ status: "unavailable" });
+        return;
+      }
+      writeSwitched(artifactId, found.clerkOrgId);
+      setState({ name: found.name, status: "switching" });
+      await activate(found.clerkOrgId);
+    };
+    locate().catch(() => setState({ status: "unavailable" }));
+  }, [activate, artifactId, isLoaded, orgId]);
+
   return (
     <main className="flex h-dvh items-center justify-center p-6 text-center">
-      <p className="text-muted-foreground text-sm">
-        This artifact is not available.
-      </p>
+      {state.status === "unavailable" ? (
+        <p className="text-muted-foreground text-sm">
+          This artifact is not available.
+        </p>
+      ) : (
+        <p className="flex items-center gap-2 text-muted-foreground text-sm">
+          <Spinner />
+          {state.status === "switching" ? `Opening in ${state.name}…` : null}
+        </p>
+      )}
     </main>
   );
 }

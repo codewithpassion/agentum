@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { sqliteAtomic } from "@repo/db/atomic";
+import { artifacts } from "@repo/db/schema/artifacts";
 import { workspaces } from "@repo/db/schema/workspaces";
 import { migrated } from "@repo/db/test-db";
 import { memoryFileBlobs } from "@repo/services/files/memory";
@@ -228,4 +229,60 @@ test("timezone reads the workspace zone for an admin and a member, and answers 4
   await expect(signedOut.workspaces.timezone()).rejects.toMatchObject({
     code: "UNAUTHORIZED",
   });
+});
+
+// artifacts.locate lives on the artifacts router but rests on the same
+// membership lookup as `mine`, so it is tested with this composed setup.
+const artifactIn = (workspaceId: string) => {
+  const id = crypto.randomUUID();
+  const at = new Date().toISOString();
+  db.insert(artifacts)
+    .values({
+      audience: "workspace",
+      createdAt: at,
+      createdById: "user_owner",
+      createdByKind: "user",
+      id,
+      kind: "page",
+      title: "Report",
+      updatedAt: at,
+      workspaceId,
+    })
+    .run();
+  return id;
+};
+
+test("locate gives a member with another org active the artifact's org", async () => {
+  const artifactId = artifactIn("ws_org_a");
+  const caller = await callerFor({ orgId: "org_other_app", userId: "user_1" });
+  expect(await caller.artifacts.locate({ artifactId })).toEqual({
+    clerkOrgId: "org_a",
+    name: "org_a",
+  });
+});
+
+test("locate answers null for an artifact in a workspace the person is not in, and for an unknown id", async () => {
+  db.insert(workspaces)
+    .values({
+      clerkOrgId: "org_theirs",
+      createdAt: new Date().toISOString(),
+      id: "ws_org_theirs",
+      name: "Theirs",
+      timezone: "UTC",
+    })
+    .run();
+  const caller = await callerFor({ userId: "user_1" });
+  expect(
+    await caller.artifacts.locate({ artifactId: artifactIn("ws_org_theirs") })
+  ).toBeNull();
+  expect(
+    await caller.artifacts.locate({ artifactId: crypto.randomUUID() })
+  ).toBeNull();
+});
+
+test("locate answers 401 when signed out", async () => {
+  const caller = await callerFor({ userId: null });
+  await expect(
+    caller.artifacts.locate({ artifactId: crypto.randomUUID() })
+  ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
 });

@@ -4,6 +4,7 @@
  * or a bearer token.
  */
 import type { Database } from "@repo/db";
+import { artifactWorkspaceId } from "@repo/db/artifacts";
 import { apiKeys } from "@repo/db/schema/api-keys";
 import { machines } from "@repo/db/schema/machines";
 import { teams } from "@repo/db/schema/teams";
@@ -476,6 +477,43 @@ export const createWorkspacesService = ({
   };
 
   /**
+   * The workspace of an artifact, for a link opened with another workspace
+   * active: its Clerk org and name when `userId` belongs to that org and it
+   * has a workspace row. Null otherwise, the same for a missing artifact and
+   * one in a workspace the person is not in, so it reveals nothing beyond
+   * membership. Seeing the artifact is still checked after the switch.
+   */
+  const locateArtifact = async (
+    userId: string,
+    artifactId: string
+  ): Promise<{ clerkOrgId: string; name: string } | null> => {
+    const workspaceId = await artifactWorkspaceId(db, artifactId);
+    if (!workspaceId) {
+      return null;
+    }
+    const member = (await mine(userId)).find(
+      (entry) => entry.workspaceId === workspaceId
+    );
+    if (!member) {
+      return null;
+    }
+    const [row] = await db
+      .select({ name: workspaces.name })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .limit(1);
+    if (!row) {
+      return null;
+    }
+    // A row not yet renamed still carries the org id as its name.
+    const name =
+      row.name === member.clerkOrgId
+        ? ((await lookupName(member.clerkOrgId)) ?? row.name)
+        : row.name;
+    return { clerkOrgId: member.clerkOrgId, name };
+  };
+
+  /**
    * Whether `clerkOrgId` has a workspace row, and nothing else about it. The
    * accept-invitation page asks before it offers to join or activate an
    * organisation, because on a shared Clerk instance most organisations
@@ -534,6 +572,7 @@ export const createWorkspacesService = ({
     forOrg,
     hasWorkspace,
     inviteFromSession,
+    locateArtifact,
     mine,
     sessionPrincipal,
     setTimezone,

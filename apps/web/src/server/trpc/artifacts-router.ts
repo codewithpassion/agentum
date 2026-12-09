@@ -43,7 +43,7 @@ import { isArtifactCallError } from "@repo/services/artifacts/calls";
 import { ServiceError } from "@repo/services/errors";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
-import { router, workspaceProcedure } from "./init.ts";
+import { router, signedInProcedure, workspaceProcedure } from "./init.ts";
 
 const CALL_ERROR_CODES = {
   failed: "BAD_GATEWAY",
@@ -146,6 +146,16 @@ export const artifactsRouter = router({
     .output(artifactsListOutputSchema)
     .query(({ ctx, input }) =>
       ctx.services.artifacts.list(ctx.principal, input)
+    ),
+  /**
+   * The workspace to switch to for an artifact link opened with another
+   * workspace active: its org and name when the person belongs to it, else
+   * null. Seeing the artifact is checked by `get` after the switch.
+   */
+  locate: signedInProcedure
+    .input(z.strictObject({ artifactId: z.uuid() }))
+    .query(({ ctx, input }) =>
+      ctx.services.workspaces.locateArtifact(ctx.userId, input.artifactId)
     ),
   pin: workspaceProcedure
     .input(artifactsPinInputSchema)
