@@ -24,6 +24,54 @@ import {
 const compare = (a: string, b: string): number => (a < b ? -1 : Number(a > b));
 
 const FOLDER_IN_THE_WAY = "A folder is in the way";
+/** Files synced at once. Each file costs a few calls into the VM, so one at a time made a big library outlast the start deadline. */
+const PARALLEL_FILES = 8;
+
+/** Runs `work` on every item, at most `limit` at a time. */
+const eachLimited = async <T>(
+  items: readonly T[],
+  limit: number,
+  work: (item: T) => Promise<void>
+): Promise<void> => {
+  let next = 0;
+  const lane = async (): Promise<void> => {
+    while (next < items.length) {
+      const item = items[next] as T;
+      next += 1;
+      // biome-ignore lint/performance/noAwaitInLoops: each lane takes one item at a time; the lanes run side by side
+      await work(item);
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, lane)
+  );
+};
+
+/** Saves one at a time. A save asked for while one runs is merged into a single later save of the newest entries. */
+const serialSaver = (save: () => Promise<void>) => {
+  let running: Promise<void> | undefined;
+  let again = false;
+  const run = async (): Promise<void> => {
+    try {
+      do {
+        again = false;
+        // biome-ignore lint/performance/noAwaitInLoops: saves must not overlap
+        await save();
+      } while (again);
+    } finally {
+      // In the same step as the last check of `again`, so no later request can join a save that already ended.
+      running = undefined;
+    }
+  };
+  return (): Promise<void> => {
+    if (running) {
+      again = true;
+      return running;
+    }
+    running = run();
+    return running;
+  };
+};
 
 export const runSyncIn = async (
   ports: SyncPorts,
@@ -42,7 +90,13 @@ export const runSyncIn = async (
             .filter((path) => inScope(path, configuredRoots))
         );
   const max = options.maxFileBytes ?? SYNC_MAX_FILE_BYTES;
-  const { entries, save } = await openManifest(ports.manifest);
+  const { entries } = await openManifest(ports.manifest);
+  // Sorted, so files that finish in any order still save the same manifest.
+  const save = serialSaver(() =>
+    ports.manifest.save(
+      [...entries.values()].sort((a, b) => compare(a.path, b.path))
+    )
+  );
   const remoteFiles = [...(await walkRemote(remote, roots))].sort((a, b) =>
     compare(a.path, b.path)
   );
@@ -188,10 +242,10 @@ export const runSyncIn = async (
     }
   };
 
-  for (const file of remoteFiles) {
-    // biome-ignore lint/performance/noAwaitInLoops: one file at a time keeps the manifest and the local writes in order
-    await attempt(file.path, () => syncFile(file));
-  }
+  // Every path is a different file, so files can sync side by side.
+  await eachLimited(remoteFiles, PARALLEL_FILES, (file) =>
+    attempt(file.path, () => syncFile(file))
+  );
 
   const gone = [...entries.values()].filter(
     (entry) => inScope(entry.path, roots) && !remotePaths.has(entry.path)

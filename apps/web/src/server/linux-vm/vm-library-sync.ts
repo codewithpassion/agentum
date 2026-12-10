@@ -74,6 +74,17 @@ const vmPathOf = (root: string, path: string): string =>
 /** The library port of a working copy under `root` in the VM. */
 export const vmLocalPort = (vm: LinuxVm, root = VM_LIBRARY_DIR): LocalPort => {
   const absolute = (path: string) => vmPathOf(root, path);
+  // A port lives for one sync, so a folder made once stays made. Each mkdir is a call into the VM.
+  const folders = new Map<string, Promise<void>>();
+  const folderMade = (dir: string): Promise<void> => {
+    let made = folders.get(dir);
+    if (!made) {
+      made = vm.mkdir(dir, { recursive: true });
+      folders.set(dir, made);
+      made.catch(() => folders.delete(dir));
+    }
+    return made;
+  };
   return {
     list: async (dir) => {
       try {
@@ -96,8 +107,24 @@ export const vmLocalPort = (vm: LinuxVm, root = VM_LIBRARY_DIR): LocalPort => {
     read: (path) => vm.readFile(absolute(path)),
     remove: (path) => vm.remove(absolute(path), { force: true }),
     stat: async (path) => {
+      // A stat of a missing path takes about a second in the VM, and a first sync asks about every file. Listing the folder answers that in one quick call.
+      const target = absolute(path);
+      const slash = target.lastIndexOf("/");
+      let siblings: Awaited<ReturnType<LinuxVm["list"]>>;
       try {
-        const stat = await vm.stat(absolute(path));
+        siblings = await vm.list(target.slice(0, slash));
+      } catch (error) {
+        if (isMissingFile(error)) {
+          return null;
+        }
+        throw error;
+      }
+      const name = target.slice(slash + 1);
+      if (!siblings.some((entry) => entry.name === name)) {
+        return null;
+      }
+      try {
+        const stat = await vm.stat(target);
         if (stat.kind === "symlink") {
           return null;
         }
@@ -114,9 +141,7 @@ export const vmLocalPort = (vm: LinuxVm, root = VM_LIBRARY_DIR): LocalPort => {
     },
     write: async (path, bytes) => {
       const target = absolute(path);
-      await vm.mkdir(target.slice(0, target.lastIndexOf("/")), {
-        recursive: true,
-      });
+      await folderMade(target.slice(0, target.lastIndexOf("/")));
       await vm.writeFile(target, bytes);
     },
   };
