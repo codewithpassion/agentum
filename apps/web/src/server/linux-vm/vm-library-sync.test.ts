@@ -277,6 +277,47 @@ test("the local port makes the parent folders of a new file", async () => {
   );
 });
 
+test("the local port makes each folder once, however many files go in it", async () => {
+  const vm = createFakeVm();
+  const made: string[] = [];
+  const { mkdir } = vm;
+  vm.mkdir = (path, options) => {
+    made.push(path);
+    return mkdir(path, options);
+  };
+  const local = vmLocalPort(vm);
+
+  await Promise.all([
+    local.write("agents/ada/a.md", bytes("a")),
+    local.write("agents/ada/b.md", bytes("b")),
+  ]);
+  await local.write("agents/ada/c.md", bytes("c"));
+
+  expect(made).toEqual([`${LIBRARY_VM}/agents/ada`]);
+  expect(textOf(vm.files.get(`${LIBRARY_VM}/agents/ada/c.md`))).toBe("c");
+});
+
+test("the local port finds a missing file without a stat, which is slow in the VM", async () => {
+  const vm = createFakeVm();
+  await vm.mkdir(`${LIBRARY_VM}/agents/ada`, { recursive: true });
+  await vm.writeFile(`${LIBRARY_VM}/agents/ada/here.md`, bytes("here"));
+  const stats: string[] = [];
+  const { stat } = vm;
+  vm.stat = (path) => {
+    stats.push(path);
+    return stat(path);
+  };
+  const local = vmLocalPort(vm);
+
+  expect(await local.stat("agents/ada/gone.md")).toBeNull();
+  expect(await local.stat("agents/bob/gone.md")).toBeNull();
+  expect(stats).toEqual([]);
+  expect(await local.stat("agents/ada/here.md")).toEqual({
+    kind: "file",
+    size: 4,
+  });
+});
+
 test("the local port does not list a symlink", async () => {
   const vm = createFakeVm();
   await vm.mkdir(`${LIBRARY_VM}/agents/ada`, { recursive: true });

@@ -59,6 +59,44 @@ describe("runSyncIn", () => {
     );
   });
 
+  test("a first sync pulls several files at once and saves the manifest one write at a time", async () => {
+    const { local, manifest, ports, remote } = setup();
+    for (let index = 0; index < 20; index += 1) {
+      remote.put(`agents/ada/tasks/t${index}/out.md`, `out ${index}`);
+    }
+    const counter = { max: 0, now: 0 };
+    const slow =
+      <A extends unknown[], R>(
+        fn: (...args: A) => Promise<R>,
+        seen = counter
+      ) =>
+      async (...args: A): Promise<R> => {
+        seen.now += 1;
+        seen.max = Math.max(seen.max, seen.now);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        seen.now -= 1;
+        return fn(...args);
+      };
+    const saves = { max: 0, now: 0 };
+
+    const result = await runSyncIn(
+      {
+        ...ports,
+        local: { ...local, write: slow(local.write) },
+        manifest: { ...manifest, save: slow(manifest.save, saves) },
+      },
+      { roots: ADA }
+    );
+
+    expect(result.failed).toEqual([]);
+    expect(result.pulled).toHaveLength(20);
+    expect(counter.max).toBeGreaterThan(1);
+    expect(saves.max).toBe(1);
+    expect(manifest.saved.map((entry) => entry.path)).toEqual(
+      [...remote.files.keys()].sort()
+    );
+  });
+
   test("first sync copies the files under the root and writes the manifest", async () => {
     const { local, manifest, ports, remote } = setup();
     const etag = remote.put("agents/ada/notes.md", "hello");
