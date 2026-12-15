@@ -458,6 +458,14 @@ export interface SkillImported {
   version: SkillVersionInfo;
 }
 
+/** A staged upload slot: the client sends the file's bytes to `url`, then passes `uploadId` to the tool that uses it. */
+export interface UploadSlot {
+  expiresAt: string;
+  maxBytes: number;
+  uploadId: string;
+  url: string;
+}
+
 export interface SkillArchive {
   /** The `.skill` file, base64 encoded. */
   archiveBase64: string;
@@ -1023,7 +1031,11 @@ export interface McpPorts {
     version: number;
   }) => Promise<SkillArchive>;
   getRun: (input: { runId: string }) => Promise<RunInfo>;
-  importSkill: (input: { archiveBase64: string }) => Promise<SkillImported>;
+  /** Exactly one of the two: the archive inline, or the id of a staged upload. */
+  importSkill: (input: {
+    archiveBase64?: string;
+    uploadId?: string;
+  }) => Promise<SkillImported>;
   inboxList: () => Promise<ThreadInfo[]>;
   inboxPost: (input: { text: string; threadId: string }) => Promise<PostedInfo>;
   inboxRead: (input: { threadId: string }) => Promise<ThreadTranscript>;
@@ -1071,6 +1083,8 @@ export interface McpPorts {
     skillId: string;
     version: number;
   }) => Promise<SkillVersionInfo>;
+  /** Set once the app wires staged uploads; request_upload is offered only then. */
+  requestUpload?: () => Promise<UploadSlot>;
   revertSkill: (input: {
     message?: string;
     skillId: string;

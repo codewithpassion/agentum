@@ -87,6 +87,8 @@ export const ROOM_ADMISSION = tokenPrefix("adm");
 export const ROOM_TICKET = tokenPrefix("room");
 /** Linux VM run tokens: name the run a proxied request from the VM belongs to. */
 export const EGRESS_RUN_TOKEN = tokenPrefix("egr");
+/** Staged upload tokens, carried in the upload URL. They only store bytes. */
+export const UPLOAD_TOKEN = tokenPrefix("upl");
 
 /** Whether `value` starts with either namespace, so it claims to be a platform token. */
 export const isPlatformToken = (value: string): boolean =>

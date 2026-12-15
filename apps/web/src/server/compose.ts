@@ -335,6 +335,12 @@ import {
   type TriggersService,
 } from "@repo/services/triggers";
 import {
+  createUploadsService,
+  memoryUploadBlobs,
+  type UploadBlobs,
+  type UploadsService,
+} from "@repo/services/uploads";
+import {
   createWikiLinkIndex,
   createWikiService,
   type WikiService,
@@ -385,6 +391,7 @@ import { r2Blobs } from "./r2-blobs.ts";
 import { r2FileBlobs } from "./r2-files.ts";
 import { r2LibraryBlobs } from "./r2-library.ts";
 import { r2SkillBlobs } from "./r2-skills.ts";
+import { r2UploadBlobs } from "./r2-uploads.ts";
 import { durableRelayPort } from "./relay-port.ts";
 import { outdatedVersions, readManifest } from "./releases/store.ts";
 import { TASK_EVENT_TYPES } from "./session-stream-frames.ts";
@@ -493,6 +500,8 @@ export interface Infra {
   streams?: SessionStreamPort;
   /** Runs a granted tool for artifacts (B.5). Tests replace it; the app builds the real one over its credentials. */
   toolRunner?: ToolRunner;
+  /** Where staged uploads wait for the tool call that takes them: R2 in the app. Tests omit it and get an in-memory stage. */
+  uploadBlobs?: UploadBlobs;
   /** Lists the Clerk organisations a person belongs to, for the workspace menu. Without it, the menu lists none. */
   userOrganizations?: (userId: string) => Promise<UserOrganization[]>;
   /** Asks Anthropic whether a key works. Without it, `managedKeys` checks only the key's shape. */
@@ -583,6 +592,8 @@ export interface Services {
   teamLead: LeadService;
   teams: TeamsService;
   triggers: TriggersService;
+  /** Staged uploads. Only with `RUN_TOKEN_KEY`, which signs their tokens. */
+  uploads?: UploadsService;
   wiki: WikiService;
   wikiSuggestions: WikiSuggestionsService;
   workspaces: ReturnType<typeof createWorkspacesService>;
@@ -630,6 +641,19 @@ export type ComposeEnv = Pick<
     RUN_TOKEN_KEY_PREVIOUS?: string;
     SECRETS_KEY_PREVIOUS?: string;
   };
+
+/** Staged uploads, signed with the current `RUN_TOKEN_KEY`. None without the key. */
+const uploadsOf = (infra: Infra): { uploads?: UploadsService } =>
+  infra.runTokenKey
+    ? {
+        uploads: createUploadsService({
+          blobs: infra.uploadBlobs ?? memoryUploadBlobs(),
+          clock: infra.clock,
+          // The current key of a `current,previous` spec.
+          signingKey: infra.runTokenKey.split(",")[0] ?? "",
+        }),
+      }
+    : {};
 
 /** A peer fetch that refuses everything, for a composition that has none. */
 const peerFetchOf = (configured: A2aFetch | undefined): A2aFetch =>
@@ -1635,6 +1659,7 @@ export const composeWith = ({
       teamLead: createLeadService({ agents, db, events, inbox, requests }),
       teams,
       triggers,
+      ...uploadsOf(infra),
       wiki,
       wikiSuggestions,
       workspaces,
@@ -1762,6 +1787,7 @@ export const compose = (
       skillBlobs: r2SkillBlobs(env.FILES),
       slackDirectory: clerkSlackDirectory(env.CLERK_SECRET_KEY),
       streams: streamPublisher(env.SESSION_STREAM, defer),
+      uploadBlobs: r2UploadBlobs(env.FILES),
       userOrganizations: clerkUserOrganizations(env.CLERK_SECRET_KEY),
       validateAnthropicKey,
       validateModelKey,

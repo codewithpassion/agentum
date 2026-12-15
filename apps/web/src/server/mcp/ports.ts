@@ -57,6 +57,7 @@ import { createPeerPorts } from "./peer-ports.ts";
 import { createQaPorts } from "./qa-ports.ts";
 import { createSkillPorts } from "./skill-ports.ts";
 import { createTeamPorts } from "./team-ports.ts";
+import { createUploadPorts } from "./upload-ports.ts";
 
 const TITLE_MAX = 80;
 /** What the Log keeps of a script that started `curl`. Each request has its own `network.request` event. */
@@ -366,6 +367,11 @@ export const createMcpPorts = ({
       ? { admin: createAdminPorts({ principal, services }) }
       : {}),
     ...createSkillPorts({ findAgent, principal, services }),
+    ...createUploadPorts({
+      principal,
+      publicBaseUrl,
+      uploads: services.uploads,
+    }),
     // The Q&A board is shared: any principal reads it, the service decides who writes.
     qa: createQaPorts({ principal, services }),
     // Memory belongs to the run's agent. The route enables its mailbox tools when active.

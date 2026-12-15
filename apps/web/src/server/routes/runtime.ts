@@ -13,6 +13,7 @@ import { runLibraryRoutes } from "./run-library.ts";
 import { sessionStreamRoutes } from "./session-stream.ts";
 import { skillsRoutes } from "./skills.ts";
 import { slackRoutes } from "./slack.ts";
+import { uploadRoutes } from "./uploads.ts";
 
 export const runtimeRoutes = new Hono<AppEnv>();
 
@@ -32,3 +33,5 @@ runtimeRoutes.route(
 );
 // Slack calls the events URL with a signature, so the group is bearer style.
 runtimeRoutes.route("/api/slack", slackRoutes());
+// The token in the path is the credential: a staged upload for a later MCP call.
+runtimeRoutes.route("/api/uploads", uploadRoutes());

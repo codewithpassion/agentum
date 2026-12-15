@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpPorts, SkillVersionInfo } from "../ports";
+import { ToolError } from "../result";
 import {
   defineTool,
   type ToolDefinition,
@@ -147,16 +148,34 @@ export const skillWriteTools = (ports: McpPorts): ToolDefinition[] => [
   defineTool({
     annotations: WRITE_CREATE,
     description:
-      "Imports a `.skill` archive, given as base64, which export_skill returns. It makes a new skill, or a new version holding exactly the archive's files when the caller already owns a skill of that name.",
+      "Imports a `.skill` archive, which export_skill returns. It makes a new skill, or a new version holding exactly the archive's files when the caller already owns a skill of that name. Pass exactly one of archiveBase64 or uploadId. A tool call carries at most about 1 MB, so for an archive over about 500 KB, or any archive you have as a file, call request_upload, send the file to the URL it returns, then call this tool with the uploadId.",
     inputSchema: z.strictObject({
       archiveBase64: z
         .string()
         .min(1)
         .max(14_000_000)
-        .describe("The `.skill` archive, base64 encoded."),
+        .optional()
+        .describe("The `.skill` archive, base64 encoded. Small archives only."),
+      uploadId: z
+        .string()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe(
+          "The uploadId of an archive sent to a request_upload URL. Used once."
+        ),
     }),
     name: "import_skill",
     run: async (input) => {
+      if (
+        (input.archiveBase64 === undefined) ===
+        (input.uploadId === undefined)
+      ) {
+        throw new ToolError(
+          "validation",
+          "Pass exactly one of archiveBase64 or uploadId."
+        );
+      }
       const imported = await ports.importSkill(input);
       return {
         data: {

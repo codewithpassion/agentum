@@ -27,6 +27,7 @@ import { skillWriteTools } from "./tools/skills-write";
 import { slackTools } from "./tools/slack";
 import { teamTools } from "./tools/team";
 import { triggerTools } from "./tools/triggers";
+import { uploadTools } from "./tools/uploads";
 import { wikiTools } from "./tools/wiki";
 
 export interface ServerOptions {
@@ -109,11 +110,15 @@ const keepsFileTool = (
   (shell || tool.name !== "bash") &&
   (libraryFiles || !SYNCED_LIBRARY_TOOLS.has(tool.name));
 
-/** The tools that read and change skills; a read-only caller gets the read ones. */
+/** The tools that read and change skills, and request_upload that feeds import_skill; a read-only caller gets the read ones. */
 const skillTools = (ports: McpPorts, readOnly: boolean): ToolDefinition[] =>
   readOnly
     ? skillReadTools(ports)
-    : [...skillReadTools(ports), ...skillWriteTools(ports)];
+    : [
+        ...skillReadTools(ports),
+        ...skillWriteTools(ports),
+        ...(ports.requestUpload ? uploadTools(ports.requestUpload) : []),
+      ];
 
 /** Every tool this server offers, bound to the ports it calls. */
 export const agentumTools = (

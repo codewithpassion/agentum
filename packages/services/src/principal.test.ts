@@ -13,6 +13,7 @@ import {
   API_KEY,
   MACHINE_CREDENTIAL,
   TRIGGER_TOKEN,
+  UPLOAD_TOKEN,
 } from "@repo/protocol/token-prefixes";
 import { eq } from "drizzle-orm";
 import { hashedToken } from "./crypto.ts";
@@ -445,6 +446,16 @@ test.each([...A2A_ACCESS_TOKEN.accepted])(
   async (prefix) => {
     expect(
       await resolverFor().resolve(bearer(`${prefix}${"x".repeat(43)}`))
+    ).toBeNull();
+    expect(oauthCalls).toBe(0);
+  }
+);
+
+test.each([...UPLOAD_TOKEN.accepted])(
+  "an upload token (%s) resolves to null and never reaches the OAuth verifier",
+  async (prefix) => {
+    expect(
+      await resolverFor().resolve(bearer(`${prefix}${"x".repeat(43)}.y`))
     ).toBeNull();
     expect(oauthCalls).toBe(0);
   }

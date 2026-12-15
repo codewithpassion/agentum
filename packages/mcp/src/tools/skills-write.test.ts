@@ -225,6 +225,42 @@ describe("skill write tools: inputs reach the ports", () => {
     expect(received).toEqual({ skillId: "skl_1", toVersion: 1 });
   });
 
+  test("import_skill passes an upload id through", async () => {
+    let received: unknown;
+    await callTool(
+      fakePorts({
+        importSkill: (input) => {
+          received = input;
+          return Promise.resolve({
+            created: true,
+            name: "Deploy check",
+            version: VERSION,
+          });
+        },
+      }),
+      "import_skill",
+      { uploadId: "0b6c6a43-6d5e-4bd2-9c39-25b0f1ad4c11" }
+    );
+    expect(received).toEqual({
+      uploadId: "0b6c6a43-6d5e-4bd2-9c39-25b0f1ad4c11",
+    });
+  });
+
+  test("import_skill wants exactly one of archiveBase64 and uploadId", async () => {
+    const ports = fakePorts({});
+    const results = await Promise.all(
+      [{}, { archiveBase64: "UEsDBA==", uploadId: "u1" }].map((args) =>
+        callTool(ports, "import_skill", args)
+      )
+    );
+    for (const result of results) {
+      expect(result.isError).toBe(true);
+      expect(textOf(result)).toContain(
+        "exactly one of archiveBase64 or uploadId"
+      );
+    }
+  });
+
   test("import_skill passes the archive and returns created and name", async () => {
     let received: unknown;
     const result = await callTool(

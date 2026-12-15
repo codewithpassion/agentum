@@ -165,6 +165,7 @@
     "./teams/lead": "./src/teams/lead.ts",
     "./teams/proposal": "./src/teams/proposal.ts",
     "./triggers": "./src/triggers.ts",
+    "./uploads": "./src/uploads.ts",
     "./wiki/links": "./src/wiki/links.ts",
     "./wiki/service": "./src/wiki/service.ts",
     "./workspaces": "./src/workspaces.ts",

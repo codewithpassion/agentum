@@ -102,10 +102,27 @@ export const createSkillPorts = ({
   findAgent,
 }: {
   principal: Principal;
-  services: Pick<Services, "admin" | "agents" | "skillsStore">;
+  services: Pick<Services, "admin" | "agents" | "skillsStore" | "uploads">;
   findAgent: (reference: string) => Promise<AgentInfo>;
 }): SkillPorts => {
-  const { admin, agents, skillsStore } = services;
+  const { admin, agents, skillsStore, uploads } = services;
+
+  /** The archive bytes: inline base64, or a staged upload of the caller's. */
+  const archiveBytes = (input: {
+    archiveBase64?: string;
+    uploadId?: string;
+  }): Promise<Uint8Array> => {
+    if (input.uploadId === undefined) {
+      return Promise.resolve(base64ToBytes(input.archiveBase64 ?? ""));
+    }
+    if (!uploads) {
+      throw new ToolError(
+        "validation",
+        "Uploads are not set up here. Pass archiveBase64 instead."
+      );
+    }
+    return uploads.take(principal, input.uploadId);
+  };
 
   /** The name of a skill the caller can see, or its id when it is not listed. */
   const skillNameOf = async (skillId: string): Promise<string> => {
@@ -171,11 +188,11 @@ export const createSkillPorts = ({
         };
       }),
 
-    importSkill: ({ archiveBase64 }) =>
+    importSkill: (input) =>
       guarded(async () => {
         const imported = await skillsStore.importSkillArchive(
           principal,
-          base64ToBytes(archiveBase64)
+          await archiveBytes(input)
         );
         return {
           created: imported.created,
