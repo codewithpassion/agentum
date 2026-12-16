@@ -3,7 +3,7 @@ id: BC.10
 title: "Browser control end to end: conformance on every host, the e2e scripts, open findings"
 milestone: BC
 size: M
-status: in_progress
+status: done
 depends_on: [BC.6, BC.8, BC.9]
 branch: task/BC.10-browser-e2e
 lane: e2e
@@ -22,3 +22,4 @@ The scripts run, or print exactly which external resource they lack. `bun run ch
 
 ## Log
 - 17 Dec 2026: dispatched (Opus)
+- 17 Dec 2026: merged b3ca653d. Conformance on 5 local hosts, login flow on Browser Run core and VM. Not run: staging Browser Run, DO hold, AppArmor sandbox, deployed VM egress, macOS host, multi-member approvals. Open: shared tab off silently on long socket path; one target crash ends whole browser.
