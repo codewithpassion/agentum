@@ -1,7 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  isSessionStale,
-  KEEP_ALIVE_MS,
   MAX_FILL_VALUE_LENGTH,
   MAX_SELECTOR_LENGTH,
   MAX_URL_LENGTH,
@@ -129,27 +127,6 @@ describe("validateFillValue", () => {
     expect(validateFillValue("a".repeat(MAX_FILL_VALUE_LENGTH + 1)).ok).toBe(
       false
     );
-  });
-});
-
-describe("isSessionStale", () => {
-  const now = 1_700_000_000_000;
-
-  test("a session used moments ago is live", () => {
-    expect(isSessionStale(now - 1000, now)).toBe(false);
-  });
-
-  test("a session idle past the keep-alive window is gone", () => {
-    expect(isSessionStale(now - KEEP_ALIVE_MS - 1, now)).toBe(true);
-  });
-
-  test("treats the last seconds before the deadline as gone", () => {
-    // Reconnecting there costs a round trip and then fails anyway.
-    expect(isSessionStale(now - (KEEP_ALIVE_MS - 5000), now)).toBe(true);
-  });
-
-  test("a timestamp from the future is a clock disagreeing, not a stale row", () => {
-    expect(isSessionStale(now + 60_000, now)).toBe(false);
   });
 });
 

@@ -4,9 +4,16 @@ import type {
   ComputerHandedBackPayload,
   ComputerTakenPayload,
 } from "@repo/db/shared";
-import { takeoverDisplaySchema } from "@repo/protocol/requests";
+import {
+  type TakeoverTarget,
+  takeoverDisplaySchema,
+} from "@repo/protocol/requests";
 import { and, eq } from "drizzle-orm";
 import { ForbiddenError } from "./authz.ts";
+import type {
+  BrowserTakeovers,
+  BrowserTakeoverTarget,
+} from "./browser/session.ts";
 import { ServiceError } from "./errors.ts";
 import type { EventRecord, EventsService } from "./events.ts";
 import type { TakeoverLease } from "./machines/lease.ts";
@@ -14,11 +21,14 @@ import type { RequestsService } from "./requests.ts";
 import type { Principal } from "./workspaces.ts";
 
 export const createTakeoverService = ({
+  browser,
   db,
   events,
   requests,
   lease,
 }: {
+  /** Browser takeovers: who holds the claim, and the Live View link for them. */
+  browser?: Pick<BrowserTakeovers, "claimant" | "liveView">;
   db: Database;
   events: EventsService;
   requests: RequestsService;
@@ -50,10 +60,27 @@ export const createTakeoverService = ({
       user: principal,
     };
   };
+  const browserTargetOf = (target: TakeoverTarget) =>
+    target.kind === "browser"
+      ? { backend: target.backend, conversationId: target.conversationId }
+      : null;
+  const claimantOf = async (target: BrowserTakeoverTarget) =>
+    (await browser?.claimant(target)) ?? null;
   const take = async (principal: Principal, requestId: string) => {
     const { row, user, display } = await load(principal, requestId);
     if (row.status !== "pending") {
       throw new ServiceError("conflict", "Already answered");
+    }
+    const browserTarget = browserTargetOf(display.target);
+    if (browserTarget) {
+      // One member holds a browser; the host's claim is the atomic check, this one answers early.
+      const claimant = await claimantOf(browserTarget);
+      if (claimant !== null && claimant !== user.userId) {
+        throw new ServiceError(
+          "conflict",
+          "Another member has taken over this browser"
+        );
+      }
     }
     // A refused take throws here, so no computer.taken event is logged for it.
     await lease?.take(display.target, user.userId);
@@ -80,11 +107,16 @@ export const createTakeoverService = ({
     note?: string
   ) => {
     const { row, user, display } = await load(principal, requestId);
-    const answered = await requests.answer(user, {
-      answer: note ? { note } : {},
-      requestId,
-      via: "web",
-    });
+
+    const answered = await requests.answer(
+      user,
+      {
+        answer: note ? { note } : {},
+        requestId,
+        via: "web",
+      },
+      claimantOf
+    );
     await lease?.release(display.target);
     if (display.target.kind !== "computer") {
       return;
@@ -108,6 +140,18 @@ export const createTakeoverService = ({
       type: "computer.handed_back",
       workspaceId: row.workspaceId,
     });
+  };
+  /** The Live View link of a pending browser takeover, for the member who claimed it. */
+  const liveView = async (principal: Principal, requestId: string) => {
+    const { row, user, display } = await load(principal, requestId);
+    if (row.status !== "pending") {
+      throw new ServiceError("conflict", "Already answered");
+    }
+    const browserTarget = browserTargetOf(display.target);
+    if (!(browserTarget && browser)) {
+      throw new ServiceError("conflict", "Not a browser takeover");
+    }
+    return browser.liveView(user, browserTarget);
   };
   const cancel = async (principal: Principal, requestId: string) => {
     const { user, display } = await load(principal, requestId);
@@ -142,6 +186,6 @@ export const createTakeoverService = ({
     }
     await lease?.release(displayOf(row.display).target);
   };
-  return { cancel, handBack, onEvent, take };
+  return { cancel, handBack, liveView, onEvent, take };
 };
 export type TakeoverService = ReturnType<typeof createTakeoverService>;

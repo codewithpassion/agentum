@@ -146,17 +146,42 @@ const BROWSER_GUARDED_KEYS: readonly string[] = [
 const BROWSER_SETTINGS_MESSAGE =
   "Change the browser settings in the agent's browser settings, not here";
 
-/** Refuses a browser key that differs from the current config, an absent key included. */
+/** Refuses a browser key the patch names with a value other than the current one. A key it does not name is kept (`withKeptBrowserKeys`). */
 const assertBrowserKeysUnchanged = (
   current: RuntimeConfig,
   next: RuntimeConfig
 ): void => {
   for (const key of BROWSER_GUARDED_KEYS) {
-    if (JSON.stringify(current[key]) !== JSON.stringify(next[key])) {
+    if (
+      key in next &&
+      JSON.stringify(current[key]) !== JSON.stringify(next[key])
+    ) {
       throw new ServiceError("invalid", BROWSER_SETTINGS_MESSAGE);
     }
   }
 };
+
+/** `next` with the browser keys it does not name taken from the current config, so an update neither drops nor restores one. */
+const withKeptBrowserKeys = (
+  current: RuntimeConfig,
+  next: RuntimeConfig
+): RuntimeConfig => {
+  const kept: RuntimeConfig = { ...next };
+  for (const key of BROWSER_GUARDED_KEYS) {
+    if (!(key in next) && key in current) {
+      kept[key] = current[key] ?? null;
+    }
+  }
+  return kept;
+};
+
+/** The runtime config a new agent starts with: the caller's, which `assertDefaultBrowserKeys` has checked, with new browser destinations on. */
+export const newAgentRuntimeConfig = (
+  runtimeConfig: RuntimeConfig
+): RuntimeConfig => ({
+  ...runtimeConfig,
+  [BROWSER_NEW_DESTINATIONS_KEY]: true,
+});
 
 /** The browser keys a move keeps: the switch and the two that only narrow the browser. */
 const MOVE_KEPT_BROWSER_KEYS = [
@@ -195,10 +220,14 @@ const configToWrite = (
   current: { machineId: string | null; runtimeConfig: RuntimeConfig },
   parsed: { runtimeConfig?: RuntimeConfig },
   machineId: string | null
-): RuntimeConfig | undefined =>
-  machineId === current.machineId
-    ? parsed.runtimeConfig
-    : withoutBrowserPlacement(parsed.runtimeConfig ?? current.runtimeConfig);
+): RuntimeConfig | undefined => {
+  const kept =
+    parsed.runtimeConfig &&
+    withKeptBrowserKeys(current.runtimeConfig, parsed.runtimeConfig);
+  return machineId === current.machineId
+    ? kept
+    : withoutBrowserPlacement(kept ?? current.runtimeConfig);
+};
 
 /** Refuses a model for another provider on a runtime that runs Anthropic models only. */
 export const assertModelForRuntime = (
@@ -779,7 +808,9 @@ export const createAgentsService = ({
       pausedReason: null,
       remember: DEFAULT_REMEMBER_RULES_JSON,
       runtime: parsed.runtime,
-      runtimeConfig: JSON.stringify(parsed.runtimeConfig),
+      runtimeConfig: JSON.stringify(
+        newAgentRuntimeConfig(parsed.runtimeConfig)
+      ),
       slug,
       soul: parsed.soul,
       status,
@@ -935,7 +966,11 @@ export const createAgentsService = ({
         machineId,
         model: parsed.model,
         runtime: parsed.runtime,
-        runtimeConfig: JSON.stringify(parsed.runtimeConfig),
+        runtimeConfig: JSON.stringify({
+          ...parsed.runtimeConfig,
+          [BROWSER_NEW_DESTINATIONS_KEY]:
+            current.runtimeConfig[BROWSER_NEW_DESTINATIONS_KEY] ?? true,
+        }),
         status: "active",
       })
       .where(

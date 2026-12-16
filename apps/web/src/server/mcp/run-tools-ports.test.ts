@@ -2,15 +2,16 @@ import { beforeEach, expect, test } from "bun:test";
 import { sqliteAtomic } from "@repo/db/atomic";
 import { agents } from "@repo/db/schema/agents";
 import { machines } from "@repo/db/schema/machines";
+import { runs } from "@repo/db/schema/runs";
 import { migrated } from "@repo/db/test-db";
 import { createAgentumMcpServer } from "@repo/mcp/server";
 import { connectClient } from "@repo/mcp/testing";
-import type { BrowserDriver, BrowserPage } from "@repo/services/browser/types";
+import type { BrowserRunHost } from "@repo/services/browser/ports";
 import { memoryFileBlobs } from "@repo/services/files/memory";
 import { noopRelay } from "@repo/services/machines/types";
 import { systemClock } from "@repo/services/runs/types";
 import type { Principal } from "@repo/services/workspaces";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { type Composed, composeWith } from "../compose.ts";
 import {
   createMcpPorts,
@@ -30,26 +31,40 @@ let userPrincipal: Principal;
 let navigations: string[];
 let relayCalls: string[];
 
-const page: BrowserPage = {
-  click: () => Promise.resolve(),
-  fill: () => Promise.resolve(),
-  navigate: (url) => {
-    navigations.push(url);
-    return Promise.resolve();
-  },
-  release: () => Promise.resolve(),
-  screenshot: () => Promise.resolve(new Uint8Array([137, 80, 78, 71])),
-  snapshot: () =>
+const browserRun: BrowserRunHost = {
+  capabilities: () =>
     Promise.resolve({
-      links: [],
-      text: "Example Domain",
-      title: "Example",
-      url: PAGE_URL,
+      enforcement: "enforced",
+      operations: [],
+      popupsAttached: true,
+      recording: "idle",
+      restore: "fresh",
+      takeover: true,
     }),
-};
-const driver: BrowserDriver = {
-  connect: () => Promise.resolve(page),
-  launch: () => Promise.resolve({ page, sessionId: "session-1" }),
+  claim: () => Promise.resolve({ ok: true }),
+  claimant: () => Promise.resolve(null),
+  end: () => Promise.resolve(),
+  execute: (_scope, _policy, command) => {
+    if (command.tool === "browser_navigate") {
+      navigations.push(command.input.url);
+    }
+    return Promise.resolve({
+      newOrigins: [],
+      outcome: {
+        documentId: "doc1",
+        ok: true,
+        origin: new URL(PAGE_URL).origin,
+        summary: "Example Domain",
+        tabId: "tab1",
+      },
+    });
+  },
+  handBack: () => Promise.resolve({ claimant: null }),
+  liveView: () =>
+    Promise.resolve({ code: "denied", message: "No.", ok: false }),
+  open: () => Promise.resolve({ resumed: false }),
+  release: () => Promise.resolve(),
+  save: () => Promise.resolve({ reason: "unchanged", saved: false }),
 };
 
 beforeEach(async () => {
@@ -69,7 +84,7 @@ beforeEach(async () => {
           return Promise.resolve();
         },
       },
-      browserDriver: driver,
+      browserHosts: { browser_run: browserRun },
       clock: { now: () => new Date(), sleep: systemClock.sleep },
       devFakeRuntime: true,
       fileBlobs: memoryFileBlobs(),
@@ -153,6 +168,15 @@ const runAs = async (attachComputer: boolean): Promise<Principal> => {
     input: { text: "x" },
     session: { origin: "mcp" },
   });
+  // This file tests the tool wiring, not the new-destination rule.
+  db.update(agents)
+    .set({
+      runtimeConfig: sql`json_set(${agents.runtimeConfig}, '$.browserNewDestinations', json('false'))`,
+    })
+    .where(eq(agents.id, agent.id))
+    .run();
+  // The fake runtime finishes at once; the browser serves only a live run.
+  db.update(runs).set({ status: "running" }).where(eq(runs.id, runId)).run();
   return { agentId: agent.id, kind: "run", runId, workspaceId };
 };
 

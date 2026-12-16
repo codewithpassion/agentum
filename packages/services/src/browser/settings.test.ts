@@ -119,13 +119,20 @@ beforeEach(() => {
   });
 });
 
-const createCloud = (runtimeConfig = {}) =>
-  agentsService.create(owner, {
+/** An agent as it existed before new agents got new destinations on: the key is absent. */
+const createCloud = async (runtimeConfig = {}) => {
+  const agent = await agentsService.create(owner, {
     model: "claude-sonnet-5-5",
     name: "Digest",
     runtime: "cloud",
     runtimeConfig,
   });
+  await db
+    .update(agents)
+    .set({ runtimeConfig: JSON.stringify(runtimeConfig) })
+    .where(eq(agents.id, agent.id));
+  return agent;
+};
 
 const configOf = (agentId: string) =>
   JSON.parse(
@@ -328,7 +335,7 @@ test("endBrowsers runs on a location, mode or Browser Run allowlist change only"
     agentId: agent.id,
     allowedHosts: ["example.com"],
   });
-  expect(ended).toHaveLength(1);
+  expect(ended).toEqual([{ agentId: agent.id, cause: "guardrails_changed" }]);
   // Setting the stored values again changes nothing.
   await service.update(owner, {
     agentId: agent.id,

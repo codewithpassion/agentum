@@ -106,10 +106,6 @@ import {
   createArtifactStorageService,
 } from "@repo/services/artifacts/storage";
 import {
-  type BrowserService,
-  createBrowserService,
-} from "@repo/services/browser";
-import {
   type BrowserStateStore,
   createBrowserStateStore,
   detachMachineBrowsers,
@@ -136,9 +132,7 @@ import {
 import {
   type BrowserHosts,
   type BrowserObjectStore,
-  type LegacyBrowserSessionStore,
   memoryBrowserObjects,
-  memoryLegacyBrowserSessions,
 } from "@repo/services/browser/ports";
 import {
   type BrowserSessions,
@@ -149,7 +143,6 @@ import {
   createBrowserSettingsService,
   endAgentBrowsers,
 } from "@repo/services/browser/settings";
-import type { BrowserDriver } from "@repo/services/browser/types";
 import {
   type CatalogService,
   createCatalogService,
@@ -408,9 +401,9 @@ import {
 import { appStorePort } from "./app-store/port.ts";
 import { browserHostsOf } from "./browser/hosts.ts";
 import { queueBrowserTombstone } from "./browser/machine-host.ts";
-import { legacyBrowserSessionsOf, r2BrowserObjects } from "./browser/ports.ts";
+import { r2BrowserObjects } from "./browser/ports.ts";
 import { sharedTabRelay } from "./browser/shared-tab-host.ts";
-import { browserRunDriver, exportPrintPDF } from "./browser-run.ts";
+import { exportPrintPDF } from "./browser-run.ts";
 import { clerkMembers } from "./clerk-members.ts";
 import { clerkOrgName } from "./clerk-org-name.ts";
 import {
@@ -469,8 +462,6 @@ export interface Infra {
   artifactViewKey?: string;
   atomic: Atomic;
   blobs: Blobs;
-  /** Drives the agents' browser: Browser Run in the app. Without it, browser tools answer "unavailable". */
-  browserDriver?: BrowserDriver;
   /** Who holds a machine browser's display, so only that member hands it back. */
   browserHolder?: MachineBrowserHolder;
   /** The process that owns a live browser, per backend (BC.5 to BC.8). A backend without one answers `offline`. */
@@ -501,8 +492,6 @@ export interface Infra {
   isOrgMember?: (userId: string, clerkOrgId: string) => Promise<boolean>;
   /** The version of the newest published daemon. Without it the machines page shows no update note. */
   latestDaemonVersion?: (product?: Product) => Promise<string | null>;
-  /** Where the legacy browser tools keep a conversation's Browser Run session: its Durable Object in the app. Tests omit it and get an in-memory store. */
-  legacyBrowserSessions?: LegacyBrowserSessionStore;
   /** Where the workspace library keeps file bytes: R2 in the app. Tests omit it and get an in-memory store. */
   libraryBlobs?: LibraryBlobs;
   live?: LiveInfra;
@@ -593,7 +582,6 @@ export interface Services {
   artifactStorage: ArtifactStorageService;
   artifacts: ArtifactsService;
   assistant: AssistantService;
-  browser: BrowserService;
   browserCaptures: BrowserCaptures;
   browserGate: BrowserGate;
   browserGrants: BrowserGrants;
@@ -747,12 +735,6 @@ const noopPoller: ManagedPollerPort = {
   kick: () => Promise.resolve(),
 };
 
-/** The browser of a deployment with no Browser Run: every action answers "unavailable". */
-const noBrowserDriver: BrowserDriver = {
-  connect: () => Promise.reject(new Error("No browser is configured.")),
-  launch: () => Promise.reject(new Error("No browser is configured.")),
-};
-
 /** A directory that knows nobody: every unknown Slack sender stays unlinked. */
 const unlinkedDirectory: SlackDirectory = {
   findUserIdByEmail: () => Promise.resolve(null),
@@ -840,12 +822,21 @@ const composeBrowser = ({
     db,
     secretsKey: infra.secretsKey,
   });
+  const browserGate = createBrowserGate({
+    clock: infra.clock,
+    db,
+    intents: browserIntents,
+    requests,
+    secrets,
+    states: browserStates,
+  });
   const browserSessions = createBrowserSessions({
     atomic: infra.atomic,
     captures: browserCaptures,
     clock: infra.clock,
     db,
     events,
+    gate: browserGate,
     hosts: infra.browserHosts ?? {},
     intents: browserIntents,
     objects,
@@ -861,24 +852,8 @@ const composeBrowser = ({
   // The machine gets the offer when the gate opens a tab grant and again once a member allows it.
   requests.onBrowserGrant(browserGrants.offer);
   return {
-    browser: createBrowserService({
-      atomic: infra.atomic,
-      clock: infra.clock,
-      db,
-      driver: infra.browserDriver ?? noBrowserDriver,
-      events,
-      library,
-      sessions: infra.legacyBrowserSessions ?? memoryLegacyBrowserSessions(),
-    }),
     browserCaptures,
-    browserGate: createBrowserGate({
-      clock: infra.clock,
-      db,
-      intents: browserIntents,
-      requests,
-      secrets,
-      states: browserStates,
-    }),
+    browserGate,
     browserGrants,
     browserIntents,
     browserSessions,
@@ -1402,19 +1377,7 @@ export const composeWith = ({
     memberDirectory: infra.memberDirectory,
     requests,
   });
-  const takeover = createTakeoverService({
-    db,
-    events,
-    lease: createTakeoverLease(
-      infra.relay,
-      infra.browserLease && machineBrowserLease(db, infra.browserLease)
-    ),
-    requests,
-  });
-  // A takeover that expires, or whose run ends, lets go of the desktop too.
-  events.onAppend(takeover.onEvent);
   const {
-    browser,
     browserCaptures,
     browserGate,
     browserGrants,
@@ -1423,6 +1386,19 @@ export const composeWith = ({
     browserSettings,
     browserStates,
   } = composeBrowser({ db, events, infra, library, requests, secrets });
+  const takeover = createTakeoverService({
+    browser: browserSessions.takeovers,
+    db,
+    events,
+    lease: createTakeoverLease(
+      infra.relay,
+      browserSessions.takeovers,
+      infra.browserLease && machineBrowserLease(db, infra.browserLease)
+    ),
+    requests,
+  });
+  // A takeover that expires, or whose run ends, lets go of the desktop or browser too.
+  events.onAppend(takeover.onEvent);
   // Run ends, agent archive and machine changes end or release a conversation's browser.
   runs.onEvent(browserSessions.onEvent);
   events.onAppend(browserSessions.onEvent);
@@ -1760,7 +1736,6 @@ export const composeWith = ({
       artifactStorage,
       artifacts: liveArtifactMutations(artifacts, liveArtifacts),
       assistant,
-      browser,
       browserCaptures,
       browserGate,
       browserGrants,
@@ -1906,7 +1881,6 @@ export const compose = (
       artifactViewKey: env.ARTIFACT_VIEW_KEY || undefined,
       atomic: d1Atomic(db),
       blobs: r2Blobs(env.FILES),
-      browserDriver: browserRunDriver(env.BROWSER),
       browserHolder: (machineId, profileId) =>
         env.MACHINE_RELAY.get(
           env.MACHINE_RELAY.idFromName(machineId)
@@ -1950,9 +1924,6 @@ export const compose = (
           (env as ComposeEnv & { LIVE_GUESTS_OFF?: string }).LIVE_GUESTS_OFF
         ),
       isOrgMember: clerkOrgMemberCheckFresh(env.CLERK_SECRET_KEY),
-      legacyBrowserSessions: legacyBrowserSessionsOf(
-        env.BROWSER_RUN_CONVERSATION
-      ),
       libraryBlobs: r2LibraryBlobs(env.FILES),
       live: productionLiveInfra(env as Env, () => composed),
       peerFetch: createPeerFetch({

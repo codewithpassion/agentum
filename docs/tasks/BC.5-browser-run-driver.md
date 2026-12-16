@@ -3,7 +3,7 @@ id: BC.5
 title: "Browser Run driver: conversation Durable Object, browser service, MCP tools, Live View takeover"
 milestone: BC
 size: L
-status: in_progress
+status: done
 depends_on: [BC.0, BC.2, BC.3, BC.4]
 branch: task/BC.5-browser-run-driver
 lane: browser-run
@@ -31,3 +31,4 @@ Unit tests: idle close, heartbeat keeping control past 15 minutes of fake time, 
 
 ## Log
 - 17 Dec 2026: dispatched
+- 17 Dec 2026: Opus self-review clean, Astra review fixed 5 must-fix groups (audits, per-command policy isolation, dead cache removed, fencing and run-end recovery, claimant-only hand back). Merge conflict with BC.7 resolved on branch (4f3d2b43). Merged. Not run: live Browser Run (remote wrangler cannot host DOs), 10-minute DO hold.

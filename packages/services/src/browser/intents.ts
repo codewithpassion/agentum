@@ -17,9 +17,9 @@ import {
 } from "@repo/db/browser";
 import { browserIntents } from "@repo/db/schema/browser";
 import type { BrowserIntentKind } from "@repo/db/shared";
-import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { ulid } from "ulidx";
-import { encryptSecret, importSecretsKey } from "../crypto.ts";
+import { decryptSecret, encryptSecret, importSecretsKey } from "../crypto.ts";
 import type { Clock } from "../runs/types.ts";
 
 /** How long an intent lives after the gate mints it (open item 13). */
@@ -105,6 +105,16 @@ export interface BrowserIntents {
     workspaceId: string;
   }) => Promise<number>;
   /**
+   * The origins of this run's live late-discovery approvals, decrypted from
+   * `effect_enc`, for the Browser Run policy. Empty without `SECRETS_KEY`,
+   * because then no effect is stored. An effect that fails to decrypt counts
+   * as no approval.
+   */
+  approvedOrigins: (input: {
+    runId: string;
+    workspaceId: string;
+  }) => Promise<string[]>;
+  /**
    * Consumes the oldest live intent for this run, tool and input atomically,
    * or answers null. `grantEpoch` is the shared tab's current epoch, null
    * outside shared mode.
@@ -122,6 +132,17 @@ export interface BrowserIntents {
     runId: string;
     workspaceId: string;
   }) => Promise<{ intentId: string } | null>;
+  /**
+   * Whether a live intent for this run, tool and input waits, consuming
+   * nothing: dispatch checks before it opens the browser and consumes after.
+   */
+  hasLive: (input: {
+    grantEpoch: number | null;
+    input: unknown;
+    runId: string;
+    toolKey: string;
+    workspaceId: string;
+  }) => Promise<boolean>;
   /** A live intent, usable at once. */
   mint: (input: MintIntentInput) => Promise<{ intentId: string }>;
   /** An intent that waits on `input.requestId` and turns live only when a person approves it. */
@@ -275,6 +296,50 @@ export const createBrowserIntents = ({
       );
       return writes.filter((written) => written.length > 0).length;
     },
+    approvedOrigins: async ({ runId, workspaceId }) => {
+      if (!secretsKey) {
+        return [];
+      }
+      const rows = await db
+        .select({ effectEnc: browserIntents.effectEnc, id: browserIntents.id })
+        .from(browserIntents)
+        .where(
+          and(
+            eq(browserIntents.workspaceId, workspaceId),
+            eq(browserIntents.runId, runId),
+            eq(browserIntents.toolKey, LATE_ORIGIN_TOOL_KEY),
+            eq(browserIntents.status, "live"),
+            gt(browserIntents.expiresAt, clock.now().toISOString())
+          )
+        );
+      key ??= importSecretsKey(secretsKey);
+      const cryptoKey = await key;
+      const origins = await Promise.all(
+        rows.map(async (row) => {
+          if (!row.effectEnc) {
+            return null;
+          }
+          try {
+            const effect = JSON.parse(
+              await decryptSecret(
+                cryptoKey,
+                {
+                  field: "effect",
+                  rowId: row.id,
+                  table: "browser_intents",
+                  workspaceId,
+                },
+                row.effectEnc
+              )
+            ) as MintIntentInput["effect"];
+            return typeof effect.origin === "string" ? effect.origin : null;
+          } catch {
+            return null;
+          }
+        })
+      );
+      return [...new Set(origins.filter((o): o is string => o !== null))];
+    },
     consume: async ({ grantEpoch, input, runId, toolKey, workspaceId }) =>
       consumeBy({
         inputDigest: await browserIntentDigest(input, grantEpoch),
@@ -289,6 +354,14 @@ export const createBrowserIntents = ({
         toolKey: LATE_ORIGIN_TOOL_KEY,
         workspaceId,
       }),
+    hasLive: async ({ grantEpoch, input, runId, toolKey, workspaceId }) =>
+      (await findLiveBrowserIntent(db, {
+        inputDigest: await browserIntentDigest(input, grantEpoch),
+        now: clock.now().toISOString(),
+        runId,
+        toolKey,
+        workspaceId,
+      })) !== null,
     mint: (input) => insert(input, "live"),
     stage: (input) => insert(input, "void"),
     stagedRequests: async ({ inputDigest, runId, toolKey, workspaceId }) => {

@@ -30,6 +30,7 @@ import {
   type MailApprovalFields,
   mailApprovalFields,
   offersAlwaysAllow,
+  offersLiveView,
   PROPOSAL_FIELD_LABELS,
   pickQuestion,
   type QuestionInputs,
@@ -37,6 +38,7 @@ import {
   type RequestView,
   type Settled,
   settledLine,
+  takeoverTitle,
   taskSettlement,
   teamProposalFields,
   typeQuestion,
@@ -637,6 +639,9 @@ export function TakeoverCard({
       setPending(false);
     }
   }, [onComputer, view.id]);
+  if (view.display.target.kind === "browser") {
+    return <BrowserTakeoverCard nowMs={nowMs} view={view} />;
+  }
   if (inControl) {
     return (
       <div className="border border-info/40 bg-info/10 p-3 text-info">
@@ -662,7 +667,7 @@ export function TakeoverCard({
         data-request-heading
         tabIndex={-1}
       >
-        Take over the computer
+        {takeoverTitle(view.display)}
       </h3>
       <p>{view.display.reason}</p>
       <p className="text-muted-foreground text-xs">
@@ -682,6 +687,158 @@ export function TakeoverCard({
           >
             Open screen
           </Link>
+        )}
+        <Button
+          disabled={pending}
+          onClick={cancel}
+          type="button"
+          variant="outline"
+        >
+          Cancel request
+        </Button>
+      </div>
+      {error === null ? null : (
+        <p className="text-destructive text-sm" role="alert">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Opens a link in a new tab that can't reach back to this page. The tab opens
+ * before the link is fetched, so a popup blocker still sees the click.
+ */
+const openInNewTab = async (link: () => Promise<string>) => {
+  const tab = window.open("", "_blank");
+  if (tab === null) {
+    throw new Error(
+      "The browser blocked the new tab. Allow pop-ups and try again."
+    );
+  }
+  tab.opener = null;
+  try {
+    tab.location.href = await link();
+  } catch (cause) {
+    tab.close();
+    throw cause;
+  }
+};
+
+/**
+ * A takeover of the conversation's browser. Claiming it here binds it to this
+ * member, so only they get the Live View link and only they hand back; the
+ * server checks both. Another member sees the claim refused.
+ */
+function BrowserTakeoverCard({
+  view,
+  nowMs,
+}: {
+  view: Extract<RequestView, { kind: "takeover" }>;
+  nowMs: number;
+}) {
+  const [pending, setPending] = useState(false);
+  const [claimed, setClaimed] = useState(false);
+  const [closed, setClosed] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const liveView = offersLiveView(view.display);
+  const act = useCallback(
+    async (action: () => Promise<void>, closedText?: string) => {
+      setPending(true);
+      setError(null);
+      try {
+        await action();
+        if (closedText !== undefined) {
+          setClosed(closedText);
+        }
+      } catch (cause) {
+        setError(errorMessage(cause));
+      } finally {
+        setPending(false);
+      }
+    },
+    []
+  );
+  const requestId = view.id;
+  const take = useCallback(
+    () =>
+      act(async () => {
+        await getTrpc().takeover.take.mutate({ requestId });
+        setClaimed(true);
+      }),
+    [act, requestId]
+  );
+  const open = useCallback(
+    () =>
+      act(() =>
+        openInNewTab(
+          async () =>
+            (await getTrpc().takeover.liveView.mutate({ requestId })).url
+        )
+      ),
+    [act, requestId]
+  );
+  const handBack = useCallback(
+    () =>
+      act(async () => {
+        await getTrpc().takeover.handBack.mutate({ requestId });
+      }, "Handed back"),
+    [act, requestId]
+  );
+  const cancel = useCallback(
+    () =>
+      act(async () => {
+        await getTrpc().takeover.cancel.mutate({ requestId });
+      }, "Takeover request closed"),
+    [act, requestId]
+  );
+  if (closed !== null) {
+    return <p className="text-muted-foreground text-sm">{closed}</p>;
+  }
+  return (
+    <div
+      className="flex flex-col gap-3 border border-warning/40 bg-warning/10 px-3 py-3 text-sm [&_button]:min-h-10 md:[&_button]:min-h-9"
+      data-testid="request-card"
+    >
+      <h3
+        className="font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        data-request-heading
+        tabIndex={-1}
+      >
+        {claimed ? "You have the browser" : takeoverTitle(view.display)}
+      </h3>
+      <p>{view.display.reason}</p>
+      {claimed && liveView ? (
+        <p>
+          The link gives full control of the agent's browser until you hand
+          back. Don't share it. The agent waits until you hand back.
+        </p>
+      ) : null}
+      <p className="text-muted-foreground text-xs">
+        {expiryText(view.expiresAt, nowMs)}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {claimed ? (
+          <>
+            {liveView ? (
+              <Button disabled={pending} onClick={open} type="button">
+                Open the browser
+              </Button>
+            ) : null}
+            <Button
+              disabled={pending}
+              onClick={handBack}
+              type="button"
+              variant={liveView ? "outline" : "default"}
+            >
+              Hand back
+            </Button>
+          </>
+        ) : (
+          <Button disabled={pending} onClick={take} type="button">
+            Take over
+          </Button>
         )}
         <Button
           disabled={pending}

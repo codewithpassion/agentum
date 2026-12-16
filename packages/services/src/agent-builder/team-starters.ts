@@ -12,7 +12,12 @@ import { and, eq, inArray } from "drizzle-orm";
 import { ulid } from "ulidx";
 import { z } from "zod";
 import { requireAgentManager } from "../admin-access.ts";
-import { agentCreateSchema, slugify, slugSchema } from "../agents.ts";
+import {
+  agentCreateSchema,
+  newAgentRuntimeConfig,
+  slugify,
+  slugSchema,
+} from "../agents.ts";
 import { authorize } from "../authz.ts";
 import {
   CLOUD_DEFAULT_MODEL,
@@ -271,7 +276,7 @@ export const createTeamStarterLifecycle = ({
           createdAt: now,
           createdBy: user.userId,
           handsTo: JSON.stringify(handsTo),
-          runtimeConfig: JSON.stringify(runtimeConfig),
+          runtimeConfig: JSON.stringify(newAgentRuntimeConfig(runtimeConfig)),
           status: "active",
           workspaceId: user.workspaceId,
         })

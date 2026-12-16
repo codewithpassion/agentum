@@ -13,6 +13,12 @@ export const takeoverRouter = router({
     .mutation(({ ctx, input }) =>
       ctx.services.takeover.handBack(ctx.principal, input.requestId, input.note)
     ),
+  // A mutation: each call mints a new short-lived Live View link.
+  liveView: workspaceProcedure
+    .input(inputSchema)
+    .mutation(({ ctx, input }) =>
+      ctx.services.takeover.liveView(ctx.principal, input.requestId)
+    ),
   take: workspaceProcedure
     .input(inputSchema)
     .mutation(({ ctx, input }) =>

@@ -306,11 +306,17 @@ test("create and update keep the cloud environment and refuse an unknown one", a
     runtime: "cloud",
     runtimeConfig: { environment: "linux-vm" },
   });
-  expect(agent.runtimeConfig).toEqual({ environment: "linux-vm" });
+  expect(agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    environment: "linux-vm",
+  });
   const updated = await service.update(user, agent.id, {
     runtimeConfig: { environment: "isolate" },
   });
-  expect(updated.runtimeConfig).toEqual({ environment: "isolate" });
+  expect(updated.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    environment: "isolate",
+  });
 
   await expect(
     service.create(user, {
@@ -352,13 +358,21 @@ test("create and update keep the network setting and refuse a bad one", async ()
     runtime: "cloud",
     runtimeConfig: { networkAccess: false },
   });
-  expect(agent.runtimeConfig).toEqual({ networkAccess: false });
+  expect(agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    networkAccess: false,
+  });
   const [stored] = db.select().from(agents).all();
-  expect(stored?.runtimeConfig).toBe('{"networkAccess":false}');
+  expect(stored?.runtimeConfig).toBe(
+    '{"networkAccess":false,"browserNewDestinations":true}'
+  );
   const updated = await service.update(user, agent.id, {
     runtimeConfig: { networkAccess: true },
   });
-  expect(updated.runtimeConfig).toEqual({ networkAccess: true });
+  expect(updated.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    networkAccess: true,
+  });
 
   await expect(
     service.create(user, {
@@ -406,13 +420,17 @@ test("create and update keep legacy library paths without validation", async () 
     },
   });
   expect(agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
     environment: "linux-vm",
     libraryPaths: ["projects/alpha"],
   });
   const updated = await service.update(user, agent.id, {
     runtimeConfig: { libraryPaths: ["notes/"] },
   });
-  expect(updated.runtimeConfig).toEqual({ libraryPaths: ["notes/"] });
+  expect(updated.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    libraryPaths: ["notes/"],
+  });
 
   const legacy = await service.update(user, agent.id, {
     runtimeConfig: { libraryPaths: "ignored" },
@@ -426,7 +444,10 @@ test("create and update keep legacy library paths without validation", async () 
     runtime: "fake",
     runtimeConfig: { libraryPaths: ["notes"] },
   });
-  expect(fake.runtimeConfig).toEqual({ libraryPaths: ["notes"] });
+  expect(fake.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    libraryPaths: ["notes"],
+  });
 });
 
 test("create and update keep the turn limit and refuse a bad one", async () => {
@@ -437,7 +458,10 @@ test("create and update keep the turn limit and refuse a bad one", async () => {
     runtime: "cloud",
     runtimeConfig: { maxTurns: 50 },
   });
-  expect(cloud.runtimeConfig).toEqual({ maxTurns: 50 });
+  expect(cloud.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    maxTurns: 50,
+  });
   const machine = await service.create(user, {
     machineId: "m-mine",
     model: "sonnet",
@@ -445,12 +469,18 @@ test("create and update keep the turn limit and refuse a bad one", async () => {
     runtime: "machine",
     runtimeConfig: { maxTurns: 50 },
   });
-  expect(machine.runtimeConfig).toEqual({ maxTurns: 50 });
+  expect(machine.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    maxTurns: 50,
+  });
 
   const updated = await service.update(user, cloud.id, {
     runtimeConfig: { maxTurns: 200 },
   });
-  expect(updated.runtimeConfig).toEqual({ maxTurns: 200 });
+  expect(updated.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    maxTurns: 200,
+  });
 
   await Promise.all(
     [9, 501, 12.5, "50"].map((maxTurns) =>
@@ -476,6 +506,7 @@ test("create and update keep the turn limit and refuse a bad one", async () => {
     )
   );
   expect((await service.get(user, cloud.id)).runtimeConfig).toEqual({
+    browserNewDestinations: true,
     maxTurns: 200,
   });
 });
@@ -1497,11 +1528,13 @@ test("create keeps the effort and context budget and reads them back", async () 
     runtimeConfig: { contextBudget: "large", effort: "high" },
   });
   expect(agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
     contextBudget: "large",
     effort: "high",
   });
   const fetched = await service.get(user, agent.id);
   expect(fetched.runtimeConfig).toEqual({
+    browserNewDestinations: true,
     contextBudget: "large",
     effort: "high",
   });
@@ -1515,6 +1548,7 @@ test("create keeps keys the typed schema does not name next to effort", async ()
     runtimeConfig: { effort: "high", environment: "linux-vm" },
   });
   expect(agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
     effort: "high",
     environment: "linux-vm",
   });
@@ -1568,6 +1602,7 @@ test("update with an effort patch keeps the other keys", async () => {
     { runtimeConfigPatch: { effort: "low" } }
   );
   expect(updated.runtimeConfig).toEqual({
+    browserNewDestinations: true,
     contextBudget: "small",
     effort: "low",
     environment: "linux-vm",
@@ -1581,11 +1616,17 @@ test("an agent created without effort or context budget reads back without them"
     runtime: "cloud",
     runtimeConfig: { environment: "linux-vm" },
   });
-  expect(agent.runtimeConfig).toEqual({ environment: "linux-vm" });
+  expect(agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    environment: "linux-vm",
+  });
   expect(agent.runtimeConfig).not.toHaveProperty("effort");
   expect(agent.runtimeConfig).not.toHaveProperty("contextBudget");
   const fetched = await service.get(user, agent.id);
-  expect(fetched.runtimeConfig).toEqual({ environment: "linux-vm" });
+  expect(fetched.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    environment: "linux-vm",
+  });
 });
 
 describe("live run limit setting", () => {

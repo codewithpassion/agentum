@@ -940,7 +940,7 @@ describe("create on the real services", () => {
       { mode: "write", path: "notes/research" },
       { mode: "write", path: "shared/brand" },
     ]);
-    expect(created.runtimeConfig).toEqual({});
+    expect(created.runtimeConfig).toEqual({ browserNewDestinations: true });
     const { library: folders } = await profiles.profile(owner, {
       agentId: created.id,
     });
