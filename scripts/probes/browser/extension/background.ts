@@ -299,6 +299,13 @@ async function hiddenTabCapture(config: Config): Promise<Results> {
       hidden,
       "document.visibilityState"
     );
+    // Repaint only once hidden, so a stale frame from when the tab was in
+    // front cannot pass for a capture.
+    const [red, green, blue] = config.captureColor;
+    await evaluate(
+      hidden,
+      `document.documentElement.style.background = document.body.style.background = "rgb(${red},${green},${blue})", true`
+    );
     const started = Date.now();
     const shot = await Promise.race([
       chrome.debugger.sendCommand({ tabId: hidden }, "Page.captureScreenshot", {

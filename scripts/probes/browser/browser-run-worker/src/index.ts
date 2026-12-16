@@ -40,6 +40,8 @@ interface DurableObjectStub {
   fetch: (request: Request) => Promise<Response>;
 }
 interface Env {
+  /** Set only by `wrangler dev --var ALL_ROUTES:1`; a deployed copy serves /hold/* alone. */
+  ALL_ROUTES?: string;
   BROWSER: BrowserRun;
   HOLDER: {
     get: (id: unknown) => DurableObjectStub;
@@ -298,6 +300,7 @@ async function guardrails(env: Env): Promise<Json> {
         page,
         FETCH_TEST("https://example.org/")
       );
+      const afterFetch = [...network];
       const webSocket = await evaluate(cdp, page, WS_TEST(ECHO));
       const other = await openPage(cdp);
       await cdp.send("Network.enable", {}, other);
@@ -314,6 +317,7 @@ async function guardrails(env: Env): Promise<Json> {
         )
       );
       return {
+        afterFetch,
         allowed,
         blockedNavigation,
         blockedPage,
@@ -387,10 +391,17 @@ async function popupOnce(env: Env, level: "browser" | "target"): Promise<Json> {
         popupSession
       );
     }
+    // Hold the popup un-resumed for a while: a request seen now left (or
+    // would have left) before the engine let the target run.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    const beforeResume = [...pausedUrls];
     await cdp.send("Runtime.runIfWaitingForDebugger", {}, popupSession);
     await new Promise((resolve) => setTimeout(resolve, 4000));
     return {
       documentPaused: pausedUrls.some((entry) => entry.endsWith(popupUrl)),
+      documentPausedBeforeResume: beforeResume.some((entry) =>
+        entry.endsWith(popupUrl)
+      ),
       pausedUrls: pausedUrls.slice(0, 10),
       popupUrl,
       targetUrlAtAttach: (params.targetInfo as { url?: string }).url,
@@ -713,6 +724,9 @@ export default {
     const path = new URL(request.url).pathname;
     if (path.startsWith("/hold/")) {
       return await env.HOLDER.get(env.HOLDER.idFromName("hold")).fetch(request);
+    }
+    if (env.ALL_ROUTES !== "1") {
+      return new Response("not found", { status: 404 });
     }
     try {
       return Response.json(await route(request, env));

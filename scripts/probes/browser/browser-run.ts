@@ -15,9 +15,14 @@
 // `wrangler dev --remote` cannot host Durable Objects, so the Durable Object
 // hold across a break needs the Worker deployed:
 //
-//   cd scripts/probes/browser/browser-run-worker && bunx wrangler deploy
-//   bun scripts/probes/browser/browser-run.ts --deployed https://agentum-bc0-browser-probe.<subdomain>.workers.dev
-//   cd scripts/probes/browser/browser-run-worker && bunx wrangler delete
+//   cd scripts/probes/browser/browser-run-worker
+//   CLOUDFLARE_ACCOUNT_ID=<id> ../../../../apps/web/node_modules/.bin/wrangler deploy
+//   cd - && bun scripts/probes/browser/browser-run.ts --deployed https://agentum-bc0-browser-probe.<subdomain>.workers.dev
+//   cd scripts/probes/browser/browser-run-worker
+//   CLOUDFLARE_ACCOUNT_ID=<id> ../../../../apps/web/node_modules/.bin/wrangler delete
+//
+// A deployed copy serves only /hold/*: the other routes need the ALL_ROUTES
+// var, which only `wrangler dev` here sets.
 //
 // The Live View link is a bearer credential: it is never printed or saved.
 import { existsSync, readFileSync } from "node:fs";
@@ -47,7 +52,7 @@ const IDLE_MS = 600_000;
 const ACCOUNT_LINE = /^CLOUDFLARE_ACCOUNT_ID=(.+)$/m;
 const TRAILING_SLASH = /\/$/;
 const DEPLOY_STEPS =
-  "deploy browser-run-worker with `bunx wrangler deploy`, run this script with --deployed <url>, then `bunx wrangler delete`";
+  "deploy browser-run-worker with apps/web's wrangler, run this script with --deployed <url>, then delete the Worker (see the header of browser-run.ts)";
 
 type Json = Record<string, unknown>;
 
@@ -108,11 +113,13 @@ function judgeGuardrails(result: Json): void {
   }
   const strict = result.strict as Json;
   const control = result.control as Json;
-  const network = (strict.network ?? []) as string[];
+  const afterFetch = (strict.afterFetch ?? []) as string[];
   const navigationBlocked = String(strict.blockedPage).includes("guardrails");
-  const subresourceBlocked =
-    network.filter((line) => line.startsWith("403 https://example.org"))
-      .length >= 2;
+  // Judged on the network log taken right after fetch(), before the blocked
+  // navigation, so only the subresource can account for it.
+  const subresourceBlocked = afterFetch.some((line) =>
+    line.startsWith("403 https://example.org")
+  );
   const ok = strict.allowed === "loaded" && navigationBlocked;
   report({
     evidence: result,
@@ -151,13 +158,21 @@ function judgePopup(result: Json): void {
   const browser = result.browserFetch as Json;
   const ok =
     target.waitingForDebugger === true && target.documentPaused === true;
+  let browserLevel = "Fetch on the browser connection missed it too";
+  if (browser.documentPausedBeforeResume === true) {
+    browserLevel =
+      "Fetch on the browser connection paused it while the popup was still held, so the request leaves before resume and only browser-level Fetch stops it";
+  } else if (browser.documentPaused === true) {
+    browserLevel =
+      "Fetch on the browser connection paused it, but only after resume";
+  }
   report({
     evidence: result,
     id: IDS.popup,
     status: ok ? "pass" : "fail",
     summary: ok
       ? "the popup is held at start and its document request reaches the engine's Fetch before it leaves"
-      : `the popup is held at start (waitingForDebugger ${String(target.waitingForDebugger)}) but Fetch installed on the popup's own session missed its document request; Fetch on the browser connection ${browser.documentPaused === true ? "did catch it" : "missed it too"}`,
+      : `the popup is held at start (waitingForDebugger ${String(target.waitingForDebugger)}) but Fetch installed on the popup's own session missed its document request; ${browserLevel}`,
   });
 }
 
@@ -303,6 +318,8 @@ async function startWrangler(
       String(port),
       "--inspector-port",
       String(inspector),
+      "--var",
+      "ALL_ROUTES:1",
     ],
     {
       cwd: WORKER_DIR,
@@ -345,14 +362,8 @@ async function main(): Promise<void> {
     return;
   }
   const wrangler = await startWrangler(account);
-  const before = await call(wrangler.base, "/limits");
-  const known = new Set(
-    (
-      ((before.limits as Json | undefined)?.activeSessions ?? []) as {
-        id: string;
-      }[]
-    ).map((s) => s.id)
-  );
+  const limits = await call(wrangler.base, "/limits");
+  console.log(`Browser Run limits: ${JSON.stringify(limits.limits)}`);
   try {
     const hold = call(wrangler.base, `/hold-inline?idleMs=${IDLE_MS}`);
     await sleep(5000);
@@ -363,14 +374,6 @@ async function main(): Promise<void> {
     console.log("waiting for the 10-minute idle hold");
     judgeHoldInline(await hold);
   } finally {
-    // Close any session this run left behind, never one that was there before.
-    const after = await call(wrangler.base, "/limits");
-    const sessions = ((after.limits as Json | undefined)?.activeSessions ??
-      []) as { id: string }[];
-    for (const session of sessions.filter((s) => !known.has(s.id))) {
-      // biome-ignore lint/performance/noAwaitInLoops: a handful of sessions at most
-      await call(wrangler.base, "/liveview/close", { sessionId: session.id });
-    }
     wrangler.stop();
   }
 }

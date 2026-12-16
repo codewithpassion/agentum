@@ -98,7 +98,7 @@ function fixtures(uploadName: string) {
           });
         case "/capture":
           return html(
-            `<style>html,body{margin:0;height:100%;background:rgb(${CAPTURE_COLOR.join(",")})}</style>hidden tab`
+            "<style>html,body{margin:0;height:100%;background:rgb(0,128,255)}</style>hidden tab"
           );
         case "/front":
           return html(
@@ -365,7 +365,7 @@ const CHECKS: [
           colorMatches &&
           !result.timedOut,
         passed:
-          "Page.captureScreenshot through chrome.debugger captures a background tab's own content",
+          "Page.captureScreenshot through chrome.debugger captures a background tab, including a repaint made while hidden",
       };
     },
   ],
