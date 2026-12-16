@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { agents, browserSessions } from "./schema/agents.ts";
+import { agents } from "./schema/agents.ts";
 import {
   artifactEndpoints,
   artifactGrants,
@@ -12,6 +12,7 @@ import {
   artifactViewSalts,
   artifactViews,
 } from "./schema/artifacts.ts";
+import { browserStates, browserStateVersions } from "./schema/browser.ts";
 import {
   agentLibraryAccess,
   libraryConflicts,
@@ -605,25 +606,65 @@ test("a computer must exist, and several agents may share one", () => {
   ).toHaveLength(2);
 });
 
-test("a browser session belongs to an agent and goes with it", () => {
+test("a browser state is one per conversation and backend, and goes with its conversation", () => {
   const db = migrated();
   db.insert(workspaces).values(workspace("w1")).run();
-  const session = {
+  db.insert(agents).values(agent("a1", "w1")).run();
+  const state = {
     agentId: "a1",
-    sessionId: "s1",
+    backend: "browser_run" as const,
+    conversationId: "s1",
+    createdAt: NOW,
+    expiresAt: NOW,
+    id: "bs1",
+    lastCallAt: NOW,
+    location: "browser_run" as const,
+    mode: "private" as const,
     updatedAt: NOW,
     workspaceId: "w1",
   };
-  expect(() => db.insert(browserSessions).values(session).run()).toThrow(
+  expect(() => db.insert(browserStates).values(state).run()).toThrow(
     "FOREIGN KEY constraint failed"
   );
-  db.insert(agents).values(agent("a1", "w1")).run();
-  db.insert(browserSessions).values(session).run();
-  expect(() => db.insert(browserSessions).values(session).run()).toThrow(
-    "UNIQUE constraint failed"
-  );
-  db.delete(agents).where(eq(agents.id, "a1")).run();
-  expect(db.select().from(browserSessions).all()).toHaveLength(0);
+  db.insert(sessions)
+    .values({
+      actorId: "u1",
+      actorKind: "user",
+      agentId: "a1",
+      createdAt: NOW,
+      id: "s1",
+      origin: "ui",
+      workspaceId: "w1",
+    })
+    .run();
+  db.insert(browserStates).values(state).run();
+  expect(() =>
+    db
+      .insert(browserStates)
+      .values({ ...state, id: "bs2" })
+      .run()
+  ).toThrow("UNIQUE constraint failed");
+  db.insert(browserStates)
+    .values({ ...state, backend: "vm", id: "bs3", location: "vm" })
+    .run();
+  db.insert(browserStateVersions)
+    .values({
+      byteSize: 1,
+      createdAt: NOW,
+      generation: 0,
+      keyFingerprint: "k",
+      r2Key: "r",
+      sha256: "s",
+      stateId: "bs1",
+      status: "pending",
+      version: 1,
+      workspaceId: "w1",
+      wrappedKey: "w",
+    })
+    .run();
+  db.delete(sessions).where(eq(sessions.id, "s1")).run();
+  expect(db.select().from(browserStates).all()).toHaveLength(0);
+  expect(db.select().from(browserStateVersions).all()).toHaveLength(0);
 });
 
 test("an enrol token can name a machine to add the computer role to", () => {

@@ -85,18 +85,3 @@ export const agents = sqliteTable(
       .where(sql`${t.computerMachineId} is not null`),
   ]
 );
-
-/**
- * The one Browser Run session an agent has open, if any. A stale row is normal:
- * Browser Run closes an idle session and the next call launches a new one.
- */
-export const browserSessions = sqliteTable("browser_sessions", {
-  agentId: text("agent_id")
-    .primaryKey()
-    .references(() => agents.id, { onDelete: "cascade" }),
-  // Where the session was last left, for the status line.
-  currentUrl: text("current_url"),
-  sessionId: text("session_id").notNull(),
-  updatedAt: text("updated_at").notNull(),
-  workspaceId: workspaceId().references(() => workspaces.id),
-});
