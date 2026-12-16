@@ -3,10 +3,12 @@ import { agents } from "@repo/db/schema/agents";
 import { agentConnectors, connectors } from "@repo/db/schema/connectors";
 import { machines } from "@repo/db/schema/machines";
 import { agentToolRules } from "@repo/db/schema/tool-rules";
+import { browserEnabled } from "@repo/protocol/browser";
 import { effectiveAskKeys } from "@repo/protocol/requests";
 import { and, asc, eq } from "drizzle-orm";
 import {
   ASK_BY_DEFAULT,
+  BROWSER_ASK_BY_DEFAULT,
   gateableActions,
   levelAsks,
 } from "../agent-profile/ask-before.ts";
@@ -81,6 +83,46 @@ export const desktopAsksByDefault = async (
 };
 
 /**
+ * The browser tools that ask whatever the level says (ask default "yes"),
+ * for an agent whose browser is on. Empty for any other agent.
+ */
+export const browserAsksByDefault = async (
+  db: Database,
+  agent: { id: string; workspaceId: string }
+): Promise<ReadonlySet<string>> => {
+  const [row] = await db
+    .select({ runtimeConfig: agents.runtimeConfig })
+    .from(agents)
+    .where(
+      and(eq(agents.id, agent.id), eq(agents.workspaceId, agent.workspaceId))
+    )
+    .limit(1);
+  try {
+    const parsed: unknown = JSON.parse(row?.runtimeConfig ?? "null");
+    const on =
+      typeof parsed === "object" &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      browserEnabled(parsed as Record<string, unknown>);
+    return on ? BROWSER_ASK_BY_DEFAULT : new Set();
+  } catch {
+    return new Set();
+  }
+};
+
+/** Every action that asks whatever the level says: the desktop's and the browser's. */
+export const asksByDefault = async (
+  db: Database,
+  agent: { id: string; workspaceId: string }
+): Promise<ReadonlySet<string>> => {
+  const [desktop, browser] = await Promise.all([
+    desktopAsksByDefault(db, agent),
+    browserAsksByDefault(db, agent),
+  ]);
+  return new Set([...desktop, ...browser]);
+};
+
+/**
  * The tool keys a run of the agent asks a person about, sorted: the actions its
  * ask level covers, the `ask` rules, and the platform tools their switches cover
  * (`SWITCH_COVERS`). A rule on an action is an override of the level, either way.
@@ -107,7 +149,7 @@ export const askKeysOf = async (
       .select({ mode: agentToolRules.mode, toolKey: agentToolRules.toolKey })
       .from(agentToolRules)
       .where(where),
-    desktopAsksByDefault(db, agent),
+    asksByDefault(db, agent),
   ]);
   const level = row?.level ?? "custom";
   const ruled = new Set(rules.map(({ toolKey }) => toolKey));

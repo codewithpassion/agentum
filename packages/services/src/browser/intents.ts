@@ -1,13 +1,26 @@
 // Intents (docs/v4/browser-control.md, "Approvals and requests" rule 4): what
 // the gate mints when it allows a call that needed a person or an input rule,
-// and the browser service consumes once at dispatch. BC.1 fixes the types and
-// the input digest both sides compute; BC.3 fills mint, consume and void.
+// and the browser service consumes once at dispatch, found by run, tool and
+// the input digest both sides compute.
+//
+// An intent the gate stages while a person is asked waits as `void` with its
+// `request_id` set and no `consumed_at`. Approving that request turns it
+// `live` (`activate`); a deny, an expiry or a cancel leaves it void, so a
+// staged intent never allows anything by itself. Voiding stamps
+// `consumed_at`, so a voided staged intent cannot be activated later.
 
 import type { Database } from "@repo/db";
 import type { Atomic } from "@repo/db/atomic";
+import {
+  consumeBrowserIntentStatement,
+  findLiveBrowserIntent,
+} from "@repo/db/browser";
+import { browserIntents } from "@repo/db/schema/browser";
 import type { BrowserIntentKind } from "@repo/db/shared";
+import { and, eq, inArray, isNull, or } from "drizzle-orm";
+import { ulid } from "ulidx";
+import { encryptSecret, importSecretsKey } from "../crypto.ts";
 import type { Clock } from "../runs/types.ts";
-import { NotImplementedError } from "./not-implemented.ts";
 
 /** How long an intent lives after the gate mints it (open item 13). */
 export const INTENT_TTL_MS = 10 * 60 * 1000;
@@ -54,7 +67,15 @@ export interface MintIntentInput {
   workspaceId: string;
 }
 
+/** The tool key a late-discovery intent carries: it is bound to run and origin, not to a tool. */
+export const LATE_ORIGIN_TOOL_KEY = "late_origin";
+
 export interface BrowserIntents {
+  /** Turns the intents staged for an approved request live, with a fresh expiry. Answers how many. */
+  activate: (input: {
+    requestId: string;
+    workspaceId: string;
+  }) => Promise<number>;
   /** Consumes the oldest live intent for this run, tool and input atomically, or answers null. */
   consume: (input: {
     input: unknown;
@@ -62,27 +83,228 @@ export interface BrowserIntents {
     toolKey: string;
     workspaceId: string;
   }) => Promise<{ intentId: string } | null>;
-  mint: (input: MintIntentInput) => Promise<{ intentId: string }>;
-  /** Voids live intents whose tab or document no longer exists, or every live intent of a run. */
-  void: (input: {
-    documentId?: string;
+  /** Consumes a live late-discovery approval for this run and origin, or answers null. */
+  consumeOrigin: (input: {
+    origin: string;
     runId: string;
+    workspaceId: string;
+  }) => Promise<{ intentId: string } | null>;
+  /** A live intent, usable at once. */
+  mint: (input: MintIntentInput) => Promise<{ intentId: string }>;
+  /** An intent that waits on `input.requestId` and turns live only when a person approves it. */
+  stage: (
+    input: MintIntentInput & { requestId: string }
+  ) => Promise<{ intentId: string }>;
+  /**
+   * The pending requests staged intents of these runs wait on, by request.
+   * The gate uses it to combine waits for the same run, tool and digest.
+   */
+  stagedRequests: (input: {
+    inputDigest: string;
+    runId: string;
+    toolKey: string;
+    workspaceId: string;
+  }) => Promise<string[]>;
+  /**
+   * Voids live and staged intents of a run or a conversation, or only those
+   * on a tab or document that no longer exists, or every one waiting on
+   * these requests.
+   */
+  void: (input: {
+    conversationId?: string;
+    documentId?: string;
+    requestIds?: readonly string[];
+    runId?: string;
     tabId?: string;
     workspaceId: string;
   }) => Promise<number>;
+  /** The requests staged intents of a conversation wait on. */
+  waitingRequests: (input: {
+    conversationId: string;
+    workspaceId: string;
+  }) => Promise<string[]>;
 }
 
-export const createBrowserIntents = (_deps: {
+export const createBrowserIntents = ({
+  clock,
+  db,
+  secretsKey,
+}: {
   atomic: Atomic;
   clock: Pick<Clock, "now">;
   db: Database;
   secretsKey: string | undefined;
 }): BrowserIntents => {
-  const todo = (what: string) => () =>
-    Promise.reject(new NotImplementedError(`browser intents ${what}`, "BC.3"));
+  let key: Promise<CryptoKey> | undefined;
+  const sealEffect = async (
+    id: string,
+    workspaceId: string,
+    effect: MintIntentInput["effect"]
+  ): Promise<string | null> => {
+    if (!secretsKey) {
+      // No key, no effect at rest: the digest still binds the intent.
+      return null;
+    }
+    key ??= importSecretsKey(secretsKey);
+    return await encryptSecret(
+      await key,
+      { field: "effect", rowId: id, table: "browser_intents", workspaceId },
+      JSON.stringify(effect)
+    );
+  };
+
+  const insert = async (
+    input: MintIntentInput,
+    status: "live" | "void"
+  ): Promise<{ intentId: string }> => {
+    const id = ulid();
+    const now = clock.now();
+    await db.insert(browserIntents).values({
+      consumedAt: null,
+      conversationId: input.conversationId,
+      createdAt: now.toISOString(),
+      documentId: input.documentId,
+      effectEnc: await sealEffect(id, input.workspaceId, input.effect),
+      expiresAt: new Date(now.getTime() + INTENT_TTL_MS).toISOString(),
+      id,
+      inputDigest: await browserInputDigest(input.input),
+      kind: input.kind,
+      requestId: input.requestId,
+      runId: input.runId,
+      status,
+      tabId: input.tabId,
+      toolKey: input.toolKey,
+      workspaceId: input.workspaceId,
+    });
+    return { intentId: id };
+  };
+
+  const consumeBy = async (query: {
+    inputDigest: string;
+    runId: string;
+    toolKey: string;
+    workspaceId: string;
+  }): Promise<{ intentId: string } | null> => {
+    // A lost race moves on to the next live intent; each pass consumes or ends.
+    for (;;) {
+      const now = clock.now().toISOString();
+      // biome-ignore lint/performance/noAwaitInLoops: each pass follows a lost race
+      const found = await findLiveBrowserIntent(db, { ...query, now });
+      if (!found) {
+        return null;
+      }
+      const taken = await consumeBrowserIntentStatement(db, {
+        id: found.id,
+        now,
+        workspaceId: query.workspaceId,
+      });
+      if (taken.length > 0) {
+        return { intentId: found.id };
+      }
+    }
+  };
+
   return {
-    consume: todo("consume"),
-    mint: todo("mint"),
-    void: todo("void"),
+    activate: async ({ requestId, workspaceId }) => {
+      const now = clock.now();
+      const rows = await db
+        .update(browserIntents)
+        .set({
+          expiresAt: new Date(now.getTime() + INTENT_TTL_MS).toISOString(),
+          status: "live",
+        })
+        .where(
+          and(
+            eq(browserIntents.workspaceId, workspaceId),
+            eq(browserIntents.requestId, requestId),
+            eq(browserIntents.status, "void"),
+            isNull(browserIntents.consumedAt)
+          )
+        )
+        .returning({ id: browserIntents.id });
+      return rows.length;
+    },
+    consume: async ({ input, runId, toolKey, workspaceId }) =>
+      consumeBy({
+        inputDigest: await browserInputDigest(input),
+        runId,
+        toolKey,
+        workspaceId,
+      }),
+    consumeOrigin: async ({ origin, runId, workspaceId }) =>
+      consumeBy({
+        inputDigest: await browserInputDigest(origin),
+        runId,
+        toolKey: LATE_ORIGIN_TOOL_KEY,
+        workspaceId,
+      }),
+    mint: (input) => insert(input, "live"),
+    stage: (input) => insert(input, "void"),
+    stagedRequests: async ({ inputDigest, runId, toolKey, workspaceId }) => {
+      const rows = await db
+        .selectDistinct({ requestId: browserIntents.requestId })
+        .from(browserIntents)
+        .where(
+          and(
+            eq(browserIntents.workspaceId, workspaceId),
+            eq(browserIntents.runId, runId),
+            eq(browserIntents.toolKey, toolKey),
+            eq(browserIntents.inputDigest, inputDigest),
+            eq(browserIntents.status, "void"),
+            isNull(browserIntents.consumedAt)
+          )
+        );
+      return rows.flatMap((row) => (row.requestId ? [row.requestId] : []));
+    },
+    void: async ({
+      conversationId,
+      documentId,
+      requestIds,
+      runId,
+      tabId,
+      workspaceId,
+    }) => {
+      if (!(runId || conversationId || requestIds?.length)) {
+        return 0;
+      }
+      const rows = await db
+        .update(browserIntents)
+        .set({ consumedAt: clock.now().toISOString(), status: "void" })
+        .where(
+          and(
+            eq(browserIntents.workspaceId, workspaceId),
+            runId ? eq(browserIntents.runId, runId) : undefined,
+            conversationId
+              ? eq(browserIntents.conversationId, conversationId)
+              : undefined,
+            requestIds?.length
+              ? inArray(browserIntents.requestId, [...requestIds])
+              : undefined,
+            tabId ? eq(browserIntents.tabId, tabId) : undefined,
+            documentId ? eq(browserIntents.documentId, documentId) : undefined,
+            isNull(browserIntents.consumedAt),
+            or(
+              eq(browserIntents.status, "live"),
+              eq(browserIntents.status, "void")
+            )
+          )
+        )
+        .returning({ id: browserIntents.id });
+      return rows.length;
+    },
+    waitingRequests: async ({ conversationId, workspaceId }) => {
+      const rows = await db
+        .selectDistinct({ requestId: browserIntents.requestId })
+        .from(browserIntents)
+        .where(
+          and(
+            eq(browserIntents.workspaceId, workspaceId),
+            eq(browserIntents.conversationId, conversationId),
+            eq(browserIntents.status, "void"),
+            isNull(browserIntents.consumedAt)
+          )
+        );
+      return rows.flatMap((row) => (row.requestId ? [row.requestId] : []));
+    },
   };
 };

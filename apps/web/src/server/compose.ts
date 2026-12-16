@@ -788,12 +788,14 @@ const composeBrowser = ({
   infra,
   library,
   requests,
+  secrets,
 }: {
   db: Database;
   events: EventsService;
   infra: Infra;
   library: LibraryService;
   requests: RequestsService;
+  secrets: SecretsService;
 }) => {
   const objects = infra.browserObjects ?? memoryBrowserObjects();
   const browserStates = createBrowserStateStore({
@@ -843,6 +845,8 @@ const composeBrowser = ({
       db,
       intents: browserIntents,
       requests,
+      secrets,
+      states: browserStates,
     }),
     browserIntents,
     browserSessions,
@@ -1292,6 +1296,13 @@ export const composeWith = ({
   });
   const requests = createRequestsService({
     atomic: infra.atomic,
+    // Its own intents instance: it only turns staged intents live and voids them.
+    browserIntents: createBrowserIntents({
+      atomic: infra.atomic,
+      clock: infra.clock,
+      db,
+      secretsKey: infra.secretsKey,
+    }),
     clock: infra.clock,
     db,
     events,
@@ -1362,7 +1373,7 @@ export const composeWith = ({
     browserSessions,
     browserSettings,
     browserStates,
-  } = composeBrowser({ db, events, infra, library, requests });
+  } = composeBrowser({ db, events, infra, library, requests, secrets });
   // Run ends, agent archive and machine changes end or release a conversation's browser.
   runs.onEvent(browserSessions.onEvent);
   events.onAppend(browserSessions.onEvent);
