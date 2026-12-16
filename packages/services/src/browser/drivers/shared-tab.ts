@@ -9,6 +9,7 @@ import { browserStates } from "@repo/db/schema/browser";
 import type { BrowserError, BrowserToolName } from "@repo/protocol/browser";
 import { and, eq } from "drizzle-orm";
 import { revokeSharedTabGrants } from "../grants.ts";
+import { browserRunPolicy } from "./browser-run.ts";
 import type { DriverContext } from "./context.ts";
 
 const noGrant: BrowserError = {
@@ -57,8 +58,12 @@ export const createSharedTabDriver = ({
   clock,
   db,
   host,
+  intents,
   states,
-}: Pick<DriverContext, "clock" | "db" | "host" | "states">): Driver => {
+}: Pick<
+  DriverContext,
+  "clock" | "db" | "host" | "intents" | "states"
+>): Driver => {
   /** The scope with the machine's profile ID, or null without a live grant at this epoch. */
   const resolve = async (scope: DriverScope): Promise<DriverScope | null> => {
     if (
@@ -144,7 +149,25 @@ export const createSharedTabDriver = ({
       if (!(bound && host)) {
         return { newOrigins: [], outcome: noGrant };
       }
-      const result = await host.execute(bound, command);
+      if (
+        command.tool === "browser_upload" &&
+        !(await host.capabilities(bound)).operations.includes(command.tool)
+      ) {
+        return {
+          newOrigins: [],
+          outcome: {
+            code: "unsupported",
+            message: "This shared tab does not support file uploads.",
+            ok: false,
+          },
+        };
+      }
+      const policy = await browserRunPolicy(
+        { db, intents, states },
+        bound,
+        command
+      );
+      const result = await host.execute(bound, command, policy);
       await revokeIfLost(scope, result.outcome);
       return result;
     },

@@ -1,9 +1,11 @@
 import { beforeEach, expect, test } from "bun:test";
+import type { EngineCommand } from "@repo/browser-engine";
 import { sqliteAtomic } from "@repo/db/atomic";
 import { agents as agentRows } from "@repo/db/schema/agents";
 import { browserStates } from "@repo/db/schema/browser";
 import { machines } from "@repo/db/schema/machines";
 import { runRequests } from "@repo/db/schema/requests";
+import { runs as runRows } from "@repo/db/schema/runs";
 import { workspaces } from "@repo/db/schema/workspaces";
 import { migrated } from "@repo/db/test-db";
 import { createMasker } from "@repo/protocol/masker";
@@ -11,11 +13,14 @@ import { eq } from "drizzle-orm";
 import { createAgentsService } from "../agents.ts";
 import type { EventRecord } from "../events.ts";
 import { createEventsService } from "../events.ts";
+import { memoryLibraryBlobs } from "../library/memory.ts";
+import { createLibraryService } from "../library.ts";
 import { createTakeoverLease } from "../machines/lease.ts";
 import type { MachineRelayPort } from "../machines/types.ts";
 import { createRequestsService } from "../requests.ts";
 import type { RuntimeAdapter } from "../runs/types.ts";
 import { createRunsService } from "../runs.ts";
+import { createSecretsService } from "../secrets.ts";
 import { createTakeoverService } from "../takeover.ts";
 import { SYSTEM_PRINCIPAL as system } from "../workspaces.ts";
 import { createBrowserStateStore } from "./browser-state.ts";
@@ -45,6 +50,9 @@ let requests: ReturnType<typeof createRequestsService>;
 let intents: ReturnType<typeof createBrowserIntents>;
 let gate: ReturnType<typeof createBrowserGate>;
 let api: ReturnType<typeof createBrowserSessions>;
+let secrets: ReturnType<typeof createSecretsService>;
+let library: ReturnType<typeof createLibraryService>;
+let commands: EngineCommand[];
 let calls: string[];
 let takeover: ReturnType<typeof createTakeoverService>;
 let grants: ReturnType<typeof createBrowserGrants>;
@@ -160,11 +168,20 @@ beforeEach(async () => {
     states,
   });
   requests.onBrowserGrant(grants.offer);
+  commands = [];
+  secrets = createSecretsService({ ...deps, events });
+  library = createLibraryService({
+    ...deps,
+    blobs: memoryLibraryBlobs(),
+    events,
+  });
   gate = createBrowserGate({
     clock,
     db,
     intents,
+    library,
     requests,
+    secrets,
     states,
   });
   calls = [];
@@ -183,7 +200,13 @@ beforeEach(async () => {
         capabilities: () =>
           Promise.resolve({
             enforcement: "shared",
-            operations: ["browser_tabs"],
+            operations: [
+              "browser_tabs",
+              "browser_fill_secret",
+              "browser_upload",
+              "browser_new_tab",
+              "browser_close_tab",
+            ],
             popupsAttached: false,
             recording: "idle",
             restore: "restored",
@@ -192,6 +215,7 @@ beforeEach(async () => {
         end: () => Promise.resolve(),
         execute: (_scope, command) => {
           calls.push(command.tool);
+          commands.push(command);
           return Promise.resolve({
             newOrigins: [],
             outcome: { ok: true, tabs: [] },
@@ -209,7 +233,9 @@ beforeEach(async () => {
       },
     },
     intents,
+    library,
     objects,
+    secrets,
     states,
   });
   runs.onEvent(api.onEvent);
@@ -533,4 +559,121 @@ test("a run closing before Grant withdraws the offer and rejects any late attach
   expect(offers.at(-1)).toMatchObject({ requestId, withdraw: true });
   expect(await pressGrant(ready)).toBe(false);
   expect((await state())?.grantEpoch).toBe(0);
+});
+
+test("shared fills require the current scoped env grant and the tab epoch", async () => {
+  const { requestId, runId } = await waitOnGrant();
+  const principal = { agentId, kind: "run", runId, workspaceId: "w1" } as const;
+  const admin = { ...member("u1"), isAdmin: true };
+  const input = { ref: "account", secret: "LOGIN_PASS" };
+  const fill = () =>
+    api.call(principal, { input, tool: "browser_fill_secret" });
+  const ask = () =>
+    gate.evaluate(system, {
+      input,
+      runId,
+      toolKey: "harbourmaster/browser_fill_secret",
+    });
+  const secret = await secrets.create(admin, {
+    mode: "env",
+    name: input.secret,
+    value: "fixture-123456789",
+  });
+  expect((await ask()).action).toBe("deny");
+  await consent(requestId);
+  expect(await pressGrant(offers.at(-1) as GrantOffer)).toBe(true);
+  await secrets.grant(admin, agentId, secret.id);
+  expect((await ask()).action).toBe("deny");
+  await secrets.update(admin, secret.id, { allowedHosts: ["example.com"] });
+  const first = await ask();
+  if (first.action !== "wait") {
+    throw new Error("expected fill approval");
+  }
+  await requests.answer(admin, {
+    answer: { decision: "allow_once" },
+    requestId: first.requestId,
+    via: "web",
+  });
+  await secrets.update(admin, secret.id, { value: "rotated-123456789" });
+  const retry = (await fill()).outcome;
+  if (retry.ok || retry.code !== "approval_required" || !retry.requestId) {
+    throw new Error("rotation must require fresh approval");
+  }
+  await requests.answer(admin, {
+    answer: { decision: "allow_once" },
+    requestId: retry.requestId,
+    via: "web",
+  });
+  await db
+    .update(runRows)
+    .set({ accessScope: JSON.stringify({ secrets: [] }) })
+    .where(eq(runRows.id, runId));
+  expect((await ask()).action).toBe("deny");
+  expect((await fill()).outcome).toMatchObject({ code: "denied" });
+  expect(commands).toHaveLength(0);
+  await db
+    .update(runRows)
+    .set({ accessScope: null })
+    .where(eq(runRows.id, runId));
+  expect((await fill()).outcome.ok).toBe(true);
+  expect(commands[0]).toMatchObject({
+    scope: { grantEpoch: offers.at(-1)?.grantEpoch },
+    secret: {
+      allowedHosts: ["example.com"],
+      name: input.secret,
+      value: "rotated-123456789",
+    },
+  });
+  await secrets.update(admin, secret.id, {
+    mode: "proxy",
+    rules: [
+      {
+        header: "Authorization",
+        host: "example.com",
+        template: "Bearer {value}",
+      },
+    ],
+  });
+  expect((await ask()).action).toBe("deny");
+  expect((await fill()).outcome).toMatchObject({ code: "denied" });
+});
+
+test("shared uploads bind the approved library digest and report one granted tab", async () => {
+  const { requestId, runId } = await waitOnGrant();
+  await consent(requestId);
+  expect(await pressGrant(offers.at(-1) as GrantOffer)).toBe(true);
+  const principal = { agentId, kind: "run", runId, workspaceId: "w1" } as const;
+  expect(
+    (await api.call(principal, { input: {}, tool: "browser_capabilities" }))
+      .outcome
+  ).toMatchObject({
+    limits: { maxTabs: 1 },
+    operations: ["browser_tabs", "browser_fill_secret", "browser_upload"],
+  });
+  const path = "agents/browser/upload.txt";
+  const upload = () =>
+    api.call(principal, {
+      input: { path, ref: "file" },
+      tool: "browser_upload",
+    });
+  expect((await upload()).outcome).toMatchObject({ code: "denied" });
+  const approve = async (text: string) => {
+    await library.write(member("u1"), path, new TextEncoder().encode(text));
+    const result = (await upload()).outcome;
+    if (result.ok || result.code !== "approval_required" || !result.requestId) {
+      throw new Error("expected upload approval");
+    }
+    await requests.answer(member("u1"), {
+      answer: { decision: "allow_once" },
+      requestId: result.requestId,
+      via: "web",
+    });
+  };
+  await approve("first");
+  await approve("replacement");
+  expect(commands).toHaveLength(0);
+  expect((await upload()).outcome.ok).toBe(true);
+  expect(commands[0]?.upload?.bytes).toEqual(
+    new TextEncoder().encode("replacement")
+  );
 });

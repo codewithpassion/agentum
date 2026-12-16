@@ -96,6 +96,8 @@ struct Offer {
     expires_ms: i64,
 }
 struct Grant {
+    // Chrome reads file inputs lazily. Drop on document cleanup or grant end.
+    uploads: HashMap<PathBuf, tempfile::TempDir>,
     run: String,
     generation: u64,
     epoch: u64,
@@ -331,7 +333,7 @@ impl Shared {
         {
             return Err(invalid());
         }
-        let (rx, id, _staged) = {
+        let (rx, id) = {
             let mut s = self.state();
             let link = s.link.as_ref().map(|l| l.id).ok_or_else(offline)?;
             let grant = s
@@ -342,36 +344,40 @@ impl Shared {
             let epoch = grant.epoch;
             let mut command = json!({"operationId":r.operation_id,"deadlineMs":r.deadline_ms,"tool":p["tool"],"input":p["input"],
                 "scope":{"backend":"shared_tab","conversationId":r.conversation_id,"generation":r.generation,"grantEpoch":r.grant_epoch,"runId":r.run_id}});
+            if let Some(policy) = p.get("navigation_policy") {
+                command["navigationPolicy"] = policy.clone();
+            }
             if let Some(secret) = p.get("secret") {
                 command["secret"] = secret.clone();
             }
-            let staged = match p.get("upload") {
-                Some(upload) => {
-                    let (op, key, blob) = s.blobs.remove(&r.profile_id).ok_or_else(invalid)?;
-                    if p["tool"] != "browser_upload"
-                        || op != r.operation_id
-                        || upload["blob_id"] != key
-                        || blob
-                            .sha
-                            .as_deref()
-                            .is_none_or(|sha| upload["sha256"] != sha)
-                    {
-                        return Err(invalid());
-                    }
-                    let dir = tempfile::tempdir_in(&self.root)?;
-                    let path = dir.path().join("upload");
-                    std::fs::write(&path, &blob.data)?;
-                    use base64::{Engine, engine::general_purpose::STANDARD};
-                    command["upload"] = json!({"fileName":upload["fileName"],"mimeType":upload["mimeType"],"sha256":upload["sha256"],"path":path,"bytes_b64":STANDARD.encode(&blob.data)});
-                    Some(dir)
+            if let Some(upload) = p.get("upload") {
+                let (op, key, blob) = s.blobs.remove(&r.profile_id).ok_or_else(invalid)?;
+                if p["tool"] != "browser_upload"
+                    || op != r.operation_id
+                    || upload["blob_id"] != key
+                    || blob
+                        .sha
+                        .as_deref()
+                        .is_none_or(|sha| upload["sha256"] != sha)
+                {
+                    return Err(invalid());
                 }
-                None => None,
-            };
+                let dir = tempfile::tempdir_in(&self.root)?;
+                let path = dir.path().join("upload");
+                std::fs::write(&path, &blob.data)?;
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                command["upload"] = json!({"fileName":upload["fileName"],"mimeType":upload["mimeType"],"sha256":upload["sha256"],"path":path,"bytes_b64":STANDARD.encode(&blob.data)});
+                s.grant
+                    .as_mut()
+                    .ok_or_else(missing)?
+                    .uploads
+                    .insert(path, dir);
+            }
             let id = uuid::Uuid::new_v4().to_string();
             let (tx, rx) = oneshot::channel();
             s.pending.insert(id.clone(), (link, tx));
             s.send(json!({"type":"command","id":id,"epoch":epoch,"command":command}));
-            (rx, id, staged)
+            (rx, id)
         };
         let budget = Duration::from_millis((r.deadline_ms - now()).clamp(0, 120000) as u64);
         match timeout(budget, rx).await {
@@ -411,6 +417,16 @@ impl Shared {
             return;
         }
         match body["type"].as_str() {
+            Some("remove_upload") => {
+                // Only drop a directory we staged for this grant. Never unlink a supplied path.
+                if let Some(g) = s.grant.as_mut()
+                    && g.link == link
+                    && Some(g.epoch) == body["epoch"].as_u64()
+                    && let Some(path) = body["path"].as_str()
+                {
+                    g.uploads.remove(Path::new(path));
+                }
+            }
             Some("result") => {
                 let id = body["id"].as_str().unwrap_or_default();
                 if s.pending.get(id).is_some_and(|(l, _)| *l == link)
@@ -436,6 +452,7 @@ impl Shared {
                 };
                 self.end(&mut s, "tab_replaced", Some("tab_replaced"));
                 s.grant = Some(Grant {
+                    uploads: HashMap::new(),
                     run: o.run.clone(),
                     generation: o.generation,
                     epoch,

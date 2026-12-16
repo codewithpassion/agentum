@@ -43,6 +43,13 @@ export type Offer = z.infer<typeof offerSchema>;
 export const wireCommandSchema = z.object({
   deadlineMs: z.number().int().positive(),
   input: z.record(z.string(), z.json()),
+  navigationPolicy: z
+    .object({
+      approvedOrigins: z.array(z.string()),
+      newDestinations: z.boolean(),
+      visitedOrigins: z.array(z.string()),
+    })
+    .optional(),
   operationId: z.string().min(1).max(96),
   scope: z.object({
     backend: z.literal("shared_tab"),
@@ -118,6 +125,7 @@ export interface WireResult {
 
 export type ExtensionBody =
   | { type: "heartbeat" }
+  | { type: "remove_upload"; epoch: number; path: string }
   | { epoch: number; origin: string; requestId: string; type: "granted" }
   | { epoch: number; reason: GrantEndReason; type: "grant_ended" }
   | { id: string; result: WireResult; type: "result" };

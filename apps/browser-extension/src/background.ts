@@ -205,6 +205,8 @@ async function startGrant(
         }
       },
       origins,
+      removeUpload: (path) =>
+        client.send({ epoch, path, type: "remove_upload" }),
       tabId,
     });
     if (

@@ -58,6 +58,7 @@ import {
   type DriverRegistry,
 } from "./drivers/registry.ts";
 import type { BrowserGate } from "./gate.ts";
+import { allowlistOrigins } from "./grants.ts";
 import { type BrowserIntents, browserIntentDigest } from "./intents.ts";
 import {
   type BrowserMaterialDeps,
@@ -710,7 +711,7 @@ export const createBrowserSessions = (
       limits: {
         maxGifMs: BROWSER_LIMITS.maxGifMs,
         maxScreenshotBytes: BROWSER_LIMITS.maxScreenshotBytes,
-        maxTabs: BROWSER_LIMITS.maxTabs,
+        maxTabs: backend === "shared_tab" ? 1 : BROWSER_LIMITS.maxTabs,
         maxUploadBytes: BROWSER_LIMITS.maxUploadBytes,
       },
       location: settings.location,
@@ -783,6 +784,9 @@ export const createBrowserSessions = (
     };
     // Atomic and single-use: a call that lost the intent to another fails closed.
     const consume = async (command: EngineCommand) => {
+      if (backend === "shared_tab" && grantEpoch !== command.scope.grantEpoch) {
+        throw new Refused(DENIED_NO_INTENT, "no_intent");
+      }
       const current = await material(deps, run, tool, input, true);
       if (JSON.stringify(binding) !== JSON.stringify(current.binding)) {
         throw new Refused(DENIED_NO_INTENT, "no_intent");
@@ -1097,7 +1101,10 @@ export const createBrowserSessions = (
       workspaceId: run.workspaceId,
     });
     const row = await claim(opened, run.id, settings.machineId);
-    const allowedOrigins = browserRunAllowedHosts(agentId, config) ?? [];
+    const allowedOrigins =
+      backend === "shared_tab"
+        ? allowlistOrigins(settings.allowedHosts)
+        : (browserRunAllowedHosts(agentId, config) ?? []);
     if (settings.allowedHosts.length && !allowedOrigins.length) {
       throw new Refused(DENIED_AGENT, "browser_off");
     }
