@@ -4,6 +4,7 @@ import {
   type CdpEvent,
   createEngine,
   type EngineCommand,
+  SAVED_STATE_FORMAT,
   TRANSPORT_CLOSED,
 } from "./index.ts";
 
@@ -548,3 +549,37 @@ test.each(["allow", "approval"] as const)(
     }
   }
 );
+
+test("a restore that loses the browser fails as session_lost, not as a partial restore", async () => {
+  let listener: (event: CdpEvent) => void = () => undefined;
+  const engine = createEngine(
+    {
+      on(fn) {
+        listener = fn;
+        return () => undefined;
+      },
+      send(method) {
+        if (method === "Storage.setCookies") {
+          // A renderer crash while restoring, as on a VM supervisor that just started.
+          listener({ method: "Inspector.targetCrashed", params: {} });
+        }
+        return Promise.resolve({});
+      },
+    },
+    { clock: { now: () => 0 }, destination: () => "allow", id: () => "id" }
+  );
+  await engine.start();
+  await expect(
+    engine.restoreState({
+      cookies: [],
+      currentTab: null,
+      format: SAVED_STATE_FORMAT,
+      origins: [
+        { indexedDB: [], localStorage: [], origin: "https://a.example" },
+      ],
+      tabs: [],
+      trimmed: 0,
+      visitedOrigins: ["https://a.example"],
+    })
+  ).rejects.toMatchObject({ outcome: { code: "session_lost" } });
+});
