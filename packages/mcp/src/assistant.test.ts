@@ -37,6 +37,7 @@ test("assistant tools admit member management and admin secret cards only", () =
       "create_trigger",
       "set_trigger_enabled",
       "delete_connector",
+      "request_human_takeover",
     ]) {
       expect(names).not.toContain(name);
     }

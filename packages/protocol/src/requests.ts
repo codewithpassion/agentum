@@ -14,6 +14,7 @@ import {
   type RequestKind,
 } from "@repo/db/shared";
 import { z } from "zod";
+import { TAKEOVER_TARGET_KINDS } from "./browser.ts";
 import { PLATFORM_KEY } from "./server-keys.ts";
 
 /** Most UTF-8 bytes in an approval's tool input once serialised. */
@@ -299,6 +300,12 @@ export const REQUEST_TAKEOVER_TOOL = {
     additionalProperties: false,
     properties: {
       reason: { minLength: 1, type: "string" },
+      target: {
+        description:
+          "What to hand over: the computer (the default) or the agent's browser.",
+        enum: TAKEOVER_TARGET_KINDS,
+        type: "string",
+      },
     },
     required: ["reason"],
     type: "object",

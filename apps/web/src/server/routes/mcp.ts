@@ -36,6 +36,7 @@ import {
   resolveRunBrowser,
   resolveRunComputer,
   resolveRunFiles,
+  resolveRunTakeover,
 } from "../mcp/ports.ts";
 import {
   authenticateBearer,
@@ -493,6 +494,8 @@ export const mcpRoutes = ({
     const computer = await resolveRunComputer(composed.services, principal);
     // The browser is on for every run unless its agent's map unplugged it.
     const browser = await resolveRunBrowser(composed.services, principal);
+    // A machine run's hook asks the gate for a takeover of its browser.
+    const takeover = await resolveRunTakeover(composed.services, principal);
     // One file world per runtime: no second shell, and no second library on a synced disk.
     const files = await resolveRunFiles(
       composed.services,
@@ -548,6 +551,7 @@ export const mcpRoutes = ({
           mail: hasMailbox,
           qa: true,
           readOnly: isReadOnly(principal),
+          takeover,
           teamRoom,
         }),
       options

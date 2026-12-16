@@ -1420,6 +1420,7 @@ export const composeWith = ({
   }
   const managed = createManagedService({
     atomic: infra.atomic,
+    browserGate,
     clock: infra.clock,
     db,
     desktopScreenshot: async (machineId, run) => {

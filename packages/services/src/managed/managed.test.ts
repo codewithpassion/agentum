@@ -11,6 +11,7 @@ import {
   managedSkills,
   managedSkillVersions,
 } from "@repo/db/schema/managed";
+import { runRequests } from "@repo/db/schema/requests";
 import { runs as runRows } from "@repo/db/schema/runs";
 import { slackApps } from "@repo/db/schema/slack";
 import { teams } from "@repo/db/schema/teams";
@@ -22,6 +23,8 @@ import {
   QUESTION_TTL_MS,
 } from "@repo/db/shared";
 import { migrated } from "@repo/db/test-db";
+import { BROWSER_GATEABLE_TOOLS } from "@repo/protocol/browser";
+import type { GateRequest } from "@repo/protocol/browser-gate";
 import { asc, eq } from "drizzle-orm";
 import {
   ARTIFACT_INSTRUCTIONS,
@@ -144,6 +147,8 @@ class FakeGateway implements ManagedGateway {
   }[] = [];
   /** Whether each registration or sync asked for the desktop tools. */
   desktopsSent: boolean[] = [];
+  /** Whether each registration or sync asked for the takeover tool without a desktop. */
+  takeoversSent: boolean[] = [];
   /** Fails the next `confirmTool`, once. */
   confirmFailure: Error | null = null;
   credentials: { token: string; url: string; vaultId: string }[] = [];
@@ -432,6 +437,7 @@ class FakeGateway implements ManagedGateway {
     askKeys: readonly string[];
     desktop?: boolean;
     effort?: EffortLevel;
+    takeover?: boolean;
     instructions: string;
     mcpServers: readonly { name: string; url: string }[];
     model: string;
@@ -442,6 +448,7 @@ class FakeGateway implements ManagedGateway {
     this.agentSeq += 1;
     this.askKeysSent.push(input.askKeys);
     this.desktopsSent.push(input.desktop === true);
+    this.takeoversSent.push(input.takeover === true);
     this.registered.push({
       effort: input.effort,
       instructions: input.instructions,
@@ -468,12 +475,14 @@ class FakeGateway implements ManagedGateway {
     askKeys: readonly string[];
     desktop?: boolean;
     effort?: EffortLevel;
+    takeover?: boolean;
     skills: readonly SkillRef[];
     system: string;
   }) {
     this.synced.push(input.anthropicAgentId);
     this.askKeysSent.push(input.askKeys);
     this.desktopsSent.push(input.desktop === true);
+    this.takeoversSent.push(input.takeover === true);
     this.syncedAgents.push({
       effort: input.effort,
       skills: input.skills,
@@ -548,6 +557,54 @@ const skillsSource = () => ({
     ),
 });
 
+/** The platform's browser tools that can need a person: they always ask while the browser is on. */
+const BROWSER_ASKS = BROWSER_GATEABLE_TOOLS.map(
+  (tool) => `harbourmaster/${tool}`
+);
+const withBrowserAsks = (ruleKeys: readonly string[]) =>
+  [...new Set([...ruleKeys, ...BROWSER_ASKS])].sort();
+
+/** What the managed service asked the gate, in order. */
+let gateCalls: GateRequest[];
+
+/**
+ * The server's gate as these tests need it, over the real requests service:
+ * a takeover opens a takeover, a ruled tool opens an approval, and any other
+ * call is allowed. Tests that need another decision pass their own gate.
+ */
+const fakeBrowserGate = (): ManagedServiceOptions["browserGate"] => ({
+  evaluate: async (principal, request) => {
+    gateCalls.push(request);
+    const toolUseId = request.toolUseId ?? "";
+    if (request.kind === "custom_tool") {
+      const { reason } = request.input as { reason: string };
+      const opened = await requests.open(principal, {
+        kind: "takeover",
+        reason,
+        runId: request.runId,
+        toolUseId,
+      });
+      return { action: "wait", requestId: opened.id, requestKind: "takeover" };
+    }
+    const ruled = await requests.needsApproval(principal, {
+      runId: request.runId,
+      toolKey: request.toolKey,
+    });
+    if (!ruled) {
+      return { action: "allow" };
+    }
+    const opened = await requests.open(principal, {
+      input: (request.input ?? {}) as Record<string, unknown>,
+      kind: "approval",
+      runId: request.runId,
+      toolKey: request.toolKey,
+      toolName: request.toolKey,
+      toolUseId,
+    });
+    return { action: "wait", requestId: opened.id, requestKind: "approval" };
+  },
+});
+
 const buildManaged = (
   publicBaseUrl: string,
   extra: Partial<ManagedServiceOptions> = {}
@@ -561,6 +618,7 @@ const buildManaged = (
   });
   return createManagedService({
     atomic: sqliteAtomic(db),
+    browserGate: fakeBrowserGate(),
     clock,
     db,
     desktopScreenshot: desktopShot,
@@ -664,6 +722,7 @@ beforeEach(async () => {
   db = migrated();
   nowMs = Date.parse(START);
   gateway = new FakeGateway();
+  gateCalls = [];
   kicks = [];
   cancels = [];
   hasKey = true;
@@ -2026,7 +2085,11 @@ describe("approvals and questions", () => {
   test("always allow sends allow, and the next sync clears the rule from the toolset", async () => {
     const { runId } = await blockedOnBash();
     expect(gateway.askKeysSent).toEqual([
-      ["bash", "harbourmaster/bash", "harbourmaster/computer_exec"],
+      withBrowserAsks([
+        "bash",
+        "harbourmaster/bash",
+        "harbourmaster/computer_exec",
+      ]),
     ]);
     await answerApproval("always_allow");
 
@@ -2045,7 +2108,7 @@ describe("approvals and questions", () => {
     await managed.step(next.runId);
 
     expect(gateway.synced).toEqual(["agent_1"]);
-    expect(gateway.askKeysSent.at(-1)).toEqual([]);
+    expect(gateway.askKeysSent.at(-1)).toEqual(withBrowserAsks([]));
   });
 
   test("a failed send is given back and sent on the next step", async () => {
@@ -2153,7 +2216,9 @@ describe("approvals and questions", () => {
 
     await managed.step(runId);
 
-    expect(gateway.askKeysSent).toEqual([["harbourmaster/post_message"]]);
+    expect(gateway.askKeysSent).toEqual([
+      withBrowserAsks(["harbourmaster/post_message"]),
+    ]);
     expect(await pending()).toMatchObject([
       {
         toolKey: "harbourmaster/post_message",
@@ -2270,12 +2335,12 @@ describe("approvals and questions", () => {
     expect(gateway.interrupted).toEqual([]);
   });
 
-  test("a run with no rules still registers its toolsets without asking about any tool", async () => {
+  test("a run with no rules still registers its toolsets, asking only about the gateable browser tools", async () => {
     const { runId } = await start(dom);
 
     await drive(runId);
 
-    expect(gateway.askKeysSent).toEqual([[]]);
+    expect(gateway.askKeysSent).toEqual([withBrowserAsks([])]);
     expect(runRow(runId)?.status).toBe("done");
   });
 
@@ -2303,7 +2368,7 @@ describe("approvals and questions", () => {
 
     await drive(runId);
 
-    expect(gateway.askKeysSent.at(-1)).toEqual(["read"]);
+    expect(gateway.askKeysSent.at(-1)).toEqual(withBrowserAsks(["read"]));
   });
 
   test("a step that fails while opening the request reads the idle again", async () => {
@@ -2953,6 +3018,8 @@ describe("the agent's computer", () => {
   });
 
   test("a takeover the agent cannot have becomes a text result, not a failed run", async () => {
+    // No computer, and no browser a person could take over.
+    await agents.update(dom, agentId, { runtimeConfig: { browser: false } });
     const { runId } = await callTool("request_human_takeover", {
       reason: "log in",
     });
@@ -3372,5 +3439,263 @@ describe("a run's usage", () => {
       .all();
     expect(after).toMatchObject({ pausedReason: "spend_cap" });
     expect(after?.pausedAt).not.toBeNull();
+  });
+});
+
+describe("the browser gate", () => {
+  const NAVIGATE = { url: "https://example.test/login" };
+
+  /** Starts a run whose first turn holds a platform browser call for confirmation. */
+  const blockedOnBrowser = async (
+    tool = "browser_navigate",
+    id = "evt_nav"
+  ) => {
+    const run = await start(dom);
+    gateway.turns = [
+      [
+        gateway.running(),
+        gateway.serverCall("harbourmaster", tool, NAVIGATE, id),
+        gateway.blockedOn(id),
+      ],
+      [gateway.running()],
+    ];
+    return run;
+  };
+
+  /** A pending tab grant for the call, as the server's gate would open it. */
+  const seedGrant = (runId: string, toolUseId: string) => {
+    const run = runRow(runId);
+    const id = `req_grant_${toolUseId}`;
+    db.insert(runRequests)
+      .values({
+        agentId: run?.agentId ?? "",
+        createdAt: START,
+        display: JSON.stringify({
+          allowedOrigins: [],
+          conversationId: run?.sessionId ?? "",
+          machineId: "m1",
+          pairingCode: "ABCD",
+          reason: "Share a tab",
+        }),
+        expiresAt: "2026-10-18T10:00:00.000Z",
+        id,
+        kind: "browser_grant",
+        runId,
+        sessionId: run?.sessionId ?? "",
+        status: "pending",
+        toolKey: "harbourmaster/browser_navigate",
+        toolName: "harbourmaster/browser_navigate",
+        toolUseId,
+        workspaceId: WORKSPACE,
+      })
+      .run();
+    return id;
+  };
+
+  const answerGrant = (id: string, granted: boolean) =>
+    db
+      .update(runRequests)
+      .set({
+        answer: JSON.stringify(
+          granted ? { granted } : { granted, note: "Not now." }
+        ),
+        answeredAt: START,
+        status: "answered",
+      })
+      .where(eq(runRequests.id, id))
+      .run();
+
+  test("the gateable browser tools are sent to ask about, and none once the browser is unplugged", async () => {
+    await finishRun();
+    expect(gateway.askKeysSent.at(-1)).toEqual(withBrowserAsks([]));
+    expect(BROWSER_ASKS).toContain("harbourmaster/browser_navigate");
+
+    await agents.update(dom, agentId, { runtimeConfig: { browser: false } });
+    await finishRun();
+
+    expect(gateway.askKeysSent.at(-1)).toEqual([]);
+  });
+
+  test("a held call the gate allows is confirmed at once with the call's input", async () => {
+    const { runId } = await blockedOnBrowser();
+
+    await managed.step(runId);
+
+    expect(gateCalls).toEqual([
+      {
+        input: NAVIGATE,
+        kind: "tool",
+        runId,
+        toolKey: "harbourmaster/browser_navigate",
+        toolUseId: "evt_nav",
+      },
+    ]);
+    expect(gateway.confirmations).toMatchObject([
+      { decision: "allow", toolUseId: "evt_nav" },
+    ]);
+    expect(await requests.listPending(dom)).toEqual([]);
+    expect(runRow(runId)?.status).toBe("running");
+  });
+
+  test("a held call the gate makes wait opens nothing more and waits", async () => {
+    // A browser rule is set only by a member on a browser session.
+    await requests.setRule(
+      {
+        kind: "user",
+        userId: "user_dom",
+        via: "session",
+        workspaceId: WORKSPACE,
+      },
+      { agentId, mode: "ask", toolKey: "harbourmaster/browser_navigate" }
+    );
+    const { runId } = await blockedOnBrowser();
+
+    expect(await managed.step(runId)).toEqual({ next: WAITING_POLL_MS });
+
+    expect(gateway.confirmations).toEqual([]);
+    expect(runRow(runId)?.status).toBe("waiting");
+    expect(await requests.listPending(dom)).toMatchObject([
+      { kind: "approval", toolUseId: "evt_nav" },
+    ]);
+  });
+
+  test("a wait on a request another call opened denies this call at once", async () => {
+    const { runId } = await blockedOnBrowser();
+    managed = buildManaged(BASE, {
+      browserGate: {
+        // The same call made earlier opened the request the gate hands back.
+        evaluate: async (principal, request) => {
+          const other = await requests.open(principal, {
+            input: NAVIGATE,
+            kind: "approval",
+            runId: request.runId,
+            toolKey: request.toolKey,
+            toolName: request.toolKey,
+            toolUseId: "evt_first",
+          });
+          return {
+            action: "wait",
+            requestId: other.id,
+            requestKind: "approval",
+          };
+        },
+      },
+    });
+
+    await managed.step(runId);
+
+    expect(gateway.confirmations).toMatchObject([
+      {
+        decision: "deny",
+        denyMessage: expect.stringContaining("Another call waits"),
+        toolUseId: "evt_nav",
+      },
+    ]);
+  });
+
+  for (const granted of [true, false]) {
+    test(`a tab grant ${granted ? "allows" : "denies"} the held call through confirmTool`, async () => {
+      const { runId } = await blockedOnBrowser();
+      let grantId = "";
+      managed = buildManaged(BASE, {
+        browserGate: {
+          evaluate: (_principal, request) => {
+            grantId = seedGrant(request.runId, request.toolUseId ?? "");
+            return Promise.resolve({
+              action: "wait",
+              requestId: grantId,
+              requestKind: "browser_grant",
+            });
+          },
+        },
+      });
+      await managed.step(runId);
+      expect(gateway.confirmations).toEqual([]);
+
+      answerGrant(grantId, granted);
+      await managed.step(runId);
+
+      expect(gateway.customResults).toEqual([]);
+      expect(gateway.confirmations).toMatchObject([
+        granted
+          ? { decision: "allow", denyMessage: undefined, toolUseId: "evt_nav" }
+          : {
+              decision: "deny",
+              denyMessage: "A person declined to share a browser tab. Not now.",
+              toolUseId: "evt_nav",
+            },
+      ]);
+    });
+  }
+
+  /** Starts a run whose first turn calls `request_human_takeover`. */
+  const takeoverCall = async (input: Record<string, unknown>) => {
+    const run = await start(dom);
+    gateway.turns = [
+      [
+        gateway.running(),
+        gateway.customCall("request_human_takeover", input, "evt_take"),
+        gateway.blockedOn("evt_take"),
+      ],
+      [gateway.running()],
+    ];
+    return run;
+  };
+
+  test("an agent whose browser allows takeover gets the takeover tool without a desktop", async () => {
+    await finishRun();
+    await agents.update(dom, agentId, {
+      runtimeConfig: { browser: false },
+    });
+    await finishRun();
+
+    expect(gateway.desktopsSent).toEqual([false, false]);
+    expect(gateway.takeoversSent).toEqual([true, false]);
+  });
+
+  test("request_human_takeover asks the gate as a custom tool, with its target", async () => {
+    const asked: GateRequest[] = [];
+    managed = buildManaged(BASE, {
+      browserGate: {
+        evaluate: (_principal, request) => {
+          asked.push(request);
+          return Promise.reject(
+            new ServiceError("conflict", "No browser session to hand over")
+          );
+        },
+      },
+    });
+    const { runId } = await takeoverCall({
+      reason: "Solve the CAPTCHA.",
+      target: "browser",
+    });
+
+    await managed.step(runId);
+
+    expect(asked).toEqual([
+      {
+        input: { reason: "Solve the CAPTCHA.", target: "browser" },
+        kind: "custom_tool",
+        runId,
+        toolKey: "request_human_takeover",
+        toolUseId: "evt_take",
+      },
+    ]);
+    expect(gateway.customResults).toMatchObject([
+      {
+        text: "No takeover was opened: No browser session to hand over. Go on without the computer or stop and say what you need.",
+        toolUseId: "evt_take",
+      },
+    ]);
+    expect(gateway.confirmations).toEqual([]);
+    expect(runRow(runId)?.status).toBe("running");
+  });
+
+  test("a takeover target that is not one leaves the target out", async () => {
+    const { runId } = await takeoverCall({ reason: "x", target: "vm" });
+
+    await managed.step(runId);
+
+    expect(gateCalls[0]?.input).toEqual({ reason: "x" });
   });
 });

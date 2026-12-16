@@ -457,6 +457,22 @@ describe("registerAgent", () => {
     expect(tools.slice(3)).toEqual(DESKTOP_CUSTOM_TOOLS);
   });
 
+  test("declares only the takeover tool when the browser allows takeover and there is no desktop", async () => {
+    await gateway.registerAgent({
+      askKeys: [],
+      instructions: "be helpful",
+      mcpServers: [],
+      model: AGENT_MODEL,
+      name: "Ada",
+      skills: [],
+      system: "be helpful",
+      takeover: true,
+    });
+
+    const tools = created.at(-1)?.tools as { name?: string }[];
+    expect(tools.slice(3)).toEqual(DESKTOP_CUSTOM_TOOLS.slice(1));
+  });
+
   test("declares neither desktop tool without a desktop", async () => {
     await gateway.registerAgent({
       askKeys: [],
