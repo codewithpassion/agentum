@@ -336,3 +336,21 @@ The reviews left these open. Dom can overturn any of them.
 12. Snapshot defaults to `ax`. Selectors are CSS only.
 13. A shared-tab grant needs both a member's answer in Needs you and a local gesture in Chrome.
 14. The VM browser is unavailable if Chromium's sandbox cannot start. There is no `--no-sandbox` fallback.
+
+## Open items from council round 3
+
+All three reviewers rated revision 4 buildable (`docs/reviews/browser-control-council-{opus,astra,gemini}-r3.md`). They raised important items a builder settles in the task files. The phase each belongs to is in brackets.
+
+1. **Durable Object lifetime.** An outbound WebSocket keeps the object alive for at most 15 minutes from when the connection opened, not from the last call. Add a 60-second heartbeat alarm that also pings over CDP, so a break or a long approval keeps control and the session (Opus, Gemini, Astra) [B3].
+2. **Waits that outlive the browser.** A pending takeover or approval can outlast control and the session. Define what happens to the wait when either is lost (Astra) [B2, B3].
+3. **Control on child targets.** Apply `Target.setAutoAttach` recursively on every child session, and detect document changes without network traffic (Astra, Gemini, Opus) [B2].
+4. **VM browser token.** The raw token lives only in `VmSession` memory, so an eviction mid-run loses it. Re-mint and re-register it, and let the egress registry hold more than one token hash per run. Bind the token to the actual HTTPS intercept (Opus, Gemini, Astra) [B4].
+5. **VM Chromium flags.** Add the WebRTC proxy flag, and give the default context a proxy too (Opus, Gemini) [B4].
+6. **Gate compatibility.** Keep `required` in the `needs-approval` reply and send the new shape only to clients that set the capability flag, or older binaries deny every tool (Opus). Carry `toolUseId` and `kind` through the gate for managed runs (Gemini) [B2].
+7. **Managed takeover.** Takeover on managed runs is a custom tool, answered with `sendCustomToolResult`, not `confirmTool` (Astra, Gemini) [B2].
+8. **Approvals binding.** Bind approvals to the grant, define how several waits combine, and say how approval summaries name an origin without breaking the "no origin outside a blob" rule (Astra, Opus) [B2].
+9. **Takeover and new destinations.** During a takeover the member's own SSO hops must not hit the new-destination rule. Say which engine handlers stay live during a takeover. Use Live View in `full` mode, because `tab` mode cannot show login popups (Opus) [B3].
+10. **Settings paths.** `agents.changeRuntime` and unrelated agent updates must not restore revoked browser settings or keep a machine opt-in. The runtime config check belongs in `assertAgentPatch`, which knows the current config (Gemini, Astra, Opus) [B2].
+11. **Origins and rotation.** Rewrap `origins_enc` on rotation like the data keys, and bound its size (Gemini, Astra) [B3].
+12. **Sensitive output.** Mark the document sensitive before sending a secret value, not after (Astra) [B8].
+13. **Smaller items.** Guardrails coverage of WebSockets (B1 probe), the native WebSocket upgrade, clipboard clearing after a display takeover, intent expiry, `sessionStorage` lost on hand back, and the VM prompt text. See the minor findings in the three reviews.
