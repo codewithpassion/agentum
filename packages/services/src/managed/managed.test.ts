@@ -23,7 +23,7 @@ import {
   QUESTION_TTL_MS,
 } from "@repo/db/shared";
 import { migrated } from "@repo/db/test-db";
-import { BROWSER_GATEABLE_TOOLS } from "@repo/protocol/browser";
+import { BROWSER_HELD_TOOLS } from "@repo/protocol/browser";
 import type { GateRequest } from "@repo/protocol/browser-gate";
 import { asc, eq, sql } from "drizzle-orm";
 import {
@@ -557,10 +557,8 @@ const skillsSource = () => ({
     ),
 });
 
-/** The platform's browser tools that can need a person: they always ask while the browser is on. */
-const BROWSER_ASKS = BROWSER_GATEABLE_TOOLS.map(
-  (tool) => `harbourmaster/${tool}`
-);
+/** The platform's browser tools a session holds for the gate while the browser is on. */
+const BROWSER_ASKS = BROWSER_HELD_TOOLS.map((tool) => `harbourmaster/${tool}`);
 const withBrowserAsks = (ruleKeys: readonly string[]) =>
   [...new Set([...ruleKeys, ...BROWSER_ASKS])].sort();
 

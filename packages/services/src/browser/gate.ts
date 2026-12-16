@@ -13,6 +13,7 @@ import { findBrowserState } from "@repo/db/browser";
 import { browserStates } from "@repo/db/schema/browser";
 import { runRequests } from "@repo/db/schema/requests";
 import {
+  BROWSER_LIMITS,
   BROWSER_LOCATION_KEY,
   BROWSER_MACHINE_ID_KEY,
   BROWSER_MODE_KEY,
@@ -33,6 +34,7 @@ import {
 import {
   type GateDecision,
   type GateRequest,
+  gateInputFits,
   gateRequestSchema,
 } from "@repo/protocol/browser-gate";
 import { PLATFORM_KEY } from "@repo/protocol/server-keys";
@@ -50,6 +52,7 @@ import type { BrowserStateStore } from "./browser-state.ts";
 import {
   type BrowserIntents,
   browserInputDigest,
+  browserIntentDigest,
   LATE_ORIGIN_TOOL_KEY,
   type MintIntentInput,
 } from "./intents.ts";
@@ -84,6 +87,12 @@ const takeoverInputSchema = z.object({
 });
 
 const NO_REASON = "The agent asked for a takeover without a reason.";
+
+/**
+ * A call whose input can never pass, refused with a reason the agent reads.
+ * `evaluate` turns it into a `deny` so no runtime fails or wedges on it.
+ */
+class GateDenied extends Error {}
 
 /** The agent's browser settings, defaults filled in. */
 const browserSettingsOf = (runtimeConfig: Record<string, unknown>) => {
@@ -230,8 +239,7 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
     if (
       !granted.some((secret) => secret.name === name && secret.hosts.length)
     ) {
-      throw new ServiceError(
-        "invalid",
+      throw new GateDenied(
         "That secret is not granted to this agent for this run, or has no allowed hosts, so it can't be filled in."
       );
     }
@@ -425,8 +433,10 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
       intentBase: {
         conversationId: run.sessionId,
         documentId: null,
-        // Approvals bind to the grant epoch where one exists (open item 8).
-        effect: grantEpoch ? { ...effect, grantEpoch } : effect,
+        effect,
+        // Approvals bind to the live grant epoch through the digest (open
+        // item 8). With no grant yet, the grant's answer binds them.
+        grantEpoch: grantEpoch ? grantEpoch : null,
         input: input ?? null,
         kind: "call" as const,
         runId: run.id,
@@ -461,7 +471,7 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
       : await combinable(
           run,
           request.toolKey,
-          await browserInputDigest(intentBase.input),
+          await browserIntentDigest(intentBase.input, intentBase.grantEpoch),
           toolUseId,
           call.managed
         );
@@ -520,6 +530,33 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
   ): Promise<GateDecision> => {
     const request = gateRequestSchema.parse(raw);
     const run = await requireRun(principal, request.runId);
+    try {
+      return await decide(principal, run, request);
+    } catch (error) {
+      if (error instanceof GateDenied) {
+        return { action: "deny", reason: error.message };
+      }
+      throw error;
+    }
+  };
+
+  const decide = async (
+    principal: Principal,
+    run: RunRecord,
+    request: GateRequest
+  ): Promise<GateDecision> => {
+    const needsInput =
+      TAKEOVER_KEYS.has(request.toolKey) ||
+      browserToolOfKey(request.toolKey) !== null;
+    if (
+      needsInput &&
+      request.input !== undefined &&
+      !gateInputFits(request.input)
+    ) {
+      throw new GateDenied(
+        `The call's input is over ${BROWSER_LIMITS.maxGateInputBytes} bytes, so it can't be checked. Send a smaller input.`
+      );
+    }
     if (TAKEOVER_KEYS.has(request.toolKey)) {
       if (!request.toolUseId) {
         throw new ServiceError("invalid", "A takeover needs its toolUseId");
@@ -609,6 +646,8 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
       conversationId: run.sessionId,
       documentId: null,
       effect: { kind: "navigate", origin: input.origin },
+      // Bound to run and origin only, so `consumeOrigin` finds it.
+      grantEpoch: null,
       input: input.origin,
       kind: "late_origin",
       requestId: opened.id,

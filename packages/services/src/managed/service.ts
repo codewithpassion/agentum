@@ -42,7 +42,9 @@ import {
   workspaceInstructions,
 } from "@repo/protocol/attachments";
 import {
-  BROWSER_GATEABLE_TOOLS,
+  BROWSER_HELD_TOOLS,
+  BROWSER_MODE_KEY,
+  BROWSER_TOOLS,
   browserAllowsTakeover,
   browserEnabled,
   TAKEOVER_TARGET_KINDS,
@@ -381,6 +383,12 @@ const systemOf = (
     .filter((part) => part !== "")
     .join("\n\n");
 
+/** The browser tools a managed session holds for the gate. */
+const heldBrowserTools = (runtimeConfig: Record<string, unknown>) =>
+  runtimeConfig[BROWSER_MODE_KEY] === "shared_tab"
+    ? BROWSER_TOOLS.map((tool) => tool.name)
+    : BROWSER_HELD_TOOLS;
+
 export const createManagedService = ({
   atomic,
   browserGate,
@@ -525,14 +533,17 @@ export const createManagedService = ({
   /**
    * The tool keys the agent's rules ask about, sorted, with the platform tools a switch covers.
    * The browser tools that can need a person always ask while the browser is on, so the gate sees
-   * each call with its input ("Approvals and requests" rule 2).
+   * each call with its input ("Approvals and requests" rule 2). In shared mode every browser tool
+   * can need a person, because a call without a grant asks for one (rule 3).
    */
   const runAskKeys = async (agent: AgentRecord, run: RunRecord) => {
     const result = browserEnabled(agent.runtimeConfig)
       ? [
           ...new Set([
             ...(await askKeysOf(agent)),
-            ...BROWSER_GATEABLE_TOOLS.map((tool) => `${PLATFORM_KEY}/${tool}`),
+            ...heldBrowserTools(agent.runtimeConfig).map(
+              (tool) => `${PLATFORM_KEY}/${tool}`
+            ),
           ]),
         ].sort()
       : await askKeysOf(agent);
@@ -1462,6 +1473,9 @@ export const createManagedService = ({
     if (decision.action === "allow") {
       return await refuse("the gate opened no request");
     }
+    if (decision.action === "deny") {
+      return await refuse(decision.reason);
+    }
     if (!(await waitsOnOwnRequest(decision, tool.id))) {
       return await refuse("another takeover is already waiting");
     }
@@ -1491,6 +1505,15 @@ export const createManagedService = ({
     });
     if (decision.action === "allow") {
       await gateway.confirmTool(anthropicSessionId, tool.id, "allow");
+      return "answered";
+    }
+    if (decision.action === "deny") {
+      await gateway.confirmTool(
+        anthropicSessionId,
+        tool.id,
+        "deny",
+        decision.reason
+      );
       return "answered";
     }
     if (!(await waitsOnOwnRequest(decision, tool.id))) {

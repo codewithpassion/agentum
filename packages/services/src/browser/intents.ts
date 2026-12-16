@@ -53,11 +53,34 @@ export const browserInputDigest = async (input: unknown): Promise<string> => {
   return [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 };
 
+/**
+ * The digest an intent is bound to: the input's, plus the grant epoch in
+ * shared mode, so an approval given under one grant is never used under the
+ * next (open item 8). Gate and dispatch both call this.
+ */
+export const browserIntentDigest = async (
+  input: unknown,
+  grantEpoch: number | null
+): Promise<string> => {
+  const digest = await browserInputDigest(input);
+  return grantEpoch === null ? digest : await bindEpoch(digest, grantEpoch);
+};
+
+/** An input digest bound to a grant epoch. */
+const bindEpoch = async (digest: string, grantEpoch: number) =>
+  await browserInputDigest({ digest, grantEpoch });
+
 /** What an intent allows. `effect` is encrypted at rest; it may name an origin. */
 export interface MintIntentInput {
   conversationId: string;
   documentId: string | null;
   effect: { kind: string; origin?: string };
+  /**
+   * The shared tab's live grant epoch, or null outside shared mode and while
+   * a tab grant is pending: activation then binds it to the epoch the grant
+   * reports, and until then it matches no shared-mode call.
+   */
+  grantEpoch: number | null;
   input: unknown;
   kind: BrowserIntentKind;
   requestId: string | null;
@@ -71,13 +94,23 @@ export interface MintIntentInput {
 export const LATE_ORIGIN_TOOL_KEY = "late_origin";
 
 export interface BrowserIntents {
-  /** Turns the intents staged for an approved request live, with a fresh expiry. Answers how many. */
+  /**
+   * Turns the intents staged for an approved request live, with a fresh
+   * expiry. Answers how many. `grantEpoch` is the epoch a completed tab grant
+   * reports; it binds intents staged while the grant was pending.
+   */
   activate: (input: {
+    grantEpoch?: number;
     requestId: string;
     workspaceId: string;
   }) => Promise<number>;
-  /** Consumes the oldest live intent for this run, tool and input atomically, or answers null. */
+  /**
+   * Consumes the oldest live intent for this run, tool and input atomically,
+   * or answers null. `grantEpoch` is the shared tab's current epoch, null
+   * outside shared mode.
+   */
   consume: (input: {
+    grantEpoch: number | null;
     input: unknown;
     runId: string;
     toolKey: string;
@@ -167,7 +200,7 @@ export const createBrowserIntents = ({
       effectEnc: await sealEffect(id, input.workspaceId, input.effect),
       expiresAt: new Date(now.getTime() + INTENT_TTL_MS).toISOString(),
       id,
-      inputDigest: await browserInputDigest(input.input),
+      inputDigest: await browserIntentDigest(input.input, input.grantEpoch),
       kind: input.kind,
       requestId: input.requestId,
       runId: input.runId,
@@ -205,28 +238,46 @@ export const createBrowserIntents = ({
   };
 
   return {
-    activate: async ({ requestId, workspaceId }) => {
-      const now = clock.now();
+    activate: async ({ grantEpoch, requestId, workspaceId }) => {
+      const expiresAt = new Date(
+        clock.now().getTime() + INTENT_TTL_MS
+      ).toISOString();
+      const staged = and(
+        eq(browserIntents.workspaceId, workspaceId),
+        eq(browserIntents.requestId, requestId),
+        eq(browserIntents.status, "void"),
+        isNull(browserIntents.consumedAt)
+      );
+      if (grantEpoch === undefined) {
+        const rows = await db
+          .update(browserIntents)
+          .set({ expiresAt, status: "live" })
+          .where(staged)
+          .returning({ id: browserIntents.id });
+        return rows.length;
+      }
       const rows = await db
-        .update(browserIntents)
-        .set({
-          expiresAt: new Date(now.getTime() + INTENT_TTL_MS).toISOString(),
-          status: "live",
-        })
-        .where(
-          and(
-            eq(browserIntents.workspaceId, workspaceId),
-            eq(browserIntents.requestId, requestId),
-            eq(browserIntents.status, "void"),
-            isNull(browserIntents.consumedAt)
-          )
+        .select({ digest: browserIntents.inputDigest, id: browserIntents.id })
+        .from(browserIntents)
+        .where(staged);
+      const writes = await Promise.all(
+        rows.map(async (row) =>
+          db
+            .update(browserIntents)
+            .set({
+              expiresAt,
+              inputDigest: await bindEpoch(row.digest, grantEpoch),
+              status: "live",
+            })
+            .where(and(staged, eq(browserIntents.id, row.id)))
+            .returning({ id: browserIntents.id })
         )
-        .returning({ id: browserIntents.id });
-      return rows.length;
+      );
+      return writes.filter((written) => written.length > 0).length;
     },
-    consume: async ({ input, runId, toolKey, workspaceId }) =>
+    consume: async ({ grantEpoch, input, runId, toolKey, workspaceId }) =>
       consumeBy({
-        inputDigest: await browserInputDigest(input),
+        inputDigest: await browserIntentDigest(input, grantEpoch),
         runId,
         toolKey,
         workspaceId,

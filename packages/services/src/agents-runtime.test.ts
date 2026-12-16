@@ -637,3 +637,27 @@ test("a machine agent moved to another machine loses its opt-in", async () => {
   const updated = await service.update(user, agent.id, { machineId: "m-a" });
   expect(updated.runtimeConfig).toEqual({});
 });
+
+test("a move does not write back browser settings changed while it was in flight", async () => {
+  insertKey();
+  const agent = await createCloud();
+  setConfig(agent.id, {
+    browserAllowedHosts: ["example.com"],
+    browserLocation: "vm",
+  });
+  const real = sqliteAtomic(db);
+  const racing = createAgentsService({
+    // The settings change lands between the move's read and its write.
+    atomic: (statements, onResults) => {
+      setConfig(agent.id, { browser: false, browserLocation: "vm" });
+      return real(statements, onResults);
+    },
+    db,
+    events,
+  });
+  const moved = await racing.changeRuntime(user, agent.id, {
+    model: "claude-sonnet-5-5",
+    runtime: "managed",
+  });
+  expect(moved.runtimeConfig).toEqual({ browser: false });
+});

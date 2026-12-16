@@ -24,11 +24,23 @@ import {
   MAX_LIVE_RUN_LIMIT,
 } from "@repo/db/shared";
 import {
+  BROWSER_ALLOWED_HOSTS_KEY,
+  BROWSER_NEW_DESTINATIONS_KEY,
   BROWSER_RUNTIME_CONFIG_KEYS,
   BROWSER_SETTINGS_DEFAULTS,
 } from "@repo/protocol/browser";
 import { MAX_TURNS_KEY, maxTurnsError } from "@repo/protocol/safeguards";
-import { and, asc, eq, exists, inArray, isNull, ne } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  exists,
+  inArray,
+  isNull,
+  ne,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import { ulid } from "ulidx";
 import { z } from "zod";
 import { authorize, ForbiddenError } from "./authz.ts";
@@ -144,6 +156,27 @@ const assertBrowserKeysUnchanged = (
       throw new ServiceError("invalid", BROWSER_SETTINGS_MESSAGE);
     }
   }
+};
+
+/** The browser keys a move keeps: the switch and the two that only narrow the browser. */
+const MOVE_KEPT_BROWSER_KEYS = [
+  "browser",
+  BROWSER_ALLOWED_HOSTS_KEY,
+  BROWSER_NEW_DESTINATIONS_KEY,
+] as const;
+
+/**
+ * The runtime config a move writes: its own, with the kept browser keys
+ * taken from the row as it stands when the write runs. A browser settings
+ * change that lands while the move is in flight is not written back over.
+ */
+const movedRuntimeConfig = (next: RuntimeConfig): SQL => {
+  let config = sql`json(${JSON.stringify(next)})`;
+  for (const key of MOVE_KEPT_BROWSER_KEYS) {
+    const path = `$.${key}`;
+    config = sql`case when json_type(${agents.runtimeConfig}, ${path}) is null then json_remove(${config}, ${path}) else json_set(${config}, ${path}, json(${agents.runtimeConfig} -> ${path})) end`;
+  }
+  return config;
 };
 
 /** Refuses browser settings other than the defaults on a new agent. */
@@ -1378,7 +1411,7 @@ export const createAgentsService = ({
           machineId: next.machineId,
           model: next.model,
           runtime: next.runtime,
-          runtimeConfig: JSON.stringify(next.runtimeConfig),
+          runtimeConfig: movedRuntimeConfig(next.runtimeConfig),
         })
         .where(and(eq(agents.id, id), eq(agents.workspaceId, workspaceId))),
       ...sessionWrites,

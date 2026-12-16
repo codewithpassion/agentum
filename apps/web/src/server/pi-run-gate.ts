@@ -271,6 +271,9 @@ export const createGate = ({
     if (decision.action === "allow") {
       return;
     }
+    if (decision.action === "deny") {
+      return { block: decision.reason };
+    }
     const text = await waitedText(decision, context);
     return text === null ? undefined : { block: text };
   };
@@ -326,11 +329,14 @@ export const createGate = ({
           // No computer, a takeover already open, or work a peer started: a result, not a failed run.
           return error;
         });
-      if (isServiceError(decision) || decision.action === "allow") {
+      if (isServiceError(decision) || decision.action !== "wait") {
         // A takeover always needs a person, so an allow is refused all the same.
-        const why = isServiceError(decision)
-          ? decision.message
-          : "the gate opened no request";
+        let why = "the gate opened no request";
+        if (isServiceError(decision)) {
+          why = decision.message;
+        } else if (decision.action === "deny") {
+          why = decision.reason;
+        }
         return {
           isError: true,
           output: [

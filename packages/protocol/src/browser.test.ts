@@ -335,6 +335,22 @@ describe("gate contract", () => {
     expect(gateReplySchema.safeParse(wait).success).toBe(true);
   });
 
+  test("a deny carries its reason to a flagged client and asks an unflagged one", () => {
+    const deny = gateReplyFor(
+      { action: "deny", reason: "That secret is not granted." },
+      true
+    );
+    expect(deny).toEqual({
+      action: "deny",
+      reason: "That secret is not granted.",
+      required: true,
+    });
+    expect(gateReplySchema.safeParse(deny).success).toBe(true);
+    expect(gateReplyFor({ action: "deny", reason: "no" }, false)).toEqual({
+      required: true,
+    });
+  });
+
   test("the request body takes the flag, the input, toolUseId and kind; today's body still parses", () => {
     expect(gateRequestBodySchema.safeParse({ toolKey: "Bash" }).success).toBe(
       true

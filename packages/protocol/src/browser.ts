@@ -683,6 +683,16 @@ export const BROWSER_GATEABLE_TOOLS: readonly BrowserToolName[] =
     (tool) => tool.name
   );
 
+/**
+ * The tools a runtime that cannot send the input on its own must hold for the
+ * gate: the gateable ones and those with input rules (`dialog` accept is
+ * "never" asked but still needs the gate).
+ */
+export const BROWSER_HELD_TOOLS: readonly BrowserToolName[] =
+  BROWSER_TOOLS.filter(
+    (tool) => tool.askDefault !== "never" || tool.inputRules
+  ).map((tool) => tool.name);
+
 // ---------------------------------------------------------------------------
 // Errors.
 

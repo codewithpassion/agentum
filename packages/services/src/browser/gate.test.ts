@@ -168,6 +168,7 @@ const approve = (requestId: string, decision = "allow_once") =>
 
 const consume = (runId: string, url: string) =>
   intents.consume({
+    grantEpoch: null,
     input: { url },
     runId,
     toolKey: NAVIGATE,
@@ -405,7 +406,11 @@ test("fill_secret needs a granted env secret with hosts, always asks and can't b
       toolKey: "harbourmaster/browser_fill_secret",
       toolUseId,
     });
-  await expect(fill("f0")).rejects.toMatchObject({ code: "invalid" });
+  // Model-controlled input is denied with a reason, never thrown.
+  expect(await fill("f0")).toEqual({
+    action: "deny",
+    reason: expect.stringContaining("not granted"),
+  });
   granted = [{ hosts: ["login.example"], name: "SITE_PASSWORD" }];
   const decision = await fill("f1");
   if (decision.action !== "wait") {
@@ -424,6 +429,7 @@ test("fill_secret needs a granted env secret with hosts, always asks and can't b
   await approve(decision.requestId);
   expect(
     await intents.consume({
+      grantEpoch: null,
       input: { ref: "r1", secret: "SITE_PASSWORD" },
       runId,
       toolKey: "harbourmaster/browser_fill_secret",
@@ -528,4 +534,81 @@ test("shared mode without a grant waits on a tab grant", async () => {
       toolUseId: "g1",
     })
   ).toMatchObject({ action: "wait", requestKind: "browser_grant" });
+});
+
+test("a big input passes for other tools and is denied for browser tools", async () => {
+  const runId = await start();
+  const big = { text: "a".repeat(70_000) };
+  expect(
+    await gate.evaluate(system, {
+      input: big,
+      runId,
+      toolKey: "write",
+      toolUseId: "w1",
+    })
+  ).toEqual({ action: "allow" });
+  expect(
+    await gate.evaluate(system, {
+      input: big,
+      runId,
+      toolKey: "harbourmaster/browser_type",
+      toolUseId: "w2",
+    })
+  ).toEqual({ action: "deny", reason: expect.stringContaining("bytes") });
+});
+
+test("an intent is bound to the grant epoch it was approved under", async () => {
+  const runId = await start();
+  const run = (await runs.getRun(member, runId)) as { sessionId: string };
+  const base = {
+    conversationId: run.sessionId,
+    documentId: null,
+    effect: { kind: "browser_type" },
+    input: { text: "hi" },
+    kind: "call" as const,
+    runId,
+    tabId: null,
+    toolKey: "harbourmaster/browser_type",
+    workspaceId: "w1",
+  };
+  const take = (grantEpoch: number | null) =>
+    intents.consume({ ...base, grantEpoch });
+  await intents.mint({ ...base, grantEpoch: 3, requestId: null });
+  expect(await take(4)).toBeNull();
+  expect(await take(null)).toBeNull();
+  expect(await take(3)).not.toBeNull();
+});
+
+test("a call staged while a tab grant is pending is usable only under the epoch the grant binds", async () => {
+  await setConfig({
+    browserLocation: "machine",
+    browserMachineId: "m1",
+    browserMode: "shared_tab",
+  });
+  const runId = await start();
+  const decision = await gate.evaluate(system, {
+    input: {},
+    runId,
+    toolKey: "harbourmaster/browser_tabs",
+    toolUseId: "g1",
+  });
+  if (decision.action !== "wait") {
+    throw new Error("expected a wait");
+  }
+  await intents.activate({
+    grantEpoch: 5,
+    requestId: decision.requestId,
+    workspaceId: "w1",
+  });
+  const take = (grantEpoch: number | null) =>
+    intents.consume({
+      grantEpoch,
+      input: {},
+      runId,
+      toolKey: "harbourmaster/browser_tabs",
+      workspaceId: "w1",
+    });
+  expect(await take(null)).toBeNull();
+  expect(await take(4)).toBeNull();
+  expect(await take(5)).not.toBeNull();
 });

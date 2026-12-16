@@ -121,9 +121,10 @@ pub fn question_answers(input: &Value, answer: &Value) -> Value {
     }
     Value::Object(answers)
 }
-// The needs-approval body. Only browser tools and the takeover tool carry
-// their input, which the server needs whole; any other tool's input could be
-// over the limit and turn the call into a 400.
+// The needs-approval body. Every tool carries its input when it fits the
+// limit, so an approval shows what it would run. A larger input is left out
+// rather than turning the call into a 400: a browser tool then fails closed
+// on its input rules, any other tool is asked about without it.
 fn gate_body(key: &str, input: &Value, tool_input: &Value) -> Value {
     let mut body = json!({"toolKey":key,"capability":GATE_CAPABILITY,"kind":"tool"});
     if let Some(id) = input["tool_use_id"]
@@ -132,9 +133,7 @@ fn gate_body(key: &str, input: &Value, tool_input: &Value) -> Value {
     {
         body["toolUseId"] = json!(id);
     }
-    if (key.starts_with("harbourmaster/browser_") || key == "harbourmaster/request_human_takeover")
-        && tool_input.to_string().len() <= MAX_GATE_INPUT_BYTES
-    {
+    if tool_input.to_string().len() <= MAX_GATE_INPUT_BYTES {
         body["input"] = tool_input.clone();
     }
     body
@@ -328,6 +327,15 @@ impl Gate {
         match response["action"].as_str() {
             Some("allow") => return Ok(json!({})),
             Some("wait") => {}
+            // A deliberate verdict on the call's input: the agent reads why.
+            Some("deny") => {
+                return Err(response["reason"]
+                    .as_str()
+                    .filter(|reason| !reason.is_empty())
+                    .map_or(Denial::Unavailable, |reason| {
+                        Denial::Reason(reason.to_owned())
+                    }));
+            }
             _ => return Err(Denial::Unavailable),
         }
         let request = response["requestId"]

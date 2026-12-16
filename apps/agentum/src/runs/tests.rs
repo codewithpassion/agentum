@@ -452,7 +452,7 @@ async fn control_protocol_and_live_approvals_long_poll() {
         calls
             .iter()
             .any(|(p, b)| p.ends_with("needs-approval")
-                && b == &json!({"toolKey":"bash","capability":"browser-gate-v1","kind":"tool","toolUseId":"t"}))
+                && b == &json!({"toolKey":"bash","capability":"browser-gate-v1","kind":"tool","toolUseId":"t","input":{"command":"echo yes"}}))
     );
     assert!(calls.iter().any(|(p, _)| p.ends_with("requests/q?wait=25")));
     assert_eq!(calls.last().unwrap().1["status"], "done");
@@ -1936,7 +1936,7 @@ async fn gate_flagged_allow_sends_the_capability_and_runs_the_call() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        json!({"toolKey":"bash","capability":"browser-gate-v1","kind":"tool","toolUseId":"t"})
+        json!({"toolKey":"bash","capability":"browser-gate-v1","kind":"tool","toolUseId":"t","input":{"command":"ls"}})
     );
     task.abort();
 }
@@ -2139,7 +2139,7 @@ async fn gate_legacy_required_reply_still_opens_its_own_request() {
 }
 
 #[tokio::test]
-async fn gate_sends_input_only_for_browser_and_takeover_keys_up_to_64_kib() {
+async fn gate_sends_every_tool_input_up_to_64_kib() {
     // `{"text":"…"}` serializes to 11 bytes plus the text.
     let sized = |bytes: usize| json!({"text":"a".repeat(bytes - 11)});
     for (tool, input, sent) in [
@@ -2155,17 +2155,18 @@ async fn gate_sends_input_only_for_browser_and_takeover_keys_up_to_64_kib() {
             json!({"reason":"login"}),
             true,
         ),
-        ("Write", json!({"file_path":"a","content":"b"}), false),
-        ("Bash", json!({"command":"ls"}), false),
+        ("Write", json!({"file_path":"a","content":"b"}), true),
+        ("Bash", json!({"command":"ls"}), true),
+        ("Bash", sized(65_537), false),
         (
             "mcp__harbourmaster__send_message",
             json!({"text":"hi"}),
-            false,
+            true,
         ),
         (
             "mcp__other__browser_navigate",
             json!({"url":"https://example.com"}),
-            false,
+            true,
         ),
     ] {
         let (gate, calls, task) =
@@ -2200,6 +2201,28 @@ async fn gate_sends_input_only_for_browser_and_takeover_keys_up_to_64_kib() {
 }
 
 #[tokio::test]
+async fn gate_deny_reaches_the_agent_with_its_reason() {
+    let (gate, calls, task) = gate_server(
+        json!({"action":"deny","reason":"That secret is not granted.","required":true}),
+        json!(null),
+    )
+    .await;
+    let result = gate
+        .hook(
+            &gate_call(
+                "mcp__harbourmaster__browser_fill_secret",
+                json!({"secret":"X"}),
+            ),
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(denial(&result), "That secret is not granted.");
+    assert!(!opened_own_request(&calls));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
 async fn gate_malformed_flagged_replies_deny() {
     for reply in [
         json!({"action":"wait","requestId":"R1","required":true}),
@@ -2207,6 +2230,8 @@ async fn gate_malformed_flagged_replies_deny() {
         json!({"action":"wait","requestId":"","requestKind":"approval","required":true}),
         json!({"action":"wait","requestId":"R1","requestKind":"other","required":true}),
         json!({"action":"maybe","required":false}),
+        json!({"action":"deny","required":true}),
+        json!({"action":"deny","reason":"","required":true}),
         json!({"action":null,"required":false}),
         json!({"action":true}),
         json!({}),

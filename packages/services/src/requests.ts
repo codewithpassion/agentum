@@ -959,7 +959,7 @@ export const createRequestsService = ({
       return requestRecord(winner);
     }
     await announce(row, "request.opened", {
-      display,
+      display: eventDisplay(row.kind, display),
       expiresAt: row.expiresAt,
       kind: row.kind,
       toolKey: row.toolKey,
@@ -1227,7 +1227,7 @@ export const createRequestsService = ({
       throw new ServiceError("conflict", "The decisions could not be raised");
     }
     await announce(row, "request.opened", {
-      display,
+      display: eventDisplay(row.kind, display),
       expiresAt: row.expiresAt,
       kind: row.kind,
       toolKey: row.toolKey,
@@ -2072,16 +2072,39 @@ const validEffectReceipt = (
 ) => "effectBinding" in display && display.effectBinding === binding;
 
 /** Whether an answer lets the call it was asked about run. */
-const allowsCall = (answer: unknown): boolean => {
-  if (typeof answer !== "object" || answer === null) {
-    return false;
+/**
+ * Whether an answer approves the call its staged intents wait on. A tab grant
+ * does not: its intents bind to the epoch the extension reports when the
+ * grant completes, so that step activates them (`activate` with `grantEpoch`).
+ */
+const allowsCall = (answer: unknown): boolean =>
+  typeof answer === "object" &&
+  answer !== null &&
+  "decision" in answer &&
+  (answer.decision === "allow_once" || answer.decision === "always_allow");
+
+/**
+ * The display a `request.opened` event carries. A summary the browser gate
+ * wrote may name an origin, and a tab grant's reason and pairing code are for
+ * the request row only (open item 8), so the event leaves them out.
+ */
+const eventDisplay = (
+  kind: string,
+  display: RequestRecord["display"]
+): RequestRecord["display"] => {
+  if (kind === "browser_grant") {
+    const {
+      pairingCode: _code,
+      reason: _reason,
+      ...rest
+    } = display as Record<string, unknown>;
+    return rest as RequestRecord["display"];
   }
-  if ("decision" in answer) {
-    return (
-      answer.decision === "allow_once" || answer.decision === "always_allow"
-    );
+  if (typeof display === "object" && display !== null && "summary" in display) {
+    const { summary: _summary, ...rest } = display;
+    return rest as RequestRecord["display"];
   }
-  return "granted" in answer && answer.granted === true;
+  return display;
 };
 
 const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
