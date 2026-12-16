@@ -212,7 +212,17 @@ export class Controller {
       }
       await send("Runtime.runIfWaitingForDebugger");
     };
-    const ready = init();
+    const ready = init().catch(async (error: unknown) => {
+      // A target can close or navigate away during set-up. Only a target
+      // that is still alive without its handlers escapes control.
+      if (await this.alive(target)) {
+        throw error;
+      }
+      if (tab?.session === session) {
+        this.forget(tab);
+      }
+      this.sessions.delete(session);
+    });
     if (tab?.session === session) {
       tab.ready = ready;
     }
@@ -228,8 +238,12 @@ export class Controller {
     const tab = this.tabs.get(frame);
     const url = String((p.request as Json).url);
     const { requestId } = p;
+    // A request cancelled while paused (tab closed, navigation replaced)
+    // has nothing left to continue or fail.
     const send = (method: string, params: Json = {}) =>
-      this.transport.send(method, { requestId, ...params }, session);
+      this.transport
+        .send(method, { requestId, ...params }, session)
+        .catch(() => undefined);
     if (tab?.storageUrl === url) {
       await send("Fetch.fulfillRequest", {
         body: btoa('<!doctype html><link rel="icon" href="data:,">'),
@@ -257,10 +271,13 @@ export class Controller {
         ? this.deps.destination(origin, kind)
         : "deny";
     if (verdict !== "allow") {
-      this.blocked =
-        verdict === "approval" && origin
-          ? failure("approval_required", { origin })
-          : failure("denied");
+      // A blocked frame document does not undo the action that loaded it.
+      if (kind !== "subresource") {
+        this.blocked =
+          verdict === "approval" && origin
+            ? failure("approval_required", { origin })
+            : failure("denied");
+      }
       await send("Fetch.failRequest", { errorReason: "BlockedByClient" });
       return;
     }
@@ -278,12 +295,13 @@ export class Controller {
     }
     // A normal window.close also detaches. Only a surviving target has
     // escaped the controller, so check the browser's live target list.
-    const { targetInfos } = await this.transport.send("Target.getTargets");
-    if (
-      (targetInfos as Json[]).some((info) => info.targetId === detached.target)
-    ) {
+    if (await this.alive(detached.target)) {
       this.lose();
     }
+  }
+  private async alive(target: string) {
+    const { targetInfos } = await this.transport.send("Target.getTargets");
+    return (targetInfos as Json[]).some((info) => info.targetId === target);
   }
   private async event({ method, params: p, sessionId }: CdpEvent) {
     if (
@@ -391,8 +409,7 @@ export class Controller {
         tab.loading = true;
         break;
       case "Page.frameStoppedLoading":
-        tab.loading = false;
-        tab.settled();
+        tab.stopped();
         break;
       default:
         break;

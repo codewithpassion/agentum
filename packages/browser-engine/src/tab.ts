@@ -40,6 +40,16 @@ export class Tab {
     this.navigation?.resolve();
     this.navigation = undefined;
   }
+  /** The main frame stopped loading. A script may have replaced the document
+   *  a navigation waits on before its load fired, so release every waiter. */
+  stopped() {
+    this.loading = false;
+    this.settled();
+    for (const resolve of this.waiters.values()) {
+      resolve();
+    }
+    this.waiters.clear();
+  }
   get pendingNavigation() {
     return this.navigation?.promise;
   }

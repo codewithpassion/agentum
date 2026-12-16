@@ -40,17 +40,23 @@ export async function runConformance(launch: Launch) {
   let restoring = false;
   const hits: string[] = [];
   const server = globalThis.Bun.serve({
-    fetch(request): Response {
+    async fetch(request): Promise<Response> {
       const path = new URL(request.url).pathname;
       hits.push(path);
       if (path === "/redirect") {
         return Response.redirect(`${other}/blocked`);
       }
+      if (path === "/slow") {
+        await globalThis.Bun.sleep(3000);
+        return new Response("", { headers: { "Content-Type": "image/gif" } });
+      }
       const pages: Record<string, string> = {
         "/changed": `<button id="change" onclick="this.textContent='Changed'">Change</button><button style="display:none">Hidden</button><a href="/next">Go</a>`,
         "/frame": `<iframe src="${other}/child"></iframe>`,
+        "/inject": `<button onclick="document.body.append(Object.assign(document.createElement('iframe'),{src:'${other}/child'}))">Inject</button>`,
         "/login": login(restoring),
         "/popup": `<button onclick="window.open('${other}/blocked')">Open</button>`,
+        "/script-redirect": `<img src="/slow"><script>location.replace("/after")</script>`,
       };
       return new Response(pages[path] ?? form, {
         headers: { "Content-Type": "text/html" },
@@ -63,9 +69,18 @@ export async function runConformance(launch: Launch) {
   const other = `http://localhost:${server.port}`;
   let deny = false;
   const decisions: string[] = [];
+  const early: string[] = [];
+  const handlers = [
+    "Target.setAutoAttach",
+    "Page.enable",
+    "Runtime.enable",
+    "Network.enable",
+    "Page.setLifecycleEventsEnabled",
+  ];
   const configured = async () => {
     const browser = await launch();
     const commands: string[] = [];
+    const sent = new Map<string, string[]>();
     const sessions = new Map<string, string>();
     browser.transport.on(({ method, params }) => {
       if (method === "Target.attachedToTarget") {
@@ -79,7 +94,23 @@ export async function runConformance(launch: Launch) {
       {
         ...browser.transport,
         send(method, params, id) {
-          commands.push(`${id ? sessions.get(id) : "browser"}:${method}`);
+          const kind = id ? sessions.get(id) : "browser";
+          if (
+            method === "Runtime.runIfWaitingForDebugger" &&
+            (kind === "page" || kind === "iframe")
+          ) {
+            // Every page and frame target runs only after its handlers are on.
+            const set = new Set(sent.get(id ?? ""));
+            for (const needed of handlers) {
+              if (!set.has(needed)) {
+                early.push(`${kind}:${needed}`);
+              }
+            }
+          }
+          if (id) {
+            sent.set(id, [...(sent.get(id) ?? []), method]);
+          }
+          commands.push(`${kind}:${method}`);
           return browser.transport.send(method, params, id);
         },
       },
@@ -92,10 +123,10 @@ export async function runConformance(launch: Launch) {
         id: () => crypto.randomUUID(),
       }
     );
-    const call = (command: EngineToolCall, runId = "run") =>
+    const call = (command: EngineToolCall, runId = "run", ms = 10_000) =>
       engine.execute({
         ...command,
-        deadlineMs: Date.now() + 10_000,
+        deadlineMs: Date.now() + ms,
         operationId: crypto.randomUUID(),
         scope: {
           backend: "browser_run",
@@ -231,6 +262,62 @@ export async function runConformance(launch: Launch) {
       expect(
         (await call({ input: {}, tool: "browser_tabs" })).outcome
       ).toMatchObject({ code: "dismissed_dialog" });
+      // A dialog decided after the click's deadline keeps control.
+      const late = await call(
+        { input: { selector: "button+button" }, tool: "browser_click" },
+        "run",
+        300
+      );
+      expect(late.outcome).toMatchObject({ code: "dialog_pending" });
+      await globalThis.Bun.sleep(500);
+      if (late.outcome.ok) {
+        throw new Error("Expected dialog");
+      }
+      await ok({
+        input: { action: "dismiss", dialogId: late.outcome.dialogId },
+        tool: "browser_dialog",
+      });
+      expect(engine.controlled()).toBe(true);
+      expect(await inspect()).toMatchObject({ outcome: "ok" });
+      // A dialog left pending by one run can be inspected and decided by the next.
+      const held = await call({
+        input: { selector: "button+button" },
+        tool: "browser_click",
+      });
+      expect(held.outcome).toMatchObject({ code: "dialog_pending" });
+      // Other calls are refused while the dialog holds the click.
+      expect(
+        (
+          await call({
+            input: { selector: "input", value: "x" },
+            tool: "browser_fill",
+          })
+        ).outcome
+      ).toMatchObject({ code: "dialog_pending" });
+      const next = await call(
+        { input: { action: "inspect" }, tool: "browser_dialog" },
+        "next"
+      );
+      if (!(next.outcome.ok && "pending" in next.outcome)) {
+        throw new Error(`Next run cannot inspect: ${JSON.stringify(next)}`);
+      }
+      const fresh = next.outcome.pending?.dialogId;
+      expect(fresh).toBeDefined();
+      expect(fresh).not.toBe(held.outcome.ok ? "" : held.outcome.dialogId);
+      expect(
+        (
+          await call(
+            {
+              input: { action: "dismiss", dialogId: fresh ?? "" },
+              tool: "browser_dialog",
+            },
+            "next"
+          )
+        ).outcome
+      ).toMatchObject({ ok: true });
+      expect(
+        (await call({ input: {}, tool: "browser_tabs" }, "next")).outcome
+      ).toMatchObject({ ok: true });
       const [beforeHash] = (
         await ok({ input: { role: "textbox" }, tool: "browser_find" })
       ).nodes;
@@ -262,6 +349,13 @@ export async function runConformance(launch: Launch) {
         ).outcome
       ).toMatchObject({ code: "stale_ref" });
       expect(await click("a")).toMatchObject({ navigation: "new_document" });
+      expect(
+        await ok({
+          input: { url: `${base}/script-redirect` },
+          tool: "browser_navigate",
+        })
+      ).toMatchObject({ ok: true });
+      expect(engine.controlled()).toBe(true);
       await navigate("/frame");
       const resume = commands.indexOf("iframe:Runtime.runIfWaitingForDebugger");
       expect(commands.slice(0, resume)).toContain(
@@ -269,6 +363,9 @@ export async function runConformance(launch: Launch) {
       );
       expect(resume).toBeGreaterThan(0);
       expect(hits).toContain("/child");
+      // The cross-site frame's document request was checked as a subresource.
+      expect(decisions).toContain("subresource");
+      expect(early).toEqual([]);
       deny = true;
       await navigate("/popup");
       const popup = await call({
@@ -287,7 +384,10 @@ export async function runConformance(launch: Launch) {
         ).outcome
       ).toMatchObject({ code: "approval_required", origin: other });
       expect(decisions).toContain("redirect");
+      expect(early).toEqual([]);
       expect(hits).not.toContain("/blocked");
+      await navigate("/inject");
+      expect(await click("button")).toMatchObject({ ok: true });
       deny = false;
       await navigate("/login");
       await eventually(async () =>
@@ -314,6 +414,7 @@ export async function runConformance(launch: Launch) {
         (await call({ input: {}, tool: "browser_new_tab" })).outcome
       ).toMatchObject({ code: "busy" });
       expect((await tabs()).tabs).toHaveLength(8);
+      expect((await engine.exportState([base])).state.origins).toHaveLength(1);
     } finally {
       await first.close();
     }

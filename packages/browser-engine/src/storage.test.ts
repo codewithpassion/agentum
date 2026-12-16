@@ -20,6 +20,38 @@ test("Playwright typed values, object references and cycles survive JSON", () =>
   expect(copy[0]).toBe(copy[1]);
   expect(copy[2]).toBe(copy);
 });
+test("every typed array kind and encoded keys round-trip; other objects are refused", () => {
+  const { encode, decode } = codec();
+  const views = [
+    new BigInt64Array([-1n]),
+    new BigUint64Array([2n ** 63n]),
+    new Float32Array([1.5]),
+    new Float64Array([Math.PI]),
+    new Int8Array([-8]),
+    new Int16Array([-16]),
+    new Int32Array([-32]),
+    new Uint8Array([8]),
+    new Uint8ClampedArray([255]),
+    new Uint16Array([16]),
+    new Uint32Array([32]),
+  ];
+  for (const view of views) {
+    const copy = decode(JSON.parse(JSON.stringify(encode(view))));
+    expect(copy).toEqual(view);
+    expect(Object.getPrototypeOf(copy)).toBe(Object.getPrototypeOf(view));
+  }
+  const keys = [new Date(7), [1, "a", new Date(8)], new Uint8Array([1, 2])];
+  expect(decode(JSON.parse(JSON.stringify(encode(keys))))).toEqual(keys);
+  for (const value of [
+    new Map(),
+    new Set(),
+    new Blob([]),
+    new ArrayBuffer(1),
+    new DataView(new ArrayBuffer(1)),
+  ]) {
+    expect(() => encode(value)).toThrow();
+  }
+});
 test("cap keeps cookies, then all local storage, then databases in order", () => {
   const state: SavedBrowserState = {
     cookies: [],

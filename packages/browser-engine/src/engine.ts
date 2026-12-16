@@ -142,6 +142,8 @@ export function createEngine(
 ): Engine {
   const c = new Controller(transport, deps);
   let scope = "";
+  // The highest generation seen. A writer from an older one is stale.
+  let generation = Number.NEGATIVE_INFINITY;
   let dismissed = false;
   // One operation owns the page until its actual completion, even when a
   // dialog has already answered its caller. Expired waiters leave the queue.
@@ -176,7 +178,13 @@ export function createEngine(
   async function dialog(
     cmd: Extract<EngineCommand, { tool: "browser_dialog" }>
   ) {
-    if (scope !== scopeKey(cmd.scope) && running) {
+    // A dialog holds the running operation, so a new run may rebind and
+    // decide it. Otherwise wait until the old run's operation is done.
+    if (
+      scope !== scopeKey(cmd.scope) &&
+      running &&
+      !c.visible.some((t) => t.dialog)
+    ) {
       return result(failure("busy"));
     }
     bind(cmd);
@@ -202,6 +210,12 @@ export function createEngine(
     await decide(tab, action === "accept", promptText);
     return finish(result({ action, dialogId, ok: true }));
   }
+  // Only the run that saw the dialog reads the held operation's outcome.
+  function hold(tab: Tab, cmd: EngineCommand, final: EngineResult) {
+    if (scope === scopeKey(cmd.scope)) {
+      tab.outcome = final.outcome.ok ? "ok" : final.outcome.code;
+    }
+  }
   async function run(cmd: EngineCommand, reply: (r: EngineResult) => void) {
     if (!c.controlled) {
       reply(result(failure("session_lost")));
@@ -219,10 +233,8 @@ export function createEngine(
     }
     const navigation =
       cmd.tool === "browser_navigate" || cmd.tool === "browser_new_tab";
-    const ms = Math.min(
-      cmd.deadlineMs - deps.clock.now(),
-      navigation ? limits.maxNavigationMs : limits.maxActionMs
-    );
+    const cap = navigation ? limits.maxNavigationMs : limits.maxActionMs;
+    const ms = Math.min(cmd.deadlineMs - deps.clock.now(), cap);
     if (ms <= 0) {
       reply(result(failure("timeout")));
       return;
@@ -242,10 +254,9 @@ export function createEngine(
     c.onDialog = (tab) => {
       clearTimeout(timer);
       resumeTimer = () => {
-        timer = setTimeout(
-          expire,
-          Math.max(1, Math.min(ms, cmd.deadlineMs - deps.clock.now()))
-        );
+        // The caller already has its answer, so the rest of the operation
+        // gets its own cap rather than the caller's spent deadline.
+        timer = setTimeout(expire, cap);
         resumeTimer = undefined;
       };
       interrupted = tab;
@@ -268,7 +279,7 @@ export function createEngine(
       const answer = await Promise.race([operation, stop.promise]);
       const final = c.blocked ? result(c.blocked) : answer;
       if (interrupted) {
-        interrupted.outcome = final.outcome.ok ? "ok" : final.outcome.code;
+        hold(interrupted, cmd, final);
       } else {
         reply(finish(final));
       }
@@ -314,9 +325,10 @@ export function createEngine(
   function execute(cmd: EngineCommand): Promise<EngineResult> {
     const reject = (code: Parameters<typeof failure>[0]) =>
       Promise.resolve(result(failure(code)));
-    if (!c.controlled) {
+    if (!c.controlled || cmd.scope.generation < generation) {
       return reject("session_lost");
     }
+    ({ generation } = cmd.scope);
     if (dismissed) {
       dismissed = false;
       return reject("dismissed_dialog");

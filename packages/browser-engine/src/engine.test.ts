@@ -59,9 +59,14 @@ test("rejects selector syntax, bounds pending calls and fences on disconnect", a
     code: "busy",
   });
   listener?.({ method: TRANSPORT_CLOSED, params: {} });
-  expect((await Promise.all(pending)).map((r) => r.outcome.ok)).not.toContain(
-    true
+  const codes = (await Promise.all(pending)).map((r) =>
+    r.outcome.ok ? "ok" : r.outcome.code
   );
+  // The in-flight mutation may have happened; the queued ones never ran.
+  expect(codes).toEqual([
+    "outcome_unknown",
+    ...Array.from({ length: 8 }, () => "session_lost" as const),
+  ]);
   expect(losses).toBe(1);
 });
 
@@ -159,8 +164,9 @@ test("AX refs are scoped to the tab, run, generation, grant and document revisio
   expect(await ax(ref)).toMatchObject({ code: "stale_ref" });
   for (const change of [
     { runId: "other" },
-    { generation: 2 },
     { grantEpoch: 2 },
+    // Last: an older generation is fenced afterwards.
+    { generation: 2 },
   ]) {
     // biome-ignore lint/performance/noAwaitInLoops: each transition invalidates the preceding scope
     const fresh = await ax();
@@ -172,7 +178,7 @@ test("AX refs are scoped to the tab, run, generation, grant and document revisio
     ).toMatchObject({ code: "stale_ref" });
   }
   listener({ method: "Target.detachedFromTarget", params: { sessionId: "b" } });
-  await Promise.resolve();
+  await settle();
   expect(engine.controlled()).toBe(false);
   await engine.close();
 });
@@ -209,4 +215,194 @@ test("expired waiters free queue slots without replaying a mutation", async () =
   expect((await tabs).outcome).toMatchObject({ ok: true, tabs: [] });
   expect(calls).toBe(1);
   await engine.close();
+});
+
+function fake(
+  reply: (method: string, params?: Record<string, unknown>) => unknown
+) {
+  let listener: (event: CdpEvent) => void = () => undefined;
+  const sent: string[] = [];
+  return {
+    emit: (event: CdpEvent) => listener(event),
+    sent,
+    transport: {
+      on(fn: (event: CdpEvent) => void) {
+        listener = fn;
+        return () => undefined;
+      },
+      send(method: string, params?: Record<string, unknown>) {
+        sent.push(method);
+        try {
+          return Promise.resolve(reply(method, params) ?? {}) as Promise<
+            Record<string, unknown>
+          >;
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      },
+    },
+  };
+}
+const deps = {
+  clock: { now: () => 0 },
+  destination: () => "allow" as const,
+  id: () => crypto.randomUUID(),
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test("a stale generation is fenced and sends nothing to the browser", async () => {
+  const cdp = fake(() => undefined);
+  const engine = createEngine(cdp.transport, deps);
+  await engine.start();
+  const tabs = { ...command, input: {}, tool: "browser_tabs" } as const;
+  expect(
+    (
+      await engine.execute({
+        ...tabs,
+        scope: { ...command.scope, generation: 2 },
+      })
+    ).outcome
+  ).toMatchObject({ ok: true });
+  const before = cdp.sent.length;
+  for (const tool of [command, tabs]) {
+    // biome-ignore lint/performance/noAwaitInLoops: one stale call at a time
+    const stale = await engine.execute({
+      ...tool,
+      scope: { ...command.scope, generation: 1 },
+    });
+    expect(stale.outcome).toMatchObject({ code: "session_lost" });
+  }
+  expect(
+    (
+      await engine.execute({
+        input: { action: "inspect" },
+        ...{ deadlineMs: 5000, operationId: "op", tool: "browser_dialog" },
+        scope: { ...command.scope, generation: 1 },
+      })
+    ).outcome
+  ).toMatchObject({ code: "session_lost" });
+  expect(cdp.sent.slice(before)).toEqual([]);
+  expect(engine.controlled()).toBe(true);
+});
+
+test("CDP errors for targets and requests that already went keep control", async () => {
+  const alive = new Set<string>();
+  const cdp = fake((method) => {
+    if (method === "Target.getTargets") {
+      return { targetInfos: [...alive].map((targetId) => ({ targetId })) };
+    }
+    if (method === "Page.enable" || method.startsWith("Fetch.continue")) {
+      throw new Error("No session or request with given id");
+    }
+  });
+  const engine = createEngine(cdp.transport, deps);
+  await engine.start();
+  cdp.emit({
+    method: "Target.attachedToTarget",
+    params: {
+      sessionId: "s1",
+      targetInfo: { targetId: "gone", type: "iframe" },
+    },
+  });
+  cdp.emit({
+    method: "Fetch.requestPaused",
+    params: {
+      frameId: "f",
+      request: { url: "https://example.org/" },
+      requestId: "r",
+    },
+  });
+  await settle();
+  expect(engine.controlled()).toBe(true);
+  alive.add("kept");
+  cdp.emit({
+    method: "Target.attachedToTarget",
+    params: {
+      sessionId: "s2",
+      targetInfo: { targetId: "kept", type: "iframe" },
+    },
+  });
+  await settle();
+  // A target that survives without its handlers is not controlled.
+  expect(engine.controlled()).toBe(false);
+});
+
+test("AX pages stay within 200 nodes and 24 KiB and retain at most 2,000 refs", async () => {
+  const total = 2600;
+  const nodes = Array.from({ length: total }, (_, i) => ({
+    backendDOMNodeId: i + 1,
+    childIds: i
+      ? []
+      : Array.from({ length: total - 1 }, (_x, j) => `n${j + 1}`),
+    ignored: false,
+    name: { value: `${"é".repeat(200)}${i}` },
+    nodeId: `n${i}`,
+    role: { value: i ? "button" : "RootWebArea" },
+  }));
+  const cdp = fake((method, params) => {
+    if (method === "Target.setAutoAttach" && !params?.sessionId) {
+      return;
+    }
+    if (method === "Page.getFrameTree") {
+      return {
+        frameTree: {
+          frame: { id: "t", loaderId: "l", url: "https://a.test/" },
+        },
+      };
+    }
+    if (method === "Accessibility.getFullAXTree") {
+      return { nodes };
+    }
+    if (method === "Accessibility.getPartialAXTree") {
+      const id = Number(params?.backendNodeId);
+      return { nodes: [nodes[id - 1]] };
+    }
+    if (method === "Runtime.callFunctionOn") {
+      return { result: { value: { x: 1, y: 1 } } };
+    }
+    if (method === "DOM.resolveNode") {
+      return { object: { objectId: "o" } };
+    }
+  });
+  const engine = createEngine(cdp.transport, deps);
+  const started = engine.start();
+  cdp.emit({
+    method: "Target.attachedToTarget",
+    params: { sessionId: "s", targetInfo: { targetId: "t", type: "page" } },
+  });
+  await started;
+  const refs: string[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < 100; page += 1) {
+    // biome-ignore lint/performance/noAwaitInLoops: each page needs the previous cursor
+    const { outcome } = await engine.execute({
+      ...command,
+      input: { cursor },
+      tool: "browser_snapshot",
+    });
+    if (!(outcome.ok && "format" in outcome && outcome.format === "ax")) {
+      throw new Error("AX unavailable");
+    }
+    expect(outcome.nodes.length).toBeLessThanOrEqual(200);
+    expect(
+      new TextEncoder().encode(JSON.stringify(outcome)).length
+    ).toBeLessThanOrEqual(24 * 1024);
+    for (const node of outcome.nodes) {
+      expect(new TextEncoder().encode(node.name).length).toBeLessThanOrEqual(
+        256
+      );
+      refs.push(node.ref);
+    }
+    cursor = outcome.nextCursor ?? undefined;
+    if (!cursor) {
+      break;
+    }
+  }
+  expect(refs).toHaveLength(total);
+  expect(new Set(refs).size).toBe(total);
+  const click = (ref: string | undefined) =>
+    engine.execute({ ...command, input: { ref }, tool: "browser_click" });
+  // The oldest refs fell out of the 2,000 retained; the newest still act.
+  expect((await click(refs[0])).outcome).toMatchObject({ code: "stale_ref" });
+  expect((await click(refs.at(-1))).outcome).toMatchObject({ ok: true });
 });
