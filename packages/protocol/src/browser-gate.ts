@@ -52,10 +52,22 @@ export const gateRequestSchema = gateRequestBodySchema
   .extend({ runId: z.string().min(1).max(200) });
 export type GateRequest = z.infer<typeof gateRequestSchema>;
 
+/**
+ * The kind of request a wait is on, so the runtime reads its outcome right:
+ * an `approval` or `browser_grant` allows or denies the call, a `takeover`
+ * always answers the call with the outcome text.
+ */
+export const GATE_REQUEST_KINDS = [
+  "approval",
+  "browser_grant",
+  "takeover",
+] as const;
+export type GateRequestKind = (typeof GATE_REQUEST_KINDS)[number];
+
 /** The decision, before it is shaped for a client. */
 export type GateDecision =
   | { action: "allow"; intentId?: string }
-  | { action: "wait"; requestId: string };
+  | { action: "wait"; requestId: string; requestKind: GateRequestKind };
 
 /** The reply an unflagged client gets: today's shape. */
 export const legacyGateReplySchema = z.strictObject({
@@ -72,6 +84,7 @@ export const gateReplySchema = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("wait"),
     requestId: z.string().min(1).max(200),
+    requestKind: z.enum(GATE_REQUEST_KINDS),
     required: z.literal(true),
   }),
 ]);
@@ -90,7 +103,12 @@ export const gateReplyFor = (
     return { required: decision.action === "wait" };
   }
   if (decision.action === "wait") {
-    return { action: "wait", requestId: decision.requestId, required: true };
+    return {
+      action: "wait",
+      requestId: decision.requestId,
+      requestKind: decision.requestKind,
+      required: true,
+    };
   }
   return {
     action: "allow",
