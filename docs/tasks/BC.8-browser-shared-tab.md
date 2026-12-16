@@ -3,7 +3,7 @@ id: BC.8
 title: "Shared Chrome tab: extension, native host, grant handshake"
 milestone: BC
 size: L
-status: in_progress
+status: done
 depends_on: [BC.7]
 branch: task/BC.8-browser-shared-tab
 lane: daemon
@@ -26,3 +26,4 @@ Spec: `docs/v4/browser-control.md`, section "Shared tab on a machine" in full, "
 
 ## Log
 - 17 Dec 2026: dispatched (Opus)
+- 17 Dec 2026: Opus self-review 3 must-fix fixed; Astra review merged main, wired MCP dispatch, fixed 5 must-fix. Merged 3ea2f87d. Not run: macOS native host build, live multi-member routing.
