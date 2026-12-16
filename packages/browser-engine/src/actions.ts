@@ -51,50 +51,81 @@ function prepare(
   value: string,
   origin: string,
   hosts: string[],
-  file?: { name: string; type: string; parts: BlobPart[] }
+  file?: { name: string; type: string; parts: BlobPart[] } | null,
+  input?: HTMLInputElement | null
 ) {
-  if (
-    !this.isConnected ||
-    this.ownerDocument !== document ||
-    this.matches(":disabled") ||
-    this.closest('[aria-disabled="true"],[inert]')
-  ) {
-    return null;
-  }
-  this.scrollIntoView({
-    behavior: "instant",
-    block: "center",
-    inline: "center",
-  });
-  if (
-    !this.checkVisibility({ opacityProperty: true, visibilityProperty: true })
-  ) {
-    return null;
-  }
-  const rect = this.getBoundingClientRect();
-  const x = (Math.max(0, rect.left) + Math.min(innerWidth, rect.right)) / 2;
-  const y = (Math.max(0, rect.top) + Math.min(innerHeight, rect.bottom)) / 2;
-  if (!this.contains(document.elementFromPoint(x, y))) {
-    return null;
-  }
-  if (mode === "browser_press") {
-    this.focus();
-    return document.activeElement === this && this.isConnected
-      ? { focused: true }
+  // The point a person would click on `element`, or null when it is not actionable.
+  const actionable = (element: HTMLElement) => {
+    if (
+      !element.isConnected ||
+      element.ownerDocument !== document ||
+      element.matches(":disabled") ||
+      element.closest('[aria-disabled="true"],[inert]')
+    ) {
+      return null;
+    }
+    element.scrollIntoView({
+      behavior: "instant",
+      block: "center",
+      inline: "center",
+    });
+    if (
+      !element.checkVisibility({
+        opacityProperty: true,
+        visibilityProperty: true,
+      })
+    ) {
+      return null;
+    }
+    const box = element.getBoundingClientRect();
+    const px = (Math.max(0, box.left) + Math.min(innerWidth, box.right)) / 2;
+    const py = (Math.max(0, box.top) + Math.min(innerHeight, box.bottom)) / 2;
+    return element.contains(document.elementFromPoint(px, py))
+      ? { x: px, y: py }
       : null;
-  }
+  };
   if (mode === "browser_upload") {
-    if (!(this instanceof HTMLInputElement) || this.type !== "file") {
+    // The ref may be the file input itself or the visible label or button
+    // that opens it (`fileInputOf`). A hidden input passes through one of
+    // its visible labels. The hit test always runs on what a person sees.
+    if (
+      !(input instanceof HTMLInputElement) ||
+      input.type !== "file" ||
+      input.disabled ||
+      !input.isConnected ||
+      input.ownerDocument !== document
+    ) {
+      return null;
+    }
+    // A ref to a label's text names the text node; act on its element.
+    const self = this instanceof Element ? this : (this as Node).parentElement;
+    if (!(self instanceof HTMLElement)) {
+      return null;
+    }
+    const shown =
+      self === input ? [input, ...Array.from(input.labels ?? [])] : [self];
+    if (!shown.some((element) => actionable(element))) {
       return null;
     }
     if (file) {
       const transfer = new DataTransfer();
       transfer.items.add(new File(file.parts, file.name, { type: file.type }));
-      this.files = transfer.files;
-      this.dispatchEvent(new Event("input", { bubbles: true }));
-      this.dispatchEvent(new Event("change", { bubbles: true }));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
     }
     return { uploaded: true };
+  }
+  const point = actionable(this);
+  if (!point) {
+    return null;
+  }
+  const { x, y } = point;
+  if (mode === "browser_press") {
+    this.focus();
+    return document.activeElement === this && this.isConnected
+      ? { focused: true }
+      : null;
   }
   if (
     mode === "browser_click" ||
@@ -186,6 +217,50 @@ function prepare(
     }
   }
   return { editable: true };
+}
+// Executed in the isolated world on the upload target. Answers the file
+// input it stands for: itself, the control of its label, the one file input
+// it names in `aria-controls`, or for a plain button the only file input of
+// its form. Sites often hide the input and show a label or button instead.
+function fileInputOf(this: Node) {
+  const self = this instanceof Element ? this : this.parentElement;
+  if (!self) {
+    return null;
+  }
+  const file = (element: unknown) =>
+    element instanceof HTMLInputElement && element.type === "file"
+      ? element
+      : null;
+  const label = self instanceof HTMLLabelElement ? self : self.closest("label");
+  const found = file(self) ?? file(label?.control);
+  if (found) {
+    return found;
+  }
+  const controlled = (self.getAttribute("aria-controls") ?? "")
+    .split(" ")
+    .filter(Boolean)
+    .map((id) => file(document.getElementById(id)))
+    .filter((element) => element !== null);
+  if (controlled.length === 1) {
+    return controlled[0];
+  }
+  if (self instanceof HTMLButtonElement && self.type === "button") {
+    const inputs = self.form?.querySelectorAll("input[type=file]") ?? [];
+    return inputs.length === 1 ? inputs[0] : null;
+  }
+  return null;
+}
+async function fileInput(tab: Tab, objectId: unknown) {
+  const { result } = await tab.send("Runtime.callFunctionOn", {
+    functionDeclaration: fileInputOf.toString(),
+    objectGroup: "action",
+    objectId,
+  });
+  const input = (result as Json).objectId;
+  if (!input) {
+    fail("stale_ref");
+  }
+  return input;
 }
 async function validateUpload(upload?: EngineUpload) {
   if (!upload) {
@@ -312,6 +387,7 @@ async function resolve(
     // dialog or replace itself without ever returning the CDP reply.
     markSensitive(secret.value);
   }
+  const input = upload ? await fileInput(tab, objectId) : undefined;
   const { result } = await tab.send("Runtime.callFunctionOn", {
     arguments: [
       { value: command.tool },
@@ -323,9 +399,10 @@ async function resolve(
       },
       { value: actual.origin },
       { value: secret?.allowedHosts ?? [] },
-      upload && !tab.deps.files
-        ? await remoteFile(tab, objectId, upload)
+      upload && input && !tab.deps.files
+        ? await remoteFile(tab, input, upload)
         : { value: null },
+      input ? { objectId: input } : { value: null },
     ],
     functionDeclaration: prepare.toString(),
     objectId,
@@ -339,8 +416,8 @@ async function resolve(
   if (!point || tab.revision !== actual.revision) {
     fail("stale_ref");
   }
-  if (upload && tab.deps.files) {
-    await stage(tab, upload, objectId, actual.revision);
+  if (upload && input && tab.deps.files) {
+    await stage(tab, upload, input, actual.revision);
   }
   return point;
 }

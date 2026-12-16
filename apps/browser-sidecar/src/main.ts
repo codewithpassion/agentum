@@ -1,11 +1,10 @@
-import { unlink, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { createEngine, type EngineCommand } from "@repo/browser-engine";
 import { BrowserCommandRequestSchema } from "@repo/protocol/computer";
+import { files } from "./files.ts";
 import { pipe, verify } from "./pipe.ts";
 import { allowed, listenProxy } from "./proxy.ts";
 
-const safeExtension = /\.[a-z0-9]{1,12}$/i;
 const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
 const { owner, policy } = JSON.parse((await lines.next()).value) as {
   owner: string[];
@@ -20,15 +19,7 @@ output({ proxy: proxy.url });
 const engine = createEngine(transport, {
   clock: Date,
   destination: (origin) => (permit(new URL(origin)) ? "allow" : "deny"),
-  files: {
-    remove: unlink,
-    async stage(bytes, fileName) {
-      const extension = safeExtension.exec(fileName)?.[0] ?? "";
-      const path = `${process.cwd()}/upload-${crypto.randomUUID()}${extension}`;
-      await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
-      return path;
-    },
-  },
+  files,
   id: () => crypto.randomUUID(),
   onUncontrolled: () => setTimeout(() => process.exit(1), 100),
 });

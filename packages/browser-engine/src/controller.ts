@@ -36,23 +36,64 @@ export class Controller {
   private readonly listeners = new Set<() => void>();
   blocked?: BrowserError;
   policy?: NavigationPolicy;
-  private destination(origin: string, kind: DestinationKind) {
+  /** Fetch request ID to the navigation it belongs to, followed across redirect hops. */
+  private readonly navigations = new Map<string, string>();
+  /** Origins each navigation has reached on a late-discovery approval. */
+  private readonly approvedHops = new Map<string, Set<string>>();
+  /**
+   * A late-discovery approval is spent by one top-level navigation on every
+   * host. Its redirect hops may reach the approved origin again; another
+   * navigation needs another approval. A host may answer `approval` itself
+   * (Browser Run) and still have the approval spent here.
+   */
+  private destination(
+    origin: string,
+    kind: DestinationKind,
+    navigation: string
+  ) {
     const verdict = this.deps.destination(origin, kind);
     if (
-      verdict !== "allow" ||
+      verdict === "deny" ||
       kind === "subresource" ||
-      !this.policy?.newDestinations ||
-      this.visited.has(origin) ||
-      this.policy.visitedOrigins.includes(origin)
+      (verdict === "allow" &&
+        (!this.policy?.newDestinations ||
+          this.visited.has(origin) ||
+          this.policy.visitedOrigins.includes(origin)))
     ) {
       return verdict;
     }
-    const index = this.policy.approvedOrigins.indexOf(origin);
-    if (index < 0) {
+    if (this.approvedHops.get(navigation)?.has(origin)) {
+      return "allow";
+    }
+    // Between commands the policy may be unset, and nothing is approved.
+    const policy: NavigationPolicy | undefined = this.policy;
+    const index = policy ? policy.approvedOrigins.indexOf(origin) : -1;
+    if (!policy || index < 0) {
       return "approval";
     }
-    this.policy.approvedOrigins.splice(index, 1);
+    policy.approvedOrigins.splice(index, 1);
+    this.approvedHops.set(
+      navigation,
+      new Set([...(this.approvedHops.get(navigation) ?? []), origin])
+    );
     return "allow";
+  }
+  /** Forgets navigation chains once a command's approvals are withdrawn. */
+  endApprovals() {
+    this.navigations.clear();
+    this.approvedHops.clear();
+  }
+  private navigationOf(requestId: string, redirectedFrom: unknown) {
+    const navigation =
+      (typeof redirectedFrom === "string" &&
+        this.navigations.get(redirectedFrom)) ||
+      requestId;
+    // Bounded between commands, when background navigation keeps arriving.
+    if (this.navigations.size >= 256) {
+      this.navigations.clear();
+    }
+    this.navigations.set(requestId, navigation);
+    return navigation;
   }
   onDialog?: (tab: Tab) => void;
   readonly transport: CdpTransport;
@@ -296,9 +337,13 @@ export class Controller {
     if (tab) {
       tab.kind = "navigation";
     }
+    const navigation =
+      kind === "subresource"
+        ? ""
+        : this.navigationOf(String(requestId), p.redirectedRequestId);
     const verdict =
       origin && this.status !== "stopped" && !tab?.hidden
-        ? this.destination(origin, kind)
+        ? this.destination(origin, kind, navigation)
         : "deny";
     if (verdict !== "allow") {
       // A blocked frame document does not undo the action that loaded it.

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import {
@@ -10,7 +10,7 @@ import {
   type EngineCommand,
   TRANSPORT_CLOSED,
 } from "@repo/browser-engine";
-import { launch, work } from "./chrome.ts";
+import { launch, stageUpload } from "./chrome.ts";
 import { scopedTransport } from "./context.ts";
 import { allowed, listenProxy } from "./proxy.ts";
 import {
@@ -46,7 +46,6 @@ interface Context {
   saving: boolean;
   scope: DriverScope;
 }
-const safeExtension = /\.[a-z0-9]{1,12}$/i;
 const contexts = new Map<string, Context>();
 async function create(scope: DriverScope) {
   const permit = (url: URL) => allowed(url, scope.allowedOrigins);
@@ -66,12 +65,7 @@ async function create(scope: DriverScope) {
     destination: (origin) => (permit(new URL(origin)) ? "allow" : "deny"),
     files: {
       remove: (path) => rm(path, { force: true }),
-      async stage(bytes, fileName) {
-        const extension = safeExtension.exec(fileName)?.[0] ?? "";
-        const path = `${work}/${randomUUID()}${extension}`;
-        await writeFile(path, bytes, { flag: "wx", mode: 0o644 });
-        return path;
-      },
+      stage: stageUpload,
     },
     id: randomUUID,
   });

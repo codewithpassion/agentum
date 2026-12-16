@@ -366,6 +366,7 @@ export function createEngine(
           if (c.policy) {
             c.policy.approvedOrigins = [];
           }
+          c.endApprovals();
           running = false;
           queue.values().next().value?.();
         });

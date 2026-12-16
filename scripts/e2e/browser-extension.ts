@@ -873,13 +873,23 @@ async function stopAll() {
   fixture.stop(true);
   relay.stop(true);
   // Anything still holding our work dir is an orphan this run left behind.
+  // The shells that started this script name the work dir too; skip them.
+  const ancestors = new Set<string>();
+  for (let pid = String(process.pid); pid !== "0" && !ancestors.has(pid); ) {
+    ancestors.add(pid);
+    const stat = existsSync(`/proc/${pid}/stat`)
+      ? readFileSync(`/proc/${pid}/stat`, "utf8")
+      : "";
+    // Field 4 (ppid) follows the parenthesised command name.
+    pid = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1] ?? "0";
+  }
   const left = spawn(["pgrep", "-af", WORK], { stdout: "pipe" });
   const orphans = (await new Response(left.stdout).text())
     .split("\n")
     .filter(
       (line) =>
         line.trim() &&
-        !line.startsWith(`${process.pid} `) &&
+        !ancestors.has(line.split(" ")[0] ?? "") &&
         !line.includes("pgrep")
     );
   say(

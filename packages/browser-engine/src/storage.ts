@@ -190,6 +190,11 @@ export async function restoreState(c: Controller, state: SavedBrowserState) {
     }
   }
   await Promise.all(initial.map((tab) => c.remove(tab)));
+  // Every step above fails once the browser is gone. That is a lost
+  // session, not a trimmed restore: the caller must not keep this browser.
+  if (!c.controlled) {
+    fail("session_lost");
+  }
   const current =
     state.currentTab === null ? undefined : reopened[state.currentTab];
   if (current) {

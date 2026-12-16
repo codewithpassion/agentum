@@ -1,5 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
+import { open, rm } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import {
@@ -19,6 +21,27 @@ const identity = {
   gid: Number(execFileSync("/usr/bin/id", ["-g", user])),
   uid: Number(execFileSync("/usr/bin/id", ["-u", user])),
 };
+const safeExtension = /\.[a-z0-9]{1,12}$/i;
+/**
+ * Stages an upload that Chromium reads when the form is submitted. The file is
+ * mode 0600 and owned by the browser user before any byte is written, so no
+ * other VM user (the agent's shell included) can read it.
+ */
+export async function stageUpload(bytes: Uint8Array, fileName: string) {
+  const extension = safeExtension.exec(fileName)?.[0] ?? "";
+  const path = `${work}/${randomUUID()}${extension}`;
+  const file = await open(path, "wx", 0o600);
+  try {
+    await file.chown(identity.uid, identity.gid);
+    await file.writeFile(bytes);
+  } catch (error) {
+    await rm(path, { force: true });
+    throw error;
+  } finally {
+    await file.close();
+  }
+  return path;
+}
 export const ca = "/etc/cloudflare/certs/cloudflare-containers-ca.crt";
 export function trustCa() {
   if (!existsSync(ca)) {
@@ -157,6 +180,7 @@ export async function launch() {
       "--no-first-run",
       "--disable-dev-shm-usage",
       "--disable-background-networking",
+      "--disable-component-extensions-with-background-pages",
       "--disable-component-update",
       "--disable-sync",
       "--disable-field-trial-config",

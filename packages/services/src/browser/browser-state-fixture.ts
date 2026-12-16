@@ -1,8 +1,10 @@
 import { sqliteAtomic } from "@repo/db/atomic";
 import { agents } from "@repo/db/schema/agents";
+import { browserStates } from "@repo/db/schema/browser";
 import { runs } from "@repo/db/schema/runs";
 import { sessions } from "@repo/db/schema/sessions";
 import { migrated } from "@repo/db/test-db";
+import { eq } from "drizzle-orm";
 import { memoryBrowserObjects } from "./ports.ts";
 export const input = {
   agentId: "a",
@@ -57,9 +59,29 @@ export const fixture = () => {
       time += ms;
     },
     atomic: sqliteAtomic(db),
+    /** The row writes the session service makes between runs (`scripts/e2e/browser-run-local.ts`). */
+    claim: (stateId: string, runId: string) =>
+      db
+        .update(browserStates)
+        .set({ claimRunId: runId })
+        .where(eq(browserStates.id, stateId))
+        .run(),
     clock,
     db,
+    finishRun: (id: string) =>
+      db.update(runs).set({ status: "done" }).where(eq(runs.id, id)).run(),
     objects: memoryBrowserObjects(),
     secretsKey: btoa("a".repeat(32)),
+    startRun: (id: string) =>
+      db
+        .insert(runs)
+        .values({
+          ...actor,
+          id,
+          inputText: "again",
+          sessionId: "s",
+          status: "running",
+        })
+        .run(),
   };
 };
