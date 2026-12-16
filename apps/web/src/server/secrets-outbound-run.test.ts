@@ -193,3 +193,33 @@ describe("attributeRequest: isolate and stale props", () => {
     expect(result).toMatchObject({ ok: false, status: 403 });
   });
 });
+
+test("VM browser forbids tokenless booking even for one live run", async () => {
+  const props = await vmProps([{ runId: RUN_A, token: tokenA }]);
+  props.requireToken = true;
+  const live = liveExcept(RUN_B);
+  expect((await attributeRequest(request(), props, live)).ok).toBe(false);
+  expect((await attributeRequest(request(tokenA), props, live)).ok).toBe(true);
+  const [run] = props.runs;
+  if (!run) {
+    throw new Error("Missing run");
+  }
+  run.browser = {
+    hash: await hashEgressToken(tokenB),
+    hosts: ["api.example.test"],
+  };
+  expect((await attributeRequest(request(tokenB), props, live)).ok).toBe(true);
+  for (const url of [
+    "http://api.example.test",
+    "https://api.example.test:8443",
+    "https://decoy.test",
+  ]) {
+    // biome-ignore lint/performance/noAwaitInLoops: check each rejected endpoint
+    const result = await attributeRequest(
+      new Request(url, { headers: request(tokenB).headers }),
+      props,
+      live
+    );
+    expect(result.ok).toBe(false);
+  }
+});

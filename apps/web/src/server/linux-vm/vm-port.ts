@@ -107,6 +107,7 @@ export interface VmEgressRun {
  */
 export interface VmEgress {
   hosts: string[];
+  requireToken?: boolean;
   run: VmEgressRun;
   tokenHash: string;
 }
@@ -118,7 +119,12 @@ export interface VmEgress {
  */
 export interface VmEgressProps {
   agentId: string;
-  runs: { runId: string; tokenHash?: string }[];
+  requireToken?: boolean;
+  runs: {
+    runId: string;
+    tokenHash?: string;
+    browser?: { hash: string; hosts: string[] };
+  }[];
   workspaceId: string;
 }
 

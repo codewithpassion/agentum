@@ -1,3 +1,4 @@
+import type { BrowserCall, Reply } from "../../../container/browser/rpc.ts";
 import type { LinuxVm } from "./vm-port.ts";
 import { VmFileError } from "./vm-port.ts";
 import type { VmReply, VmSession } from "./vm-session.ts";
@@ -19,9 +20,11 @@ const unwrap = async <T>(reply: Promise<VmReply<T>>): Promise<T> => {
 export const durableVm = (
   namespace: DurableObjectNamespace<VmSession>,
   agentId: string
-): LinuxVm => {
+): LinuxVm & { browser: (input: BrowserCall) => Promise<Reply> } => {
   const stub = namespace.get(namespace.idFromName(agentId));
   return {
+    browser: (input) =>
+      (stub as unknown as Pick<VmSession, "browser">).browser(input),
     checkpoint: (run) => stub.checkpoint(run),
     exec: (input) => stub.exec(input),
     list: (path) => unwrap(stub.list(path)),

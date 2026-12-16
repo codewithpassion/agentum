@@ -1,3 +1,5 @@
+import type { BrowserStateStore } from "@repo/services/browser/browser-state";
+import type { BrowserCall, Reply } from "../../../container/browser/rpc.ts";
 // The logic of one agent's Linux VM, kept free of `cloudflare:workers` and of
 // the Sandbox SDK so bun can test it with a fake container. `vm-session.ts`
 // wraps it in the Durable Object. The VM is named by agent.
@@ -10,6 +12,8 @@
 // ends (`checkpoint`), and every restore and snapshot is reported through
 // `report`, for a `workspace.snapshot` event on a run. A command runs with no environment of ours and under a
 // wall-time cap, and its output is read up to a cap.
+import { hashEgressToken, mintEgressToken } from "../secrets-outbound-run.ts";
+import { vmBrowser } from "./vm-browser.ts";
 import {
   type LinuxVm,
   VM_HOME_DIR,
@@ -82,6 +86,7 @@ const APPLIED_KEY = "egress-applied";
 
 /** One run's entry. An entry stored before run tokens has no hash. */
 interface EgressEntry {
+  browserHash?: string;
   hosts: string[];
   runId: string;
   tokenHash?: string;
@@ -90,6 +95,7 @@ interface EgressEntry {
 /** Every run that uses the VM, oldest first. */
 interface EgressRegistry {
   agentId: string;
+  requireToken?: boolean;
   runs: EgressEntry[];
   workspaceId: string;
 }
@@ -104,7 +110,13 @@ while [ ! -s ${CA_PATH} ]; do
   i=$((i + 1))
   sleep 0.1
 done
-cp ${CA_PATH} /usr/local/share/ca-certificates/cloudflare-containers-ca.crt && update-ca-certificates`;
+cp ${CA_PATH} /usr/local/share/ca-certificates/cloudflare-containers-ca.crt && update-ca-certificates &&
+runuser -u agentum-browser -- sh -ec '
+  db=/home/agentum-browser/.pki/nssdb
+  mkdir -p "$db"
+  test -f "$db/cert9.db" || certutil -N --empty-password -d sql:"$db"
+  certutil -A -d sql:"$db" -n egress -t "C,," -i ${CA_PATH}
+'`;
 /** The exit code of a command that `timeout -k` had to kill: the signal number 9 plus 128. */
 const KILLED_EXIT_CODE = 137;
 /** `timeout` waits this many seconds after TERM before it kills the command. */
@@ -127,6 +139,7 @@ export const INSTALL_ENV: Readonly<Record<string, string>> = {
   NODE_PATH: `${INSTALL_PREFIX}/lib/node_modules`,
   NPM_CONFIG_PREFIX: INSTALL_PREFIX,
   PATH: `${INSTALL_PREFIX}/bin:${SYSTEM_PATH}`,
+  PLAYWRIGHT_BROWSERS_PATH: "/opt/ms-playwright",
 };
 
 export interface VmProcess {
@@ -144,6 +157,7 @@ export interface VmContainer {
       cwd?: string;
       env?: Record<string, string>;
       signal?: AbortSignal;
+      stdin?: ReadableStream<Uint8Array>;
     }
   ) => Promise<VmProcess>;
   readonly running: boolean;
@@ -194,6 +208,7 @@ export interface VmNetwork {
 
 export interface VmCoreDeps<TSnapshot extends VmSnapshot = VmSnapshot> {
   backups: VmBackups<TSnapshot>;
+  browserStates?: () => BrowserStateStore;
   /** How long a checkpoint waits for the calls in flight before it skips. */
   checkpointWaitMs?: number;
   container: VmContainer;
@@ -305,6 +320,7 @@ const readCapped = (
 
 export const createVmCore = <TSnapshot extends VmSnapshot>({
   backups,
+  browserStates,
   checkpointWaitMs = CHECKPOINT_WAIT_MS,
   container,
   deleteAlarm,
@@ -319,6 +335,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
   sleep = defaultSleep,
   storage,
 }: VmCoreDeps<TSnapshot>) => {
+  const browsers = vmBrowser(container, storage, browserStates);
   let busy = 0;
   /** Calls past the start: running commands and file calls. A call still waiting for its turn is not counted. */
   let inFlight = 0;
@@ -486,8 +503,15 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
     }
     await network.intercept(hosts, {
       agentId: registry.agentId,
-      runs: registry.runs.map(({ runId, tokenHash }) =>
-        tokenHash === undefined ? { runId } : { runId, tokenHash }
+      ...(registry.requireToken ? { requireToken: true } : {}),
+      runs: registry.runs.map(
+        ({ runId, tokenHash, browserHash, hosts: runHosts }) => ({
+          runId,
+          ...(tokenHash ? { tokenHash } : {}),
+          ...(registry.requireToken && browserHash
+            ? { browser: { hash: browserHash, hosts: runHosts } }
+            : {}),
+        })
       ),
       workspaceId: registry.workspaceId,
     });
@@ -517,21 +541,15 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
       if (!container.running) {
         await storage.delete(TRUSTED_KEY);
         await storage.delete(APPLIED_KEY);
+        await browsers.crashed();
         container.start();
       }
       await container.setInactivityTimeout(inactivityMs);
       await waitReady();
       await prepareWorkdir();
-      // A VM whose requests go out without the platform's headers is better than no VM, so a failure here only warns.
-      try {
-        const registry = await loadRegistry();
-        if (applyStored && registry !== undefined) {
-          await applyEgress(registry);
-        }
-      } catch (error) {
-        console.warn(
-          `LinuxVm ${label}: applying the outbound egress failed: ${describe(error)}`
-        );
+      const registry = await loadRegistry();
+      if (applyStored && registry !== undefined) {
+        await applyEgress(registry);
       }
       await storage.put(PREPARED_KEY, true);
     } catch (error) {
@@ -724,14 +742,84 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
       ...others,
       { hosts: egress.hosts, runId, tokenHash: egress.tokenHash },
     ];
-    return { agentId, runs: runs.slice(-MAX_EGRESS_RUNS), workspaceId };
+    return {
+      agentId,
+      requireToken: egress.requireToken ?? false,
+      runs: runs.slice(-MAX_EGRESS_RUNS),
+      workspaceId,
+    };
+  };
+
+  // The browser shares the registry with shell commands, but never their
+  // token. A new DO instance must rotate the browser hash before dispatch.
+  const tokens = new Map<string, string>();
+  async function browserClaim(run: VmEgressRun) {
+    const registry = await loadRegistry();
+    if (!registry) {
+      throw new Error("Missing VM egress");
+    }
+    const entry = registry.runs.find((r) => r.runId === run.runId);
+    if (
+      !(network && registry.requireToken) ||
+      registry.agentId !== run.agentId ||
+      registry.workspaceId !== run.workspaceId ||
+      !entry
+    ) {
+      throw new Error("Browser egress unavailable");
+    }
+    let token = tokens.get(run.runId);
+    if (!(token && entry.browserHash)) {
+      token = mintEgressToken();
+      entry.browserHash = await hashEgressToken(token);
+      await saveRegistry(registry);
+      await applyEgress(registry);
+      tokens.set(run.runId, token);
+    }
+    return { hosts: entry.hosts, token };
+  }
+
+  const browser = (input: BrowserCall): Promise<Reply> => {
+    if (
+      input.op !== "open" &&
+      input.op !== "execute" &&
+      input.op !== "capabilities"
+    ) {
+      return inTurn(() => browsers.browser(input));
+    }
+    if (input.op === "execute") {
+      return call(start, async () => {
+        const claim = await inTurn(() => browserClaim(input.scope));
+        return await browsers.browser(input, claim);
+      });
+    }
+    return call(start, () =>
+      inTurn(async () => {
+        await browserClaim(input.scope);
+        return await browsers.browser(input);
+      })
+    );
   };
 
   const setEgress: LinuxVm["setEgress"] = (egress) =>
     call(
       async () => {
         // Within one turn, so a call that arrives now waits for the new intercepts.
-        const registry = withRun(await loadRegistry(), egress);
+        const previous = await loadRegistry();
+        if (
+          previous?.requireToken &&
+          !egress.requireToken &&
+          container.running
+        ) {
+          // Never allow an old VM page to inherit tokenless shell booking.
+          await browsers.checkpoint(true, true);
+        }
+        const registry = withRun(previous, egress);
+        tokens.delete(egress.run.runId);
+        for (const key of tokens.keys()) {
+          if (!registry.runs.some((r) => r.runId === key)) {
+            tokens.delete(key);
+          }
+        }
         await saveRegistry(registry);
         // The start must not apply the stored egress as well: this call applies it once, and its failure must reach the caller.
         await start(false);
@@ -750,6 +838,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
       ) {
         return;
       }
+      tokens.delete(runId);
       const next = {
         ...registry,
         runs: registry.runs.filter((run) => run.runId !== runId),
@@ -954,6 +1043,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
       if (busy > 0) {
         return false;
       }
+      await browsers.checkpoint(true);
       if (!(await snapshotBeforeSleep())) {
         return false;
       }
@@ -967,11 +1057,15 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
   const alarm = async (): Promise<void> => {
     alarmSet = false;
     if (!container.running) {
+      await browsers.crashed();
       return;
     }
     // A restarted Durable Object loses the timeout it set.
     await container.setInactivityTimeout(inactivityMs);
     const idle = busy === 0 && now() - lastActivity >= idleMs;
+    if (!idle) {
+      await inTurn(() => browsers.checkpoint(false));
+    }
     if (!(idle && (await sleepNow()))) {
       alarmSet = true;
       await setAlarm(now() + CHECK_MS);
@@ -1001,6 +1095,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
 
   return {
     alarm,
+    browser,
     checkpoint,
     exec,
     list,

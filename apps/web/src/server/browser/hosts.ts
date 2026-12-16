@@ -6,5 +6,8 @@
 //   shared_tab   BC.8  shared-tab-host.ts, over the machine relay
 // A backend with no host answers `offline`.
 import type { BrowserHosts } from "@repo/services/browser/ports";
+import { vmHost } from "./vm-host.ts";
 
-export const browserHostsOf = (_env: Env): BrowserHosts => ({});
+export const browserHostsOf = (env: Env): BrowserHosts => ({
+  vm: env.LINUX_VM ? vmHost(env) : undefined,
+});

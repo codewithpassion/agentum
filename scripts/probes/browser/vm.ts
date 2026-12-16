@@ -94,7 +94,14 @@ async function main(): Promise<void> {
     return;
   }
   const base = await docker(
-    ["build", "-t", BASE_TAG, join(REPO_ROOT, "apps/web/container")],
+    [
+      "build",
+      "-t",
+      BASE_TAG,
+      "-f",
+      join(REPO_ROOT, "apps/web/container/Dockerfile"),
+      REPO_ROOT,
+    ],
     "build-base.log"
   );
   const probe = await docker(

@@ -39,7 +39,12 @@
       "name": "harbourmaster-vmsession",
       "class_name": "VmSession",
       "scheduling_policy": "durable_object",
-      "images": { "base": { "dockerfile": "./container/Dockerfile" } }
+      "images": {
+        "base": {
+          "dockerfile": "./container/Dockerfile",
+          "build_context": "../.."
+        }
+      }
     }
   ],
   // The sandbox for skill scripts (run_skill_script): a Dynamic Worker made for
@@ -184,7 +189,12 @@
           "name": "harbourmaster-vmsession-staging",
           "class_name": "VmSession",
           "scheduling_policy": "durable_object",
-          "images": { "base": { "dockerfile": "./container/Dockerfile" } }
+          "images": {
+            "base": {
+              "dockerfile": "./container/Dockerfile",
+              "build_context": "../.."
+            }
+          }
         }
       ],
       "worker_loaders": [{ "binding": "LOADER" }],
