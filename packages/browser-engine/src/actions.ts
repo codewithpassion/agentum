@@ -1,5 +1,7 @@
-import type { EngineCommand } from "./commands.ts";
-import { fail, type Json, truncate } from "./common.ts";
+import { BROWSER_LIMITS as limits } from "@repo/protocol/browser";
+import type { EngineCommand, EngineUpload } from "./commands.ts";
+import { Fault, fail, type Json, truncate } from "./common.ts";
+import { press, scroll, settle } from "./interactions.ts";
 import { identity } from "./references.ts";
 import type { Tab } from "./tab.ts";
 
@@ -27,13 +29,30 @@ export async function textSnapshot(tab: Tab) {
 
 type Action = Extract<
   EngineCommand,
-  { tool: "browser_click" | "browser_fill" | "browser_type" }
+  {
+    tool:
+      | "browser_click"
+      | "browser_fill"
+      | "browser_type"
+      | "browser_fill_secret"
+      | "browser_upload"
+      | "browser_press"
+      | "browser_scroll"
+      | "browser_hover";
+  }
 >;
 
 // Executed against a resolved DOM object in an isolated world. Page code
 // cannot replace the hit test or the native element methods in this world.
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: this entire function runs in Chromium without module bindings
-function prepare(this: HTMLElement, mode: string, value: string) {
+function prepare(
+  this: HTMLElement,
+  mode: string,
+  value: string,
+  origin: string,
+  hosts: string[],
+  file?: { name: string; type: string; data: string }
+) {
   if (
     !this.isConnected ||
     this.ownerDocument !== document ||
@@ -58,11 +77,71 @@ function prepare(this: HTMLElement, mode: string, value: string) {
   if (!this.contains(document.elementFromPoint(x, y))) {
     return null;
   }
-  if (mode === "browser_click") {
+  if (mode === "browser_press") {
+    this.focus();
+    return document.activeElement === this && this.isConnected
+      ? { focused: true }
+      : null;
+  }
+  if (mode === "browser_upload") {
+    if (!(this instanceof HTMLInputElement) || this.type !== "file") {
+      return null;
+    }
+    if (file) {
+      const transfer = new DataTransfer();
+      transfer.items.add(
+        new File(
+          [Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0))],
+          file.name,
+          { type: file.type }
+        )
+      );
+      this.files = transfer.files;
+      this.dispatchEvent(new Event("input", { bubbles: true }));
+      this.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    return { uploaded: true };
+  }
+  if (
+    mode === "browser_click" ||
+    mode === "browser_hover" ||
+    mode === "browser_scroll"
+  ) {
     return { x, y };
   }
   if (this.matches('[readonly],[aria-readonly="true"]')) {
     return null;
+  }
+  if (mode === "browser_fill_secret") {
+    // biome-ignore lint/performance/useTopLevelRegex: injected without module scope
+    const host = location.hostname.replace(/\.$/, "");
+    if (
+      !(
+        this instanceof HTMLInputElement &&
+        [
+          "text",
+          "password",
+          "email",
+          "search",
+          "url",
+          "tel",
+          "number",
+        ].includes(this.type)
+      ) ||
+      location.protocol !== "https:" ||
+      globalThis.origin !== origin ||
+      !hosts.some((pattern) =>
+        pattern.startsWith("*.")
+          ? host.endsWith(pattern.slice(1))
+          : host === pattern
+      )
+    ) {
+      return null;
+    }
+    this.value = value;
+    this.dispatchEvent(new Event("input", { bubbles: true }));
+    this.dispatchEvent(new Event("change", { bubbles: true }));
+    return { filled: true };
   }
   if (this instanceof HTMLSelectElement && mode === "browser_fill") {
     if (
@@ -114,7 +193,34 @@ function prepare(this: HTMLElement, mode: string, value: string) {
   }
   return { editable: true };
 }
-async function resolve(tab: Tab, command: Action) {
+async function validateUpload(upload?: EngineUpload) {
+  if (!upload) {
+    fail("denied");
+  }
+  if (upload.bytes.byteLength > limits.maxUploadBytes) {
+    fail("too_large");
+  }
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    upload.bytes as Uint8Array<ArrayBuffer>
+  );
+  if (
+    Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0")
+    ).join("") !== upload.sha256
+  ) {
+    fail("denied");
+  }
+  return upload;
+}
+function encoded(upload: EngineUpload) {
+  let data = "";
+  for (let i = 0; i < upload.bytes.length; i += 32_768) {
+    data += String.fromCharCode(...upload.bytes.subarray(i, i + 32_768));
+  }
+  return { data: btoa(data), name: upload.fileName, type: upload.mimeType };
+}
+async function target(tab: Tab, command: Action) {
   const { input } = command;
   const context = await tab.world();
   let expected: Awaited<ReturnType<typeof identity>>;
@@ -149,13 +255,57 @@ async function resolve(tab: Tab, command: Action) {
   ) {
     fail("stale_ref");
   }
+  const { objectId } = object as Json;
+  if (!objectId || tab.revision !== actual.revision) {
+    fail("stale_ref");
+  }
+  return { actual, objectId };
+}
+async function resolve(
+  tab: Tab,
+  command: Action,
+  secrets: Set<string>,
+  upload?: EngineUpload
+) {
+  const { objectId, actual } = await target(tab, command);
+  const secret =
+    command.tool === "browser_fill_secret" ? command.secret : undefined;
+  if (command.tool === "browser_fill_secret") {
+    if (
+      !secret?.value ||
+      secret.name !== command.input.secret ||
+      !actual.origin?.startsWith("https://")
+    ) {
+      fail("denied");
+    }
+    const host = new URL(actual.origin).hostname;
+    if (
+      !secret.allowedHosts.some((pattern) =>
+        pattern.startsWith("*.")
+          ? host.endsWith(pattern.slice(1))
+          : host === pattern
+      )
+    ) {
+      fail("denied");
+    }
+    secrets.add(secret.value);
+    tab.sensitiveLoaders.add(tab.loader);
+  }
   const { result } = await tab.send("Runtime.callFunctionOn", {
     arguments: [
       { value: command.tool },
-      { value: command.tool === "browser_fill" ? command.input.value : "" },
+      {
+        value:
+          command.tool === "browser_fill"
+            ? command.input.value
+            : (secret?.value ?? ""),
+      },
+      { value: actual.origin },
+      { value: secret?.allowedHosts ?? [] },
+      { value: upload && !tab.deps.files ? encoded(upload) : null },
     ],
     functionDeclaration: prepare.toString(),
-    objectId: (object as Json).objectId,
+    objectId,
     returnByValue: true,
   });
   const point = (result as Json).value as {
@@ -166,13 +316,75 @@ async function resolve(tab: Tab, command: Action) {
   if (!point || tab.revision !== actual.revision) {
     fail("stale_ref");
   }
+  if (upload && tab.deps.files) {
+    await stage(tab, upload, objectId, actual.revision);
+  }
   return point;
 }
-export async function act(tab: Tab, command: Action) {
+async function stage(
+  tab: Tab,
+  upload: EngineUpload,
+  objectId: unknown,
+  revision: number
+) {
+  if (upload && tab.deps.files) {
+    const path = await tab.deps.files.stage(upload.bytes, upload.fileName);
+    try {
+      if (tab.revision !== revision) {
+        fail("stale_ref");
+      }
+      await tab.send("DOM.setFileInputFiles", { files: [path], objectId });
+      if (tab.revision !== revision) {
+        fail("stale_ref");
+      }
+      // Chromium reads the file lazily when the form is submitted.
+      tab.staged.add(path);
+    } finally {
+      if (!tab.staged.has(path)) {
+        await tab.deps.files.remove(path);
+      }
+    }
+  }
+}
+async function resolvePoint(tab: Tab, command: Action, secrets: Set<string>) {
+  const upload =
+    command.tool === "browser_upload"
+      ? await validateUpload(command.upload)
+      : undefined;
+  const point =
+    command.input.ref || "selector" in command.input
+      ? await resolve(tab, command, secrets, upload).catch((error: unknown) => {
+          if (error instanceof Fault) {
+            throw error;
+          }
+          fail("stale_ref");
+        })
+      : undefined;
+  return { point, upload };
+}
+export async function act(tab: Tab, command: Action, secrets: Set<string>) {
   const { revision, documentId } = tab;
   try {
-    const point = await resolve(tab, command).catch(() => fail("stale_ref"));
-    if (command.tool === "browser_click") {
+    const { point, upload } = await resolvePoint(tab, command, secrets);
+    if (command.tool === "browser_scroll") {
+      return scroll(tab, command.input);
+    }
+    if (command.tool === "browser_press") {
+      await press(tab, command.input.key);
+    } else if (!point) {
+      fail("stale_ref");
+    } else if (command.tool === "browser_upload") {
+      return { ...tab.receipt, bytes: upload?.bytes.length ?? 0 };
+    } else if (command.tool === "browser_fill_secret") {
+      return tab.receipt;
+    } else if (command.tool === "browser_hover") {
+      await tab.send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: point.x,
+        y: point.y,
+      });
+      return tab.receipt;
+    } else if (command.tool === "browser_click") {
       const mouse = { button: "left", clickCount: 1, x: point.x, y: point.y };
       await tab.send("Input.dispatchMouseEvent", {
         ...mouse,
@@ -182,11 +394,10 @@ export async function act(tab: Tab, command: Action) {
         ...mouse,
         type: "mouseReleased",
       });
+    }
+    if (command.tool === "browser_press" || command.tool === "browser_click") {
       // A renderer round trip flushes same-document and window.open events.
-      await tab
-        .send("Runtime.evaluate", { expression: "void 0" })
-        .catch(() => undefined);
-      await tab.pendingNavigation;
+      await settle(tab);
       let navigation: "same_document" | "new_document" | "none" = "none";
       if (tab.documentId !== documentId) {
         navigation = "new_document";
@@ -195,30 +406,34 @@ export async function act(tab: Tab, command: Action) {
       }
       return { ...tab.receipt, navigation, pendingDialogId: null };
     }
-    if (!point.selected) {
-      const text =
+    if (!point?.selected) {
+      await insert(
+        tab,
         command.tool === "browser_type"
           ? command.input.text
-          : command.input.value;
-      if (text) {
-        await tab.send("Input.insertText", { text });
-      } else {
-        await tab.send("Input.dispatchKeyEvent", {
-          key: "Backspace",
-          type: "keyDown",
-          windowsVirtualKeyCode: 8,
-        });
-        await tab.send("Input.dispatchKeyEvent", {
-          key: "Backspace",
-          type: "keyUp",
-          windowsVirtualKeyCode: 8,
-        });
-      }
+          : command.input.value
+      );
     }
     return tab.receipt;
   } finally {
     await tab
       .send("Runtime.releaseObjectGroup", { objectGroup: "action" })
       .catch(() => undefined);
+  }
+}
+async function insert(tab: Tab, text: string) {
+  if (text) {
+    await tab.send("Input.insertText", { text });
+  } else {
+    await tab.send("Input.dispatchKeyEvent", {
+      key: "Backspace",
+      type: "keyDown",
+      windowsVirtualKeyCode: 8,
+    });
+    await tab.send("Input.dispatchKeyEvent", {
+      key: "Backspace",
+      type: "keyUp",
+      windowsVirtualKeyCode: 8,
+    });
   }
 }

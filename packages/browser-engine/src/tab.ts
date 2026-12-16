@@ -9,6 +9,22 @@ type Dialog = NonNullable<
   Extract<BrowserToolResult<"browser_dialog">, { action: "inspect" }>["pending"]
 >;
 export class Tab {
+  readonly sensitiveLoaders = new Set<string>();
+  get sensitive() {
+    return this.sensitiveLoaders.has(this.loader);
+  }
+  readonly staged = new Set<string>();
+  async cleanup() {
+    const paths = [...this.staged];
+    this.staged.clear();
+    await Promise.allSettled(
+      paths.map((path) => this.deps.files?.remove(path))
+    );
+  }
+  private idle = false;
+  get networkIdle() {
+    return this.idle;
+  }
   readonly refs = new References();
   readonly feeds = new Feeds();
   readonly tabId: string;
@@ -96,6 +112,10 @@ export class Tab {
     this.refs.clear();
   }
   commit(frame: Json) {
+    if (this.loader !== frame.loaderId) {
+      this.idle = false;
+      this.cleanup().catch(() => undefined);
+    }
     this.frame = String(frame.id);
     this.url = String(frame.url) + (frame.urlFragment ?? "");
     this.loader = String(frame.loaderId);
@@ -106,6 +126,9 @@ export class Tab {
     if (p.name === "init" && loader !== this.loader) {
       this.invalidate();
       this.loader = loader;
+    }
+    if (loader === this.loader && p.name === "networkIdle") {
+      this.idle = true;
     }
     if (p.name === "load") {
       this.loaded.add(loader);

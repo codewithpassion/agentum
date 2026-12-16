@@ -10,6 +10,8 @@ import type { Engine, EngineDeps } from "./api.ts";
 import type { EngineCommand, EngineResult } from "./commands.ts";
 import { Fault, fail, failure, scopeKey } from "./common.ts";
 import { Controller } from "./controller.ts";
+import { evaluate, history, wait } from "./interactions.ts";
+import { redact } from "./redact.ts";
 import { exportState, restoreState } from "./storage.ts";
 import type { Tab } from "./tab.ts";
 import type { CdpTransport } from "./transport.ts";
@@ -88,11 +90,30 @@ async function dispatch(
       const { nodes } = await tab.refs.page(tab, {}, cmd.input);
       return result({ nodes, ok: true, tabId });
     }
+    case "browser_gif":
+      return c.recorder.command(tab, cmd.input);
+    case "browser_evaluate":
+      return result(await evaluate(tab, cmd.input.expression));
+    case "browser_wait":
+      return result(await wait(tab, cmd.input, cmd.deadlineMs));
+    case "browser_history":
+      return result(await history(tab, cmd.input.direction));
+    case "browser_fill_secret":
+    case "browser_upload":
+    case "browser_scroll":
+    case "browser_hover":
+    case "browser_press":
     case "browser_type":
     case "browser_fill":
     case "browser_click":
-      return result(await act(tab, cmd));
+      if (cmd.tool === "browser_fill_secret") {
+        c.recorder.invalidate(tab);
+      }
+      return result(await act(tab, cmd, c.secrets));
     case "browser_screenshot": {
+      if (tab.sensitive) {
+        fail("sensitive");
+      }
       const { data } = await tab.send<{ data: string }>(
         "Page.captureScreenshot",
         { captureBeyondViewport: false, format: "png" }
@@ -154,6 +175,7 @@ export function createEngine(
   function bind(cmd: EngineCommand) {
     const key = scopeKey(cmd.scope);
     if (scope !== key) {
+      c.recorder.clear();
       for (const tab of c.visible) {
         tab.reset();
       }
@@ -163,7 +185,7 @@ export function createEngine(
   function finish(answer: EngineResult) {
     answer.newOrigins = Array.from(c.origins);
     c.origins.clear();
-    return answer;
+    return redact(answer, c.secrets);
   }
   async function decide(tab: Tab, accept: boolean, promptText?: string) {
     const previous = tab.dialog;
@@ -232,8 +254,12 @@ export function createEngine(
       return;
     }
     const navigation =
-      cmd.tool === "browser_navigate" || cmd.tool === "browser_new_tab";
-    const cap = navigation ? limits.maxNavigationMs : limits.maxActionMs;
+      cmd.tool === "browser_navigate" ||
+      cmd.tool === "browser_new_tab" ||
+      cmd.tool === "browser_history";
+    const normalCap = navigation ? limits.maxNavigationMs : limits.maxActionMs;
+    const cap =
+      cmd.tool === "browser_evaluate" ? limits.evaluateDeadlineMs : normalCap;
     const ms = Math.min(cmd.deadlineMs - deps.clock.now(), cap);
     if (ms <= 0) {
       reply(result(failure("timeout")));
@@ -245,7 +271,18 @@ export function createEngine(
       stop.resolve(result(failure(read ? "session_lost" : "outcome_unknown")))
     );
     const expire = () => {
-      stop.resolve(result(failure(read ? "timeout" : "outcome_unknown")));
+      stop.resolve(
+        result(
+          failure(
+            read || cmd.tool === "browser_evaluate"
+              ? "timeout"
+              : "outcome_unknown"
+          )
+        )
+      );
+      if (cmd.tool === "browser_wait") {
+        return;
+      }
       c.lose();
     };
     let timer = setTimeout(expire, ms);

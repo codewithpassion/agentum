@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noMisplacedAssertion: shared test body invoked by each host test
+
 import { expect } from "bun:test";
 import { browserResultSchemas } from "@repo/protocol/browser";
 import type { SavedBrowserState } from "../src/index.ts";
@@ -7,6 +8,7 @@ import {
   createEngine,
   type EngineToolCall,
 } from "../src/index.ts";
+import { type Call, fixture, tools } from "./tools.test.ts";
 
 const login = (restoring: boolean) => `<script>
 (async()=>{
@@ -33,16 +35,53 @@ const form = `<title>Form</title><input aria-label="Account"><button onclick="do
 <script>console.log("ready")</script>`;
 
 type Launch = () => Promise<{
+  files?: import("../src/index.ts").EngineDeps["files"];
   transport: CdpTransport;
   dispose: () => Promise<void>;
 }>;
 export async function runConformance(launch: Launch) {
+  let digest = "";
+  const cert = globalThis.Bun.spawnSync([
+    "openssl",
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-subj",
+    "/CN=127.0.0.1",
+    "-keyout",
+    "/dev/stdout",
+    "-out",
+    "/dev/stdout",
+  ]);
+  const pem = cert.stdout.toString();
+  const tls = globalThis.Bun.serve({
+    fetch: () =>
+      new Response(fixture, { headers: { "Content-Type": "text/html" } }),
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { cert: pem, key: pem },
+  });
   let restoring = false;
   const hits: string[] = [];
   const server = globalThis.Bun.serve({
     async fetch(request): Promise<Response> {
       const path = new URL(request.url).pathname;
       hits.push(path);
+      if (path === "/submit" && request.method === "POST") {
+        const file = (await request.formData()).get("file");
+        if (file instanceof Blob) {
+          digest = new globalThis.Bun.CryptoHasher("sha256")
+            .update(await file.arrayBuffer())
+            .digest("hex");
+        }
+      }
+      if (path === "/download") {
+        return new Response("file", {
+          headers: { "Content-Disposition": "attachment" },
+        });
+      }
       if (path === "/redirect") {
         return Response.redirect(`${other}/blocked`);
       }
@@ -57,6 +96,7 @@ export async function runConformance(launch: Launch) {
         "/login": login(restoring),
         "/popup": `<button onclick="window.open('${other}/blocked')">Open</button>`,
         "/script-redirect": `<img src="/slow"><script>location.replace("/after")</script>`,
+        "/tools": fixture,
       };
       return new Response(pages[path] ?? form, {
         headers: { "Content-Type": "text/html" },
@@ -79,6 +119,9 @@ export async function runConformance(launch: Launch) {
   ];
   const configured = async () => {
     const browser = await launch();
+    await browser.transport.send("Security.setIgnoreCertificateErrors", {
+      ignore: true,
+    });
     const commands: string[] = [];
     const sent = new Map<string, string[]>();
     const sessions = new Map<string, string>();
@@ -120,10 +163,11 @@ export async function runConformance(launch: Launch) {
           decisions.push(kind);
           return deny && origin === other ? "approval" : "allow";
         },
+        files: browser.files,
         id: () => crypto.randomUUID(),
       }
     );
-    const call = (command: EngineToolCall, runId = "run", ms = 10_000) =>
+    const call = (command: Parameters<Call>[0], runId = "run", ms = 10_000) =>
       engine.execute({
         ...command,
         deadlineMs: Date.now() + ms,
@@ -356,6 +400,7 @@ export async function runConformance(launch: Launch) {
         })
       ).toMatchObject({ ok: true });
       expect(engine.controlled()).toBe(true);
+      await tools(call, base, `https://127.0.0.1:${tls.port}/`, () => digest);
       await navigate("/frame");
       const resume = commands.indexOf("iframe:Runtime.runIfWaitingForDebugger");
       expect(commands.slice(0, resume)).toContain(
@@ -414,7 +459,7 @@ export async function runConformance(launch: Launch) {
         (await call({ input: {}, tool: "browser_new_tab" })).outcome
       ).toMatchObject({ code: "busy" });
       expect((await tabs()).tabs).toHaveLength(8);
-      expect((await engine.exportState([base])).state.origins).toHaveLength(1);
+      expect((await engine.exportState([base])).state.origins).toHaveLength(2);
     } finally {
       await first.close();
     }
@@ -434,6 +479,7 @@ export async function runConformance(launch: Launch) {
       await fresh.close();
     }
   } finally {
+    tls.stop(true);
     server.stop(true);
   }
 }

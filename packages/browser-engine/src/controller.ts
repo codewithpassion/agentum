@@ -1,6 +1,7 @@
 import { BROWSER_LIMITS, type BrowserError } from "@repo/protocol/browser";
 import type { DestinationKind, EngineDeps } from "./api.ts";
 import { fail, failure, type Json, originOf, scrub } from "./common.ts";
+import { Recorder } from "./gif.ts";
 import { Tab } from "./tab.ts";
 import {
   type CdpEvent,
@@ -20,6 +21,8 @@ const pageDomains = [
   "Accessibility.enable",
 ];
 export class Controller {
+  readonly recorder = new Recorder();
+  readonly secrets = new Set<string>();
   readonly tabs = new Map<string, Tab>();
   readonly visited = new Set<string>();
   readonly origins = new Set<string>();
@@ -74,6 +77,10 @@ export class Controller {
       return;
     }
     this.status = "stopped";
+    this.recorder.clear();
+    for (const tab of this.tabs.values()) {
+      tab.cleanup().catch(() => undefined);
+    }
     for (const fn of this.listeners) {
       fn();
     }
@@ -114,10 +121,12 @@ export class Controller {
   async close() {
     this.unsubscribe?.();
     this.status = "stopped";
+    this.recorder.clear();
     for (const fn of this.listeners) {
       fn();
     }
     await Promise.allSettled([
+      ...this.visible.map((tab) => tab.cleanup()),
       this.transport.send("Target.setAutoAttach", {
         autoAttach: false,
         flatten: true,
@@ -160,6 +169,8 @@ export class Controller {
     }
   }
   private forget(tab: Tab) {
+    this.recorder.invalidate(tab);
+    tab.cleanup().catch(() => undefined);
     tab.settled();
     this.tabs.delete(tab.target);
     this.sessions.delete(tab.session);
@@ -260,7 +271,7 @@ export class Controller {
     if (this.children.has(frame)) {
       kind = "subresource";
     }
-    if (p.redirectedRequestId) {
+    if (p.redirectedRequestId && kind !== "subresource") {
       kind = "redirect";
     }
     if (tab) {
