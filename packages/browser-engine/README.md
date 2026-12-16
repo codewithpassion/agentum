@@ -8,8 +8,8 @@ Browser Run Durable Object, the VM sidecar and the machine client.
 
 The package imports only `@repo/protocol`, its own files and `bun:test`.
 `scripts/boundary-lint.ts` enforces this, so `bun run check` fails on any
-other import. It reads no globals. A host passes in a `CdpTransport` and
-`EngineDeps` (clock, destination policy, limits), so the same code runs in a
+other import. The engine reads no environment variables. A host passes in a `CdpTransport` and
+`EngineDeps` (clock, destination policy, ID source), so the same code runs in a
 Worker, a sidecar or a browser extension.
 
 ## Files
@@ -20,14 +20,45 @@ Worker, a sidecar or a browser extension.
 | `commands.ts` | `EngineCommand`, `EngineResult` and capture handles | BC.1, final |
 | `driver.ts` | The `Driver` interface every backend implements, and its open, save and end types | BC.1, final |
 | `state-format.ts` | `SavedBrowserState`, the format each driver exports and restores | BC.1, final |
-| `engine.ts` | `createEngine(transport, deps)`. A stub until BC.2 | BC.2, with BC.9 for the remaining tools |
-| `index.ts` | The public API. Import from `@repo/browser-engine` only | BC.1 |
+| `engine.ts` | `createEngine(transport, deps)`. Command queue, deadlines and dialogs | BC.2, with BC.9 for the remaining tools |
+| `controller.ts`, `tab.ts` | Recursive auto-attach, document lifetimes, browser-wide interception | BC.2 |
+| `actions.ts`, `references.ts`, `feeds.ts` | Input dispatch, AX, console and network | BC.2 |
+| `storage.ts`, `world.ts`, `codec.ts` | Storage caps, origin visits and isolated-world serialization | BC.2 |
+| `api.ts`, `index.ts`, `index.d.ts` | Shared contracts, runtime entry and DOM-free type entry for hosts | BC.2 |
 
 The types in `transport.ts`, `commands.ts`, `driver.ts` and `state-format.ts`
 are the contract the later tasks build against. Change them only through a
 contract change, never inside one backend's task.
 
+## Host lifecycle
+
+Import from `@repo/browser-engine`. Supply one conversation-scoped flat CDP
+transport and call `start()` before opening any URL. The host owns the
+transport and browser lifetime. The engine installs browser-wide document
+interception before auto-attach, including for popups. The host policy
+receives normalized origins and decides which destinations are allowed.
+Network-level filtering and context isolation belong to the host.
+
+Keep the engine attached across runs. A changed command scope invalidates
+refs, feed cursors and dialog IDs. Call `dismissIdleDialogs()` at the idle
+alarm before exporting. The next command reports any idle dismissal. Call
+`close()` to detach. After `onUncontrolled`, discard the connection and
+restore into a fresh browser. Never retry an uncertain mutation automatically.
+
 ## Checks
 
 `bun test` and `bun run typecheck` in this folder. Turbo runs both from the
 root.
+
+
+The local conformance test needs Linux Chrome for Testing revision 1248
+(`bunx playwright install chromium` in `apps/web`), or set `CHROMIUM_PATH`
+to the executable. The test skips when the executable is absent. Only the
+local test launcher disables the sandbox. It uses disposable profiles and
+two loopback fixture origins.
+
+A Bun test for another host can call `runConformance(launch)` from
+`conformance/suite.test.ts`. Each launch returns a fresh `{ transport,
+dispose }`. The browser must reach the test server on both 127.0.0.1 and
+localhost, with site isolation enabled. The suite disposes the first
+browser before checking storage in the second.

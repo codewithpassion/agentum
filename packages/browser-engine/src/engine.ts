@@ -6,67 +6,13 @@ import {
   BROWSER_LIMITS as limits,
 } from "@repo/protocol/browser";
 import { act, textSnapshot } from "./actions.ts";
+import type { Engine, EngineDeps } from "./api.ts";
 import type { EngineCommand, EngineResult } from "./commands.ts";
 import { Fault, fail, failure, scopeKey } from "./common.ts";
 import { Controller } from "./controller.ts";
-import type { SavedBrowserState } from "./state-format.ts";
 import { exportState, restoreState } from "./storage.ts";
 import type { Tab } from "./tab.ts";
 import type { CdpTransport } from "./transport.ts";
-
-/** Where a request in `Fetch.requestPaused` is headed, for the destination policy. */
-export type DestinationKind =
-  | "navigation"
-  | "redirect"
-  | "popup"
-  | "new_tab"
-  | "history"
-  | "subresource"
-  | "websocket";
-
-/**
- * The policy's verdict on a destination. `approval` fails the request and the
- * tool answers `approval_required` with the origin (late discovery, rule 5).
- */
-export type DestinationVerdict = "allow" | "deny" | "approval";
-
-/** What a host injects. Nothing here reads a global, so the engine runs unchanged in a Worker, a sidecar or an extension. */
-export interface EngineDeps {
-  clock: { now: () => number };
-  /** Origins the engine may reach, decided by the host from the conversation's policy. */
-  destination: (origin: string, kind: DestinationKind) => DestinationVerdict;
-  /** Hosts with a file system stage uploads here and set them with `DOM.setFileInputFiles`; hosts without one omit it. */
-  files?: {
-    remove: (path: string) => Promise<void>;
-    stage: (bytes: Uint8Array, fileName: string) => Promise<string>;
-  };
-  /** A fresh opaque ID (1 to 96 URL-safe characters) for refs, tabs, dialogs and recordings. */
-  id: () => string;
-  /** Called once when control lapses; the host then saves, closes and restores into a new browser. */
-  onUncontrolled?: () => void;
-}
-
-export interface ExportOutcome {
-  /** Byte size of the encoded state, after the caps. */
-  bytes: number;
-  state: SavedBrowserState;
-}
-
-export interface Engine {
-  /** Detaches without closing the browser. */
-  close: () => Promise<void>;
-  /** True while the engine still holds auto-attach control of every target. */
-  controlled: () => boolean;
-  /** Idle alarm hook, before saving. */
-  dismissIdleDialogs: () => Promise<void>;
-  execute: (command: EngineCommand) => Promise<EngineResult>;
-  /** Exports cookies, localStorage, IndexedDB and tabs under the caps. Fails if cookies alone pass the cap. */
-  exportState: (visitedOrigins: readonly string[]) => Promise<ExportOutcome>;
-  /** Restores every origin before reopening any real tab. */
-  restoreState: (state: SavedBrowserState) => Promise<{ trimmed: number }>;
-  /** Takes control: auto-attach with waitForDebuggerOnStart on the browser and every child session. */
-  start: () => Promise<void>;
-}
 
 type Outcome = EngineResult["outcome"];
 const result = (outcome: Outcome): EngineResult => ({
@@ -197,8 +143,11 @@ export function createEngine(
   const c = new Controller(transport, deps);
   let scope = "";
   let dismissed = false;
-  let count = 0;
-  let tail = Promise.resolve();
+  // One operation owns the page until its actual completion, even when a
+  // dialog has already answered its caller. Expired waiters leave the queue.
+  let running = false;
+  const queue = new Set<() => void>();
+  let resumeTimer: (() => void) | undefined;
   let held: Promise<void> | undefined;
   function bind(cmd: EngineCommand) {
     const key = scopeKey(cmd.scope);
@@ -220,11 +169,14 @@ export function createEngine(
     if (tab.dialog === previous) {
       tab.dialog = undefined;
     }
+    if (!c.visible.some((page) => page.dialog)) {
+      resumeTimer?.();
+    }
   }
   async function dialog(
     cmd: Extract<EngineCommand, { tool: "browser_dialog" }>
   ) {
-    if (scope !== scopeKey(cmd.scope) && count) {
+    if (scope !== scopeKey(cmd.scope) && running) {
       return result(failure("busy"));
     }
     bind(cmd);
@@ -280,13 +232,22 @@ export function createEngine(
     const remove = c.onLoss(() =>
       stop.resolve(result(failure(read ? "session_lost" : "outcome_unknown")))
     );
-    const timer = setTimeout(() => {
+    const expire = () => {
       stop.resolve(result(failure(read ? "timeout" : "outcome_unknown")));
       c.lose();
-    }, ms);
+    };
+    let timer = setTimeout(expire, ms);
     let interrupted: Tab | undefined;
     const done = Promise.withResolvers<void>();
     c.onDialog = (tab) => {
+      clearTimeout(timer);
+      resumeTimer = () => {
+        timer = setTimeout(
+          expire,
+          Math.max(1, Math.min(ms, cmd.deadlineMs - deps.clock.now()))
+        );
+        resumeTimer = undefined;
+      };
       interrupted = tab;
       held = done.promise;
       reply(
@@ -315,9 +276,40 @@ export function createEngine(
       clearTimeout(timer);
       remove();
       c.onDialog = undefined;
+      resumeTimer = undefined;
       done.resolve();
       held = undefined;
     }
+  }
+  function enqueue(cmd: EngineCommand): Promise<EngineResult> {
+    if (queue.size >= limits.maxQueuedOperations) {
+      return Promise.resolve(result(failure("busy")));
+    }
+    const reply = Promise.withResolvers<EngineResult>();
+    const start = () => {
+      queue.delete(start);
+      clearTimeout(timer);
+      running = true;
+      run(cmd, reply.resolve)
+        .catch(() => reply.resolve(result(failure("outcome_unknown"))))
+        .finally(() => {
+          running = false;
+          queue.values().next().value?.();
+        });
+    };
+    const timer = setTimeout(
+      () => {
+        queue.delete(start);
+        reply.resolve(result(failure("timeout")));
+      },
+      Math.min(2_147_483_647, cmd.deadlineMs - deps.clock.now())
+    );
+    if (running) {
+      queue.add(start);
+    } else {
+      start();
+    }
+    return reply.promise;
   }
   function execute(cmd: EngineCommand): Promise<EngineResult> {
     const reject = (code: Parameters<typeof failure>[0]) =>
@@ -359,17 +351,7 @@ export function createEngine(
         )
       );
     }
-    if (count > limits.maxQueuedOperations) {
-      return reject("busy");
-    }
-    count += 1;
-    const reply = Promise.withResolvers<EngineResult>();
-    tail = tail
-      .then(() => run(cmd, reply.resolve))
-      .finally(() => {
-        count -= 1;
-      });
-    return reply.promise;
+    return enqueue(cmd);
   }
   return {
     close: () => c.close(),

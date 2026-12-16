@@ -14,6 +14,9 @@ open.onupgradeneeded=()=>{
  if(${restoring})return;
  const store=open.result.createObjectStore("logins",{keyPath:"id",autoIncrement:true});
  store.createIndex("token","token",{unique:true});
+ const other=open.result.createObjectStore("extra");
+ other.put("x".repeat(1024*1024),"large");
+ other.put({plain:true},"after");
  store.add({token:"yes",date:new Date(42),bytes:new Uint8Array([7])});
  localStorage.setItem("saved","yes");document.cookie="login=yes; path=/";
 };
@@ -280,6 +283,13 @@ export async function runConformance(launch: Launch) {
       const before = hits.length;
       ({ state } = await engine.exportState([base]));
       expect(state.origins[0]?.indexedDB?.[0]?.version).toBe(3);
+      const extra = state.origins[0]?.indexedDB?.[0]?.stores.find(
+        (store) => store.name === "extra"
+      );
+      expect(extra?.records).toEqual([
+        { key: "after", value: { plain: true } },
+      ]);
+      expect(state.trimmed).toBe(1);
       expect(hits.slice(before)).not.toContain("/");
     } finally {
       await first.close();
@@ -290,7 +300,7 @@ export async function runConformance(launch: Launch) {
       // Disable first-visit seeding so only restored state can satisfy the assertion.
       restoring = true;
       expect(state.cookies[0]?.value).toBe("yes");
-      expect(await fresh.engine.restoreState(state)).toEqual({ trimmed: 0 });
+      expect(await fresh.engine.restoreState(state)).toEqual({ trimmed: 1 });
       await eventually(async () =>
         (await fresh.tabs()).tabs.some(
           (t) => t.current && t.title === "42/7/yes/login=yes"

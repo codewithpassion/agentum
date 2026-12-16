@@ -1,6 +1,6 @@
 import type { BrowserToolResult } from "@repo/protocol/browser";
+import type { DestinationKind, EngineDeps } from "./api.ts";
 import { fail, type Json, originOf } from "./common.ts";
-import type { DestinationKind, EngineDeps } from "./engine.ts";
 import { Feeds } from "./feeds.ts";
 import { References } from "./references.ts";
 import type { CdpTransport } from "./transport.ts";

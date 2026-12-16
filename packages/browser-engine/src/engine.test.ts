@@ -170,3 +170,37 @@ test("AX refs are scoped to the tab, run, generation, grant and document revisio
   }
   await engine.close();
 });
+
+test("expired waiters free queue slots without replaying a mutation", async () => {
+  const created = Promise.withResolvers<Record<string, unknown>>();
+  let calls = 0;
+  const engine = createEngine(
+    {
+      on: () => () => undefined,
+      send(method) {
+        if (method === "Target.createTarget") {
+          calls += 1;
+          return created.promise;
+        }
+        return Promise.resolve({});
+      },
+    },
+    { clock: { now: () => 0 }, destination: () => "allow", id: () => "test" }
+  );
+  await engine.start();
+  const first = engine.execute(command);
+  const waiting = Array.from({ length: 8 }, () =>
+    engine.execute({ ...command, deadlineMs: 10 })
+  );
+  expect(
+    (await Promise.all(waiting)).every(
+      (r) => !r.outcome.ok && r.outcome.code === "timeout"
+    )
+  ).toBe(true);
+  const tabs = engine.execute({ ...command, input: {}, tool: "browser_tabs" });
+  created.resolve({ targetId: "missing" });
+  await first;
+  expect((await tabs).outcome).toMatchObject({ ok: true, tabs: [] });
+  expect(calls).toBe(1);
+  await engine.close();
+});

@@ -1,6 +1,6 @@
 import { BROWSER_LIMITS, type BrowserError } from "@repo/protocol/browser";
+import type { DestinationKind, EngineDeps } from "./api.ts";
 import { fail, failure, type Json, originOf, scrub } from "./common.ts";
-import type { DestinationKind, EngineDeps } from "./engine.ts";
 import { Tab } from "./tab.ts";
 import {
   type CdpEvent,

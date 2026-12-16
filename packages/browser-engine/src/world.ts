@@ -49,6 +49,31 @@ export async function storageWorld(
     }
     return Array.isArray(keyPath) ? { keyPathArray: keyPath } : { keyPath };
   };
+  // Keep plain records as JSON, using tagged values only when JSON would
+  // lose information (including shared references).
+  function plain(value: unknown, seen = new Set<object>()): boolean {
+    if (
+      value === null ||
+      typeof value === "string" ||
+      typeof value === "boolean"
+    ) {
+      return true;
+    }
+    if (typeof value === "number") {
+      return Number.isFinite(value) && !Object.is(value, -0);
+    }
+    if (typeof value !== "object" || seen.has(value)) {
+      return false;
+    }
+    seen.add(value);
+    if (
+      !Array.isArray(value) &&
+      Object.getPrototypeOf(value) !== Object.prototype
+    ) {
+      return false;
+    }
+    return Object.values(value).every((child) => plain(child, seen));
+  }
   function read(store: IDBObjectStore): SavedIndexedDbStore {
     const records: SavedIndexedDbRecord[] = [];
     const cursor = store.openCursor();
@@ -58,11 +83,15 @@ export async function storageWorld(
         return;
       }
       try {
-        const record: SavedIndexedDbRecord = {
-          valueEncoded: encode(item.value),
-        };
+        const record: SavedIndexedDbRecord = plain(item.value)
+          ? { value: item.value }
+          : { valueEncoded: encode(item.value) };
         if (store.keyPath === null) {
-          record.keyEncoded = encode(item.key);
+          if (plain(item.key)) {
+            record.key = item.key;
+          } else {
+            record.keyEncoded = encode(item.key);
+          }
         }
         const length = bytes(record);
         if (length > limits.maxRecordBytes) {

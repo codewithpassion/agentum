@@ -1,6 +1,6 @@
 import type { BrowserToolResult } from "@repo/protocol/browser";
+import type { EngineDeps } from "./api.ts";
 import { fail, type Json, originOf, scrub, size } from "./common.ts";
-import type { EngineDeps } from "./engine.ts";
 
 type ConsoleRow = BrowserToolResult<"browser_console">["entries"][number];
 type NetworkRow = BrowserToolResult<"browser_network">["entries"][number];
