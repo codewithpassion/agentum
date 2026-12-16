@@ -29,6 +29,7 @@ export class RefusedCall extends Error {
 }
 
 export interface AdapterEvents {
+  acceptUrl?: (url: string) => boolean;
   /** The tab's top-level document committed a new URL. */
   onCommitted?: (url: string) => void;
   /** chrome.debugger detached from the tab, with Chrome's reason. */
@@ -43,6 +44,7 @@ export class DebuggerTransport implements CdpTransport {
   private readonly info: Json;
   private readonly events: AdapterEvents;
   private readonly listeners = new Set<(event: CdpEvent) => void>();
+  private readonly frameSessions = new Map<string, string>();
   private readonly released = new Set<string>();
   private announced = false;
   /** Cleared by our own detach and by chrome.debugger.onDetach. */
@@ -61,6 +63,9 @@ export class DebuggerTransport implements CdpTransport {
         frameTree: { frame: { id: string; url: string } };
       };
       const { id, url } = tree.frameTree.frame;
+      if (events.acceptUrl && !events.acceptUrl(url)) {
+        throw new RefusedCall("The tab changed before it could be shared.");
+      }
       return new DebuggerTransport(api, tabId, id, url, events);
     } catch (error) {
       await api.detach({ tabId }).catch(() => undefined);
@@ -124,10 +129,26 @@ export class DebuggerTransport implements CdpTransport {
     if (sessionId === undefined) {
       return this.root(method, params);
     }
+    if (this.released.has(sessionId)) {
+      return Promise.reject(new RefusedCall("The popup is not shared."));
+    }
     if (sessionId === this.session) {
       return this.tab(method, params);
     }
-    return this.command({ sessionId, tabId: this.tabId }, method, params);
+    const target = { sessionId, tabId: this.tabId };
+    // Input coordinates belong to the main tab. Child commands must not bypass its guard.
+    if (method.startsWith("Input.")) {
+      return Promise.reject(
+        new RefusedCall("Input must target the shared tab.")
+      );
+    }
+    // Install Response interception before the engine resumes an out-of-process frame.
+    if (method === "Page.enable" && this.frameSessions.has(sessionId)) {
+      return this.command(target, "Fetch.enable", {
+        patterns: [RESPONSE_PATTERN],
+      }).then(() => this.command(target, method, params));
+    }
+    return this.command(target, method, params);
   }
 
   private async command(
@@ -213,21 +234,77 @@ export class DebuggerTransport implements CdpTransport {
     return this.command({ tabId: this.tabId }, method, params);
   }
 
-  /** Asks an isolated world whether the point, or the focus, is inside an `a[download]`. */
-  private async onDownloadLink(x: number | null, y: number): Promise<boolean> {
-    const target = { tabId: this.tabId };
+  /** Inspect the frame under the point (or keyboard focus) in its own isolated world. */
+  private async onDownloadLink(
+    x: number | null,
+    y: number,
+    frameId = this.targetId,
+    target: Debuggee = { tabId: this.tabId },
+    depth = 0
+  ): Promise<boolean> {
+    if (depth >= 16) {
+      return true;
+    }
     const { executionContextId } = await this.command(
       target,
       "Page.createIsolatedWorld",
-      { frameId: this.targetId, worldName: GUARD_WORLD }
+      { frameId, worldName: GUARD_WORLD }
     );
-    const { result } = await this.command(target, "Runtime.evaluate", {
+    const { result } = (await this.command(target, "Runtime.evaluate", {
       contextId: executionContextId,
       expression: downloadTargetExpression(x, y),
-      returnByValue: true,
-    });
-    // Fail closed: anything but a clear "no" refuses the input.
-    return (result as Json | undefined)?.value !== false;
+      returnByValue: false,
+    })) as { result?: { value?: unknown; objectId?: string } };
+    const objectId = result?.objectId;
+    if (!objectId) {
+      return result?.value !== false;
+    }
+    try {
+      const { node } = (await this.command(target, "DOM.describeNode", {
+        objectId,
+      })) as { node?: { frameId?: string } };
+      if (!node?.frameId) {
+        return true;
+      }
+      const child = node.frameId;
+      const sessionId = [...this.frameSessions].find(
+        ([, id]) => id === child
+      )?.[0];
+      const childTarget = sessionId ? { sessionId, tabId: this.tabId } : target;
+      if (x === null) {
+        return await this.onDownloadLink(
+          null,
+          0,
+          child,
+          childTarget,
+          depth + 1
+        );
+      }
+      const box = (await this.command(target, "Runtime.callFunctionOn", {
+        functionDeclaration: `function () {
+          const r = this.getBoundingClientRect();
+          if (r.width !== this.offsetWidth || r.height !== this.offsetHeight) return null;
+          return [r.left + this.clientLeft, r.top + this.clientTop];
+        }`,
+        objectId,
+        returnByValue: true,
+      })) as { result?: { value?: [number, number] } };
+      const offset = box.result?.value;
+      if (!offset) {
+        return true;
+      }
+      return await this.onDownloadLink(
+        x - offset[0],
+        y - offset[1],
+        child,
+        childTarget,
+        depth + 1
+      );
+    } finally {
+      await this.command(target, "Runtime.releaseObject", { objectId }).catch(
+        () => undefined
+      );
+    }
   }
 
   private readonly onEvent = (
@@ -235,34 +312,35 @@ export class DebuggerTransport implements CdpTransport {
     method: string,
     raw?: object
   ) => {
-    if (source.tabId !== this.tabId) {
+    if (
+      source.tabId !== this.tabId ||
+      (source.sessionId && this.released.has(source.sessionId))
+    ) {
       return;
     }
     const params = (raw ?? {}) as Json;
-    if (source.sessionId !== undefined) {
-      if (!this.released.has(source.sessionId)) {
-        this.emit({ method, params, sessionId: source.sessionId });
-      }
-      return;
-    }
-    if (method === "Fetch.requestPaused") {
-      if (isResponseStage(params)) {
-        this.answerResponse(params);
+    if (method === "Target.attachedToTarget") {
+      const info = params.targetInfo as Json | undefined;
+      if (info?.type === "iframe") {
+        this.frameSessions.set(String(params.sessionId), String(info.targetId));
+      } else if (info?.type === "page") {
+        this.release(String(params.sessionId), source);
         return;
       }
-      this.emit({ method, params });
+    } else if (method === "Target.detachedFromTarget") {
+      this.frameSessions.delete(String(params.sessionId));
+    }
+    if (method === "Fetch.requestPaused" && isResponseStage(params)) {
+      this.answerResponse(params, source);
+      return;
+    }
+    if (source.sessionId !== undefined) {
+      this.emit({ method, params, sessionId: source.sessionId });
       return;
     }
     if (method.startsWith("Fetch.")) {
       this.emit({ method, params });
       return;
-    }
-    if (method === "Target.attachedToTarget") {
-      const info = params.targetInfo as Json | undefined;
-      if (info?.type === "page") {
-        this.release(String(params.sessionId));
-        return;
-      }
     }
     if (method === "Page.frameNavigated") {
       const frame = params.frame as Json | undefined;
@@ -275,22 +353,21 @@ export class DebuggerTransport implements CdpTransport {
   };
 
   /** A page target the tab opened (a popup) belongs to the person's Chrome: resume it and let go. */
-  private release(sessionId: string) {
+  private release(sessionId: string, parent: Debuggee) {
     this.released.add(sessionId);
     const target = { sessionId, tabId: this.tabId };
     this.api
       .sendCommand(target, "Runtime.runIfWaitingForDebugger")
       .catch(() => undefined)
       .then(() =>
-        this.api.sendCommand({ tabId: this.tabId }, "Target.detachFromTarget", {
+        this.api.sendCommand(parent, "Target.detachFromTarget", {
           sessionId,
         })
       )
       .catch(() => undefined);
   }
 
-  private answerResponse(params: Json) {
-    const target = { tabId: this.tabId };
+  private answerResponse(params: Json, target: Debuggee) {
     const { requestId } = params;
     const reply = blocksDownload(params)
       ? this.api.sendCommand(target, "Fetch.failRequest", {

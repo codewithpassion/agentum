@@ -566,6 +566,13 @@ test("only the member holding a machine browser takeover can hand it back or can
   expect(pending?.status).toBe("pending");
   expect(released).toEqual([]);
   expect(holders.get(run.sessionId)).toBe("u1");
+  holders.clear(); // The display lease expired while the request is still pending.
+  await expect(takeover.handBack(bob, request.id)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await expect(takeover.take(bob, request.id)).rejects.toMatchObject({
+    code: "conflict",
+  });
   await takeover.handBack(user, request.id, "done");
   expect(released).toEqual([run.sessionId]);
   expect(resumed.at(-1)?.outcome).toEqual({

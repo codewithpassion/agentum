@@ -1402,9 +1402,6 @@ export const composeWith = ({
   // Run ends, agent archive and machine changes end or release a conversation's browser.
   runs.onEvent(browserSessions.onEvent);
   events.onAppend(browserSessions.onEvent);
-  // A shared-tab grant ends with its run.
-  runs.onEvent(browserGrants.onEvent);
-  events.onAppend(browserGrants.onEvent);
   // A run that ends lets go of the desktop. Run events come through the runs
   // service's own events instance, so the listener is on both.
   const desktopRelease = createDesktopRelease({ db, relay: infra.relay });

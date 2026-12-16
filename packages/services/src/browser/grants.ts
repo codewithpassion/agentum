@@ -5,23 +5,19 @@
 // Needs you (`requests.answer` records the granter) and the local press in
 // Chrome; only then does `requests.completeBrowserGrant` close the request.
 //
-// The grant epoch is the millisecond clock at the offer, or the previous
-// epoch plus one if that is larger. It never repeats for a conversation, so
-// an intent or a command bound to an old grant can't match a new one.
-
 import type { Database } from "@repo/db";
 import { browserStates } from "@repo/db/schema/browser";
 import { runRequests } from "@repo/db/schema/requests";
 import type { BrowserEvent } from "@repo/protocol/computer";
 import { browserGrantDisplaySchema } from "@repo/protocol/requests";
-import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, or, sql } from "drizzle-orm";
 import { findAgent } from "../agents.ts";
-import type { EventRecord } from "../events.ts";
 import type { RequestRecord } from "../requests/records.ts";
 import type { RequestsService } from "../requests.ts";
 import { loadRun } from "../runs/queries.ts";
 import type { Clock } from "../runs/types.ts";
 import type { BrowserStateStore } from "./browser-state.ts";
+import { browserInputDigest } from "./intents.ts";
 import { browserSettingsOf } from "./settings.ts";
 
 /** What the machine needs to show a pending grant and fence the grant it becomes. */
@@ -76,12 +72,25 @@ interface MachineCaller {
   workspaceId: string;
 }
 
-const RUN_ENDS: ReadonlySet<string> = new Set([
-  "run.finished",
-  "run.failed",
-  "run.cancelled",
-  "run.interrupted",
-]);
+// Bind the offered epoch to this request, consent and browser generation.
+// 13 hexadecimal digits fit exactly in both JSON and SQLite.
+const offerEpoch = async (
+  request: Pick<RequestRecord, "id" | "answeredBy">,
+  generation: number,
+  profileId: string
+) =>
+  1 +
+  Number.parseInt(
+    (
+      await browserInputDigest([
+        request.id,
+        request.answeredBy,
+        generation,
+        profileId,
+      ])
+    ).slice(0, 13),
+    16
+  );
 
 const PLAIN_HOST =
   /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$/;
@@ -98,7 +107,7 @@ export const allowlistOrigins = (hosts: readonly string[]): string[] =>
     .map((host) => `https://${host}`)
     .slice(0, 50);
 
-/** Ends every live grant a condition selects, and answers the grants it ended with their epochs. */
+/** Ends every live grant a condition selects, fenced by the epoch on machine events. */
 export const revokeSharedTabGrants = async (
   db: Database,
   clock: Pick<Clock, "now">,
@@ -109,41 +118,16 @@ export const revokeSharedTabGrants = async (
     gt(browserStates.grantEpoch, 0),
     where
   );
-  const rows = await db
-    .select({
-      claimRunId: browserStates.claimRunId,
-      conversationId: browserStates.conversationId,
-      generation: browserStates.generation,
-      grantEpoch: browserStates.grantEpoch,
-      id: browserStates.id,
-      machineId: browserStates.machineId,
-      profileId: browserStates.profileId,
+  await db
+    .update(browserStates)
+    .set({
+      claimRunId: null,
+      grantEpoch: 0,
+      grantedByUserId: null,
+      runFence: sql`${browserStates.runFence} + 1`,
+      updatedAt: clock.now().toISOString(),
     })
-    .from(browserStates)
     .where(live);
-  const ended: typeof rows = [];
-  for (const row of rows) {
-    // biome-ignore lint/performance/noAwaitInLoops: one row per conversation, each conditional on its own epoch
-    const [done] = await db
-      .update(browserStates)
-      .set({
-        claimRunId: null,
-        grantEpoch: 0,
-        grantedByUserId: null,
-        updatedAt: clock.now().toISOString(),
-      })
-      .where(
-        and(
-          eq(browserStates.id, row.id),
-          eq(browserStates.grantEpoch, row.grantEpoch)
-        )
-      )
-      .returning({ id: browserStates.id });
-    if (done) {
-      ended.push(row);
-    }
-  }
-  return ended;
 };
 
 export const createBrowserGrants = ({
@@ -224,7 +208,7 @@ export const createBrowserGrants = ({
       conversationId: run.sessionId,
       expiresMs: new Date(record.expiresAt).getTime(),
       generation: state.generation,
-      grantEpoch: Math.max(clock.now().getTime(), state.grantEpoch + 1),
+      grantEpoch: await offerEpoch(record, state.generation, state.profileId),
       pairingCode: display.pairingCode,
       profileId: state.profileId,
       ready: record.status === "pending" && record.answeredBy !== null,
@@ -281,7 +265,11 @@ export const createBrowserGrants = ({
           gt(browserStates.expiresAt, clock.now().toISOString())
         )
       );
-    if (!state || event.grant_epoch <= state.grantEpoch) {
+    if (
+      state?.grantEpoch !== 0 ||
+      event.grant_epoch !==
+        (await offerEpoch(request, state.generation, event.profile_id))
+    ) {
       return null;
     }
     const agent = await findAgent(db, {
@@ -296,9 +284,10 @@ export const createBrowserGrants = ({
       : null;
     const origins = settings ? allowlistOrigins(settings.allowedHosts) : [];
     if (
-      settings?.mode !== "shared_tab" ||
+      !settings?.enabled ||
+      settings.mode !== "shared_tab" ||
       settings.machineId !== machine.machineId ||
-      (origins.length > 0 && !origins.includes(event.origin))
+      (settings.allowedHosts.length > 0 && !origins.includes(event.origin))
     ) {
       return null;
     }
@@ -317,6 +306,7 @@ export const createBrowserGrants = ({
     const found = await grantable(machine, event);
     const completed = found
       ? await requests.completeBrowserGrant({
+          generation: found.state.generation,
           grantEpoch: event.grant_epoch,
           profileId: event.profile_id,
           requestId: found.request.id,
@@ -396,55 +386,7 @@ export const createBrowserGrants = ({
     }
   };
 
-  /** Ends the shared-tab grants a list of runs hold, and tells their machines. */
-  const revokeForRuns = async (
-    workspaceId: string,
-    runIds: readonly string[]
-  ) => {
-    if (runIds.length === 0) {
-      return;
-    }
-    const revoked = await revokeSharedTabGrants(
-      db,
-      clock,
-      and(
-        eq(browserStates.workspaceId, workspaceId),
-        inArray(browserStates.claimRunId, [...runIds])
-      )
-    );
-    await Promise.all(
-      revoked.map((row) =>
-        row.machineId && row.profileId
-          ? relay
-              .endGrant(row.machineId, {
-                conversationId: row.conversationId,
-                generation: row.generation,
-                grantEpoch: row.grantEpoch,
-                profileId: row.profileId,
-                runId: row.claimRunId ?? "",
-              })
-              .catch(() => undefined)
-          : undefined
-      )
-    );
-  };
-
-  /**
-   * Registered on both `runs.onEvent` and `events.onAppend`: a grant ends at
-   * run end. Quick, idempotent and never throws.
-   */
-  const onEvent = async (event: EventRecord): Promise<void> => {
-    if (!(event.runId && RUN_ENDS.has(event.type))) {
-      return;
-    }
-    try {
-      await revokeForRuns(event.workspaceId, [event.runId]);
-    } catch (error) {
-      console.error("Ending a shared-tab grant at run end failed", error);
-    }
-  };
-
-  return { granted, machineOffline, offer, onEvent, onMachineEvent };
+  return { granted, machineOffline, offer, onMachineEvent };
 };
 
 export type BrowserGrants = ReturnType<typeof createBrowserGrants>;

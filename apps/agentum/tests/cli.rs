@@ -372,7 +372,7 @@ fn installed_checks_the_unit_file_without_querying_systemd() {
 #[test]
 fn native_host_copies_frames_between_stdio_and_the_socket() {
     use std::io::{Read, Write};
-    let temp = tempfile::tempdir().unwrap();
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
     let dir = temp.path().join("state/box/browser");
     std::fs::create_dir_all(&dir).unwrap();
     let listener = std::os::unix::net::UnixListener::bind(dir.join("shared.sock")).unwrap();

@@ -32,6 +32,7 @@ const setup = async (lost = false) => {
   const row = await states.open(key);
   db.update(browserStates)
     .set({
+      claimRunId: "r",
       grantEpoch: 42,
       grantedByUserId: "u1",
       machineId: "m",
@@ -149,7 +150,7 @@ test("capabilities report shared enforcement, unattached popups and no tab tools
     popupsAttached: false,
     recording: "idle",
     restore: "restored",
-    takeover: false,
+    takeover: true,
   });
 });
 

@@ -37,7 +37,9 @@ function fakeDebugger(answers: Record<string, unknown> = {}) {
           frameTree: { frame: { id: FRAME, url: "https://app.example/" } },
         });
       }
-      return Promise.resolve((answers[method] ?? {}) as object);
+      const answer =
+        answers[`${target.sessionId}:${method}`] ?? answers[method];
+      return Promise.resolve((answer ?? {}) as object);
     },
   };
   return {
@@ -179,6 +181,9 @@ describe("sessions", () => {
     });
     t.fake.fire("Runtime.consoleAPICalled", {}, "POPUP");
     await new Promise((resolve) => setTimeout(resolve, 1));
+    await expect(
+      t.transport.send("Page.getFrameTree", {}, "POPUP")
+    ).rejects.toBeInstanceOf(RefusedCall);
     expect(t.seen).toHaveLength(1);
     expect(t.fake.calls.slice(-2).map((c) => c.method)).toEqual([
       "Runtime.runIfWaitingForDebugger",
@@ -314,4 +319,67 @@ describe("detach", () => {
     t.fake.detach("target_closed");
     expect(t.detached).toEqual([]);
   });
+});
+
+test.each([true, false])(
+  "cross-origin iframe activation follows its own download attribute (%p)",
+  async (download) => {
+    const t = await setup({
+      "CHILD:Runtime.evaluate": { result: { value: download } },
+      "DOM.describeNode": { node: { frameId: "F" } },
+      "Page.createIsolatedWorld": { executionContextId: 3 },
+      "Runtime.callFunctionOn": { result: { value: [10, 20] } },
+      "Runtime.evaluate": { result: { objectId: "frame-owner" } },
+    });
+    const session = await announced(t);
+    t.fake.fire("Target.attachedToTarget", {
+      sessionId: "CHILD",
+      targetInfo: { targetId: "F", type: "iframe" },
+    });
+    await t.transport.send("Page.enable", {}, "CHILD");
+    expect(t.fake.calls.at(-2)).toMatchObject({
+      method: "Fetch.enable",
+      target: { sessionId: "CHILD" },
+    });
+    const press = t.transport.send(
+      "Input.dispatchMouseEvent",
+      { type: "mousePressed", x: 35, y: 41 },
+      session
+    );
+    if (download) {
+      await expect(press).rejects.toBeInstanceOf(RefusedCall);
+    } else {
+      await press;
+    }
+    expect(
+      t.fake.calls.some((c) => c.method === "Input.dispatchMouseEvent")
+    ).toBe(!download);
+    expect(
+      t.fake.calls.find(
+        (c) => c.target.sessionId === "CHILD" && c.method === "Runtime.evaluate"
+      )?.params
+    ).toMatchObject({ expression: expect.stringContaining("const x = 25;") });
+    t.fake.fire(
+      "Fetch.requestPaused",
+      { requestId: "a", responseStatusCode: 200 },
+      "CHILD"
+    );
+    expect(t.fake.calls.at(-1)).toMatchObject({
+      method: "Fetch.failRequest",
+      target: { sessionId: "CHILD" },
+    });
+  }
+);
+
+test("a tab which changed origin before debugger attachment is detached", async () => {
+  const fake = fakeDebugger();
+  let detached = false;
+  fake.api.detach = () => {
+    detached = true;
+    return Promise.resolve();
+  };
+  await expect(
+    DebuggerTransport.attach(fake.api, TAB, { acceptUrl: () => false })
+  ).rejects.toBeInstanceOf(RefusedCall);
+  expect(detached).toBe(true);
 });

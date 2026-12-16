@@ -387,6 +387,80 @@ function ProposalValue({ label, text }: { label: string; text: string }) {
   );
 }
 
+export function BrowserGrantCard({
+  view,
+  onChanged,
+  nowMs,
+}: {
+  view: Extract<RequestView, { kind: "browser_grant" }>;
+  onChanged?: () => void;
+  nowMs: number;
+}) {
+  const [pending, setPending] = useState(false);
+  const [consented, setConsented] = useState(view.consented);
+  const [denied, setDenied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const answer = useCallback(
+    async (granted: boolean) => {
+      setPending(true);
+      setError(null);
+      try {
+        await getTrpc().requests.answer.mutate({ granted, requestId: view.id });
+        setConsented(granted);
+        setDenied(!granted);
+        // Keep the code visible until Chrome confirms the grant.
+        if (!granted) {
+          onChanged?.();
+        }
+      } catch (cause) {
+        setError(errorMessage(cause));
+      } finally {
+        setPending(false);
+      }
+    },
+    [onChanged, view.id]
+  );
+  const allow = useCallback(() => answer(true), [answer]);
+  const decline = useCallback(() => answer(false), [answer]);
+  if (denied) {
+    return <p>Tab sharing declined</p>;
+  }
+  const { reason, pairingCode, allowedOrigins } = view.display;
+  return (
+    <div className="flex flex-col gap-3 text-sm" data-testid="browser-grant">
+      <p>{reason}</p>
+      <p>The agent can use your signed-in account on the shared tab.</p>
+      {allowedOrigins.length > 0 && <p>{allowedOrigins.join(", ")}</p>}
+      <p>
+        Match code <strong className="font-mono">{pairingCode}</strong> in the
+        Agentum extension on the tab you want to share.
+      </p>
+      <p className="text-muted-foreground text-xs">
+        {expiryText(view.expiresAt, nowMs)}
+      </p>
+      {consented || view.consented ? (
+        <p>Press Grant in Chrome to start sharing.</p>
+      ) : null}
+      <div className="flex gap-2">
+        {!(consented || view.consented) && (
+          <Button disabled={pending} onClick={allow} type="button">
+            Allow and continue in Chrome
+          </Button>
+        )}
+        <Button
+          disabled={pending}
+          onClick={decline}
+          type="button"
+          variant="outline"
+        >
+          Decline
+        </Button>
+      </div>
+      {error !== null && <p role="alert">{error}</p>}
+    </div>
+  );
+}
+
 /** A lead's proposed change to a member, read in full. Approving applies it, rejecting leaves the member alone. */
 export function ProposalCard({
   view,
@@ -910,6 +984,16 @@ export function RequestCard({
           viewer
         )}
       </p>
+    );
+  }
+  if (view.kind === "browser_grant") {
+    return (
+      <BrowserGrantCard
+        key={view.id}
+        nowMs={nowMs}
+        onChanged={onClosed}
+        view={view}
+      />
     );
   }
   if (view.kind === "takeover") {

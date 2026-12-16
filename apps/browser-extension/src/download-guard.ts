@@ -46,7 +46,6 @@ const INLINE_SUFFIXES = ["+xml", "+json"];
 export function inlineType(contentType: string): boolean {
   const mime = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
   return (
-    mime === "" ||
     INLINE_TYPES.has(mime) ||
     INLINE_PREFIXES.some((prefix) => mime.startsWith(prefix)) ||
     INLINE_SUFFIXES.some((suffix) => mime.endsWith(suffix))
@@ -83,8 +82,8 @@ export function activatingKey(params: Record<string, unknown>): boolean {
 
 /**
  * Isolated-world source: is the element at (x, y), or the focused element
- * when x is null, inside an `a[download]`? Walks into open shadow roots and
- * same-origin frames, and up across shadow hosts.
+ * when x is null, inside an `a[download]`? Return a frame element by
+ * reference so the adapter can enter its own isolated world across origins.
  */
 export function downloadTargetExpression(x: number | null, y: number): string {
   return `(() => {
@@ -95,29 +94,16 @@ export function downloadTargetExpression(x: number | null, y: number): string {
     }
     return false;
   };
-  let doc = document;
-  let x = ${x === null ? "null" : x};
-  let y = ${y};
-  for (let depth = 0; depth < 16; depth += 1) {
-    let element = x === null ? doc.activeElement : doc.elementFromPoint(x, y);
-    while (element?.shadowRoot) {
-      const inner = x === null ? element.shadowRoot.activeElement : element.shadowRoot.elementFromPoint(x, y);
-      if (!inner || inner === element) break;
-      element = inner;
-    }
-    if (!element) return false;
-    if (inside(element)) return true;
-    if ((element.tagName === "IFRAME" || element.tagName === "FRAME") && element.contentDocument) {
-      if (x !== null) {
-        const box = element.getBoundingClientRect();
-        x -= box.left + element.clientLeft;
-        y -= box.top + element.clientTop;
-      }
-      doc = element.contentDocument;
-      continue;
-    }
-    return false;
+  const x = ${x === null ? "null" : x};
+  const y = ${y};
+  let element = x === null ? document.activeElement : document.elementFromPoint(x, y);
+  while (element?.shadowRoot) {
+    const inner = x === null ? element.shadowRoot.activeElement : element.shadowRoot.elementFromPoint(x, y);
+    if (!inner || inner === element) break;
+    element = inner;
   }
+  if (!element || inside(element)) return true;
+  if (element.tagName === "IFRAME" || element.tagName === "FRAME") return element;
   return false;
 })()`;
 }

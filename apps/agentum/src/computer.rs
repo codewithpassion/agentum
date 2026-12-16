@@ -639,10 +639,8 @@ impl Role for Computer {
         self.relay.send_replace(Some(reply));
     }
     async fn shutdown(&self, reason: Shutdown) {
-        if let Some(shared) = self.shared.get()
-            && matches!(reason, Shutdown::Stopped | Shutdown::Revoked)
-        {
-            shared.stop();
+        if let Some(shared) = self.shared.get() {
+            shared.shutdown(reason);
         }
         if let Some(host) = self.browser.get() {
             host.stop(reason).await;

@@ -57,7 +57,9 @@ import { ulid } from "ulidx";
 import { z } from "zod";
 import { type AgentRecord, findAgent } from "./agents.ts";
 import { authorize, ForbiddenError } from "./authz.ts";
+import { allowlistOrigins } from "./browser/grants.ts";
 import type { BrowserIntents } from "./browser/intents.ts";
+import { browserSettingsOf } from "./browser/settings.ts";
 import { ERROR_REASON, ServiceError } from "./errors.ts";
 import { redactToolPayload } from "./events/scrub.ts";
 import type { EventInput, EventsService } from "./events.ts";
@@ -95,7 +97,10 @@ import {
   scrubbedRecord,
   scrubText,
 } from "./requests/records.ts";
-import { routedToMember } from "./requests/shared-tab-routing.ts";
+import {
+  broadcastableRequest,
+  routedToMember,
+} from "./requests/shared-tab-routing.ts";
 import { importRunTokenKey } from "./run-tokens.ts";
 import { runDefersQuestions, runTakesFollowUp } from "./runs/deferral.ts";
 import { currentGuestRun, guestUnavailable } from "./runs/guest-scope.ts";
@@ -144,6 +149,7 @@ const peerHost = (origin: string | null): string => {
 export const webAnswerInputSchema = z.union([
   approvalAnswerSchema.extend({ requestId: id }),
   questionAnswerSchema.extend({ requestId: id }),
+  browserGrantAnswerSchema.omit({ grantEpoch: true }).extend({ requestId: id }),
 ]);
 
 /** The answers so far to a decision queue. They may cover only some of its questions. */
@@ -274,11 +280,16 @@ export const createRequestsService = ({
 }) => {
   // Hand-back and cancel of a held browser takeover come only from its holder.
   const refuseOtherHolder = async (userId: string, row: RequestRow) => {
-    if (row.kind !== "takeover" || !takeoverHolder) {
+    if (row.kind !== "takeover") {
       return;
     }
     const { target } = takeoverDisplaySchema.parse(JSON.parse(row.display));
-    const holder = await takeoverHolder(target);
+    const holder =
+      target.kind === "browser" &&
+      target.backend === "machine" &&
+      row.answeredBy
+        ? row.answeredBy
+        : ((await takeoverHolder?.(target)) ?? null);
     if (holder !== null && holder !== userId) {
       throw new ForbiddenError("takeover.hand_back");
     }
@@ -345,6 +356,9 @@ export const createRequestsService = ({
       .where(
         and(
           eq(runRequests.id, requestId),
+          principal.kind === "user"
+            ? routedToMember(principal.userId)
+            : undefined,
           principal.kind === "system"
             ? undefined
             : eq(runRequests.workspaceId, principal.workspaceId)
@@ -757,8 +771,15 @@ export const createRequestsService = ({
     toolKey: string
   ): Promise<RequestRecord["display"] | null> => {
     if (input.kind === "browser_grant") {
+      const agent = await findAgent(db, {
+        id: run.agentId,
+        workspaceId: run.workspaceId,
+      });
       return {
-        allowedOrigins: [],
+        allowedOrigins: allowlistOrigins(
+          browserSettingsOf(run.agentId, agent?.runtimeConfig ?? {})
+            .allowedHosts
+        ),
         conversationId: run.sessionId,
         machineId: input.machineId,
         pairingCode: pairingCode(),
@@ -910,6 +931,29 @@ export const createRequestsService = ({
   const askedAgentOf = (run: RunRecord, options: { agentId?: string }) =>
     options.agentId ?? run.agentId;
 
+  const announceOpened = async (
+    row: RequestRow,
+    display: RequestRecord["display"]
+  ) => {
+    const [broadcast] = await db
+      .select({ id: runRequests.id })
+      .from(runRequests)
+      .where(and(eq(runRequests.id, row.id), broadcastableRequest));
+    await announce(row, "request.opened", {
+      ...(broadcast ? { display: eventDisplay(row.kind, display) } : {}),
+      expiresAt: row.expiresAt,
+      kind: row.kind,
+      toolKey: row.toolKey,
+      toolName: row.toolName,
+      toolUseId: row.toolUseId,
+    });
+    const takeoverRequested = computerTakeoverOf(row);
+    if (takeoverRequested) {
+      await announce(row, "computer.takeover_requested", {
+        ...takeoverRequested,
+      });
+    }
+  };
   const open = async (
     principal: Principal,
     raw: z.input<typeof openInputSchema>,
@@ -976,20 +1020,7 @@ export const createRequestsService = ({
       }
       return requestRecord(winner);
     }
-    await announce(row, "request.opened", {
-      display: eventDisplay(row.kind, display),
-      expiresAt: row.expiresAt,
-      kind: row.kind,
-      toolKey: row.toolKey,
-      toolName: row.toolName,
-      toolUseId: row.toolUseId,
-    });
-    const takeoverRequested = computerTakeoverOf(row);
-    if (takeoverRequested) {
-      await announce(row, "computer.takeover_requested", {
-        ...takeoverRequested,
-      });
-    }
+    await announceOpened(row, display);
     await notifyGrant(row);
     await waitForRuntime(row);
     return requestRecord(row);
@@ -1276,7 +1307,7 @@ export const createRequestsService = ({
             await visibleSessions(db, principal, clock.now().toISOString())
           )
       ),
-      routedToMember(principal.userId, clock.now().toISOString())
+      routedToMember(principal.userId)
     );
   /** A decision queue a member may still change: pending, not past its time, and of the kind. */
   const openQueueOf = (row: RequestRow) => {
@@ -1592,6 +1623,7 @@ export const createRequestsService = ({
    * Answers null when the request is not a consented, pending tab grant.
    */
   const completeBrowserGrant = async (input: {
+    generation: number;
     grantEpoch: number;
     profileId: string;
     requestId: string;
@@ -1602,7 +1634,10 @@ export const createRequestsService = ({
       grantEpoch: input.grantEpoch,
       granted: true,
     });
-    const pending = sql`exists (select 1 from ${runRequests} where ${runRequests.id} = ${input.requestId} and ${runRequests.workspaceId} = ${input.workspaceId} and ${runRequests.kind} = 'browser_grant' and ${runRequests.status} = 'pending' and ${runRequests.answeredBy} is not null)`;
+    const pending = sql`exists (select 1 from ${runRequests} where ${runRequests.id} = ${input.requestId} and ${runRequests.workspaceId} = ${input.workspaceId} and ${runRequests.kind} = 'browser_grant' and ${runRequests.status} = 'pending' and ${runRequests.answeredBy} is not null
+      and ${runRequests.expiresAt} > ${clock.now().toISOString()}
+      and ${runRequests.runId} in (select ${runRows.id} from ${runRows} where ${runRows.status} in ('running','waiting'))
+      and not exists (select 1 from run_requests handoff where handoff.session_id = ${runRequests.sessionId} and handoff.status = 'pending' and handoff.kind = 'takeover' and json_extract(handoff.display, '$.target.backend') = 'shared_tab'))`;
     let closed: RequestRow | undefined;
     // The state takes the epoch first; the request closes only if it did, so
     // a grant is never answered without the state that fences its calls.
@@ -1621,7 +1656,8 @@ export const createRequestsService = ({
               eq(browserStates.id, input.stateId),
               eq(browserStates.workspaceId, input.workspaceId),
               eq(browserStates.profileId, input.profileId),
-              sql`${browserStates.grantEpoch} < ${input.grantEpoch}`,
+              eq(browserStates.generation, input.generation),
+              eq(browserStates.grantEpoch, 0),
               pending
             )
           ),
@@ -1682,7 +1718,8 @@ export const createRequestsService = ({
       const { target } = takeoverDisplaySchema.parse(JSON.parse(row.display));
       if (
         target.kind === "browser" &&
-        (await browserClaimant?.(target)) !== userId
+        (row.answeredBy !== userId ||
+          (await browserClaimant?.(target)) !== userId)
       ) {
         throw new ForbiddenError("takeover.handBack");
       }
@@ -1746,7 +1783,7 @@ export const createRequestsService = ({
                 await visibleSessions(db, principal, clock.now().toISOString())
               )
           ),
-          routedToMember(principal.userId, clock.now().toISOString())
+          routedToMember(principal.userId)
         )
       )
       .returning();
@@ -1927,7 +1964,7 @@ export const createRequestsService = ({
                 await visibleSessions(db, principal, clock.now().toISOString())
               )
           ),
-          routedToMember(principal.userId, clock.now().toISOString())
+          routedToMember(principal.userId)
         )
       )
       .returning();
@@ -1970,6 +2007,7 @@ export const createRequestsService = ({
     for (const row of closed) {
       // biome-ignore lint/performance/noAwaitInLoops: ordered cancellation events
       await announce(row, "request.cancelled", { reason: "session_lost" });
+      await notifyGrant(row);
       await resume(row);
     }
     return closed.length;
@@ -2058,6 +2096,7 @@ export const createRequestsService = ({
     for (const row of closed) {
       // biome-ignore lint/performance/noAwaitInLoops: ordered cancellation events
       await announce(row, "request.cancelled");
+      await notifyGrant(row);
     }
   };
   /** A decision queue outlives a run that finished, but not one that was cancelled: nothing may start work from it again. */
@@ -2114,7 +2153,7 @@ export const createRequestsService = ({
           eq(runRequests.workspaceId, principal.workspaceId),
           eq(runRequests.status, "pending"),
           inArray(runRequests.sessionId, visibleIds),
-          routedToMember(principal.userId, clock.now().toISOString()),
+          routedToMember(principal.userId),
           input.sessionId
             ? eq(runRequests.sessionId, input.sessionId)
             : undefined
@@ -2305,6 +2344,7 @@ const eventDisplay = (
 ): RequestRecord["display"] => {
   if (kind === "browser_grant") {
     const {
+      allowedOrigins: _origins,
       pairingCode: _code,
       reason: _reason,
       ...rest

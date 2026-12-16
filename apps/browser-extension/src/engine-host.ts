@@ -93,6 +93,7 @@ export class SharedTabHost {
       options.api,
       options.tabId,
       {
+        acceptUrl: (url) => urlAllowed(url, origins),
         onCommitted: (url) => {
           if (commitEnds(url, origins)) {
             onEnded("navigation");

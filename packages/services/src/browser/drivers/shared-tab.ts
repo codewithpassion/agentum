@@ -72,6 +72,9 @@ export const createSharedTabDriver = ({
     const row = await states.current(scope);
     if (
       !row?.profileId ||
+      row.id !== scope.stateId ||
+      row.generation !== scope.generation ||
+      row.claimRunId !== scope.runId ||
       row.machineId !== scope.machineId ||
       row.grantEpoch !== scope.grantEpoch
     ) {
@@ -117,7 +120,7 @@ export const createSharedTabDriver = ({
         popupsAttached: false,
         recording: reported ? reported.recording : "idle",
         restore: live ? "restored" : "failed",
-        takeover: false,
+        takeover: live,
       };
     },
     end: async (scope, reason) => {
@@ -155,7 +158,10 @@ export const createSharedTabDriver = ({
       return opened;
     },
     release: async (scope) => {
-      const bound = await resolve(scope);
+      // The run boundary clears the durable claim first. The original
+      // scope still addresses exactly that grant on the machine.
+      const bound =
+        scope.profileId && scope.grantEpoch ? scope : await resolve(scope);
       await revoke(scope);
       if (bound) {
         await host?.release(bound);

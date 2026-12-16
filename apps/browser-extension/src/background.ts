@@ -56,7 +56,8 @@ const client = new NativeClient({
     handle(body).catch(() => undefined);
   },
   onStatus: (status) => {
-    if (status.state !== "ready" && grant) {
+    if (status.state !== "ready") {
+      offers = [];
       // The daemon ends the grant when the session goes; nothing to tell it.
       endGrant(undefined).catch(() => undefined);
     }
@@ -132,6 +133,9 @@ async function runCommand(
       result = { new_origins: [], outcome: failure("outcome_unknown") };
     }
   }
+  if (current !== grant) {
+    return; // The daemon has already failed this grant's pending calls.
+  }
   client.send({ id, result, type: "result" });
 }
 
@@ -175,10 +179,10 @@ async function startGrant(
   if (!offer.ready) {
     return { error: "Answer the request in Agentum first.", ok: false };
   }
+  const tab = await chrome.tabs.get(tabId);
   if (grant || granting) {
     return { error: "Stop the current grant first.", ok: false };
   }
-  const tab = await chrome.tabs.get(tabId);
   const origins = grantOrigins(offer);
   const origin = originOf(tab.url ?? "");
   if (!(origin && urlAllowed(tab.url ?? "", origins))) {
@@ -190,10 +194,12 @@ async function startGrant(
   granting = true;
   try {
     const { epoch } = offer;
+    let ended = false;
     const host = await SharedTabHost.start({
       api: chrome.debugger,
       epoch,
       onEnded: (reason) => {
+        ended = true;
         if (grant?.epoch === epoch) {
           endGrant(reason).catch(() => undefined);
         }
@@ -201,6 +207,19 @@ async function startGrant(
       origins,
       tabId,
     });
+    if (
+      ended ||
+      !offers.some(
+        (entry) =>
+          entry.epoch === epoch && entry.requestId === requestId && entry.ready
+      )
+    ) {
+      await host.stop();
+      return {
+        error: "This tab or request changed during attachment.",
+        ok: false,
+      };
+    }
     grant = { epoch, host, offer, origin, tabId };
     if (
       !client.send({

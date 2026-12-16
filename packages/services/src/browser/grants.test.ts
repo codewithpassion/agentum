@@ -11,11 +11,15 @@ import { eq } from "drizzle-orm";
 import { createAgentsService } from "../agents.ts";
 import type { EventRecord } from "../events.ts";
 import { createEventsService } from "../events.ts";
+import { createTakeoverLease } from "../machines/lease.ts";
+import type { MachineRelayPort } from "../machines/types.ts";
 import { createRequestsService } from "../requests.ts";
 import type { RuntimeAdapter } from "../runs/types.ts";
 import { createRunsService } from "../runs.ts";
+import { createTakeoverService } from "../takeover.ts";
 import { SYSTEM_PRINCIPAL as system } from "../workspaces.ts";
 import { createBrowserStateStore } from "./browser-state.ts";
+import { createBrowserCaptures } from "./captures.ts";
 import { createBrowserGate } from "./gate.ts";
 import {
   allowlistOrigins,
@@ -25,6 +29,7 @@ import {
 } from "./grants.ts";
 import { createBrowserIntents } from "./intents.ts";
 import { memoryBrowserObjects } from "./ports.ts";
+import { createBrowserSessions } from "./session.ts";
 
 const SECRETS_KEY = btoa(String.fromCharCode(...new Uint8Array(32).fill(7)));
 const member = (userId: string) =>
@@ -39,6 +44,9 @@ let runs: ReturnType<typeof createRunsService>;
 let requests: ReturnType<typeof createRequestsService>;
 let intents: ReturnType<typeof createBrowserIntents>;
 let gate: ReturnType<typeof createBrowserGate>;
+let api: ReturnType<typeof createBrowserSessions>;
+let calls: string[];
+let takeover: ReturnType<typeof createTakeoverService>;
 let grants: ReturnType<typeof createBrowserGrants>;
 let offers: GrantOffer[];
 let ends: LiveGrant[];
@@ -106,6 +114,7 @@ beforeEach(async () => {
   await db
     .update(agentRows)
     .set({
+      computerMachineId: "m1",
       runtimeConfig: JSON.stringify({
         browserAllowedHosts: ["example.com"],
         browserLocation: "machine",
@@ -156,7 +165,61 @@ beforeEach(async () => {
     db,
     intents,
     requests,
-    states: { origins: () => Promise.resolve([]) },
+    states,
+  });
+  calls = [];
+  const objects = memoryBrowserObjects();
+  api = createBrowserSessions({
+    ...deps,
+    captures: createBrowserCaptures({
+      ...deps,
+      library: { write: () => Promise.reject(new Error("unused")) },
+      objects,
+    }),
+    events,
+    gate,
+    hosts: {
+      shared_tab: {
+        capabilities: () =>
+          Promise.resolve({
+            enforcement: "shared",
+            operations: ["browser_tabs"],
+            popupsAttached: false,
+            recording: "idle",
+            restore: "restored",
+            takeover: true,
+          }),
+        end: () => Promise.resolve(),
+        execute: (_scope, command) => {
+          calls.push(command.tool);
+          return Promise.resolve({
+            newOrigins: [],
+            outcome: { ok: true, tabs: [] },
+          });
+        },
+        open: (scope) => {
+          calls.push(`open:${scope.profileId}`);
+          return Promise.resolve({ resumed: true });
+        },
+        release: (scope) => {
+          calls.push(`release:${scope.grantEpoch}`);
+          return Promise.resolve();
+        },
+        save: () => Promise.resolve({ reason: "unchanged", saved: false }),
+      },
+    },
+    intents,
+    objects,
+    states,
+  });
+  runs.onEvent(api.onEvent);
+  events.onAppend(api.onEvent);
+  takeover = createTakeoverService({
+    browser: api.takeovers,
+    db,
+    events,
+    lease: createTakeoverLease({} as MachineRelayPort, api.takeovers),
+    requests,
   });
 });
 
@@ -228,6 +291,9 @@ test("a grant needs the member's consent and the press in Chrome, then binds the
     requestId,
   });
   expect(offered.profileId).toBeTruthy();
+  expect(JSON.parse((await request(requestId))?.display ?? "{}")).toMatchObject(
+    { allowedOrigins: offered.allowedOrigins, pairingCode: offered.pairingCode }
+  );
 
   // Pressing Grant before anyone allowed it in Needs you ends the grant at the machine.
   expect(await pressGrant(offered)).toBe(false);
@@ -235,6 +301,10 @@ test("a grant needs the member's consent and the press in Chrome, then binds the
   expect((await request(requestId))?.status).toBe("pending");
 
   await consent(requestId);
+  await expect(requests.outcome(member("u2"), requestId)).rejects.toMatchObject(
+    { code: "not_found" }
+  );
+  expect(await requests.listPending(member("u2"))).toHaveLength(0);
   const ready = offers.at(-1);
   expect(ready?.ready).toBe(true);
   expect((await request(requestId))?.status).toBe("pending");
@@ -291,8 +361,9 @@ test("a report from another machine, or for an old epoch, does not grant", async
       }
     )
   ).toBe(false);
-  expect(await pressGrant(ready, 0 + 1)).toBe(true);
-  expect((await state())?.grantEpoch).toBe(1);
+  expect(await pressGrant(ready, 1)).toBe(false);
+  expect((await state())?.grantEpoch).toBe(0);
+  expect(await pressGrant(ready)).toBe(true);
 });
 
 test("an origin outside the agent's allowlist does not grant", async () => {
@@ -327,13 +398,13 @@ test("the machine ending the grant, and the run ending, revoke it", async () => 
   // Another epoch's end leaves this grant alone.
   expect((await state())?.grantEpoch).toBe(ready.grantEpoch);
 
-  await grants.onEvent({
+  await api.onEvent({
     runId,
     type: "run.finished",
     workspaceId: "w1",
   } as EventRecord);
   expect(await state()).toMatchObject({ grantEpoch: 0, grantedByUserId: null });
-  expect(ends.at(-1)).toMatchObject({ grantEpoch: ready.grantEpoch, runId });
+  expect(calls).toEqual([`release:${ready.grantEpoch}`]);
 
   // Stop in Chrome ends a live grant too.
   await db.update(browserStates).set({ grantEpoch: 9, grantedByUserId: "u1" });
@@ -362,6 +433,9 @@ test("browser approvals in a granted conversation go only to the granting member
   });
   const pendingFor = async (userId: string) =>
     (await requests.listPending(member(userId))).map((row) => row.id);
+  await expect(
+    requests.outcome(member("u2"), approval.id)
+  ).rejects.toMatchObject({ code: "not_found" });
   expect(await pendingFor("u1")).toContain(approval.id);
   expect(await pendingFor("u2")).not.toContain(approval.id);
   await expect(
@@ -384,4 +458,79 @@ test("browser approvals in a granted conversation go only to the granting member
     via: "web",
   });
   expect((await request(approval.id))?.status).toBe("answered");
+});
+
+test("browser service dispatches the waiting call and later reads, then releases the original epoch", async () => {
+  const { offered, requestId, runId } = await waitOnGrant();
+  const principal = { agentId, kind: "run", runId, workspaceId: "w1" } as const;
+  const tabs = () => api.call(principal, { input: {}, tool: "browser_tabs" });
+  expect((await tabs()).outcome).toMatchObject({
+    code: "approval_required",
+    requestId,
+  });
+  expect(
+    (await api.call(principal, { input: {}, tool: "browser_close_tab" }))
+      .outcome
+  ).toMatchObject({ code: "unsupported" });
+  expect(calls).toEqual([]);
+  await consent(requestId);
+  const ready = offers.at(-1) as GrantOffer;
+  await pressGrant(ready);
+  expect((await tabs()).outcome).toMatchObject({ ok: true });
+  expect((await tabs()).outcome).toMatchObject({ ok: true });
+  await runs.completeRun(system, runId, { status: "done" });
+  expect(calls).toEqual([
+    `open:${offered.profileId}`,
+    "browser_tabs",
+    `open:${offered.profileId}`,
+    "browser_tabs",
+    `release:${ready.grantEpoch}`,
+  ]);
+  expect(await state()).toMatchObject({
+    claimRunId: null,
+    grantEpoch: 0,
+    grantedByUserId: null,
+    runFence: 1,
+  });
+});
+
+test("shared takeover detaches, stays with the claimant and requires a fresh grant", async () => {
+  const { requestId, runId } = await waitOnGrant();
+  await consent(requestId);
+  const ready = offers.at(-1) as GrantOffer;
+  await pressGrant(ready);
+  const handoff = await requests.open(system, {
+    kind: "takeover",
+    reason: "Log in",
+    runId,
+    target: "browser",
+    toolUseId: "take",
+  });
+  await expect(takeover.take(member("u2"), handoff.id)).rejects.toMatchObject({
+    code: "not_found",
+  });
+  await takeover.take(member("u1"), handoff.id);
+  expect(calls).toEqual([`release:${ready.grantEpoch}`]);
+  await expect(
+    takeover.handBack(member("u2"), handoff.id)
+  ).rejects.toMatchObject({ code: "not_found" });
+  await takeover.handBack(member("u1"), handoff.id);
+  expect(
+    await gate.evaluate(system, {
+      input: {},
+      runId,
+      toolKey: TABS,
+      toolUseId: "again",
+    })
+  ).toMatchObject({ action: "wait", requestKind: "browser_grant" });
+});
+
+test("a run closing before Grant withdraws the offer and rejects any late attachment", async () => {
+  const { requestId, runId } = await waitOnGrant();
+  await consent(requestId);
+  const ready = offers.at(-1) as GrantOffer;
+  await runs.completeRun(system, runId, { status: "done" });
+  expect(offers.at(-1)).toMatchObject({ requestId, withdraw: true });
+  expect(await pressGrant(ready)).toBe(false);
+  expect((await state())?.grantEpoch).toBe(0);
 });

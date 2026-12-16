@@ -39,7 +39,7 @@ describe("download blocking", () => {
     [{ "content-type": "text/html; charset=utf-8" }, false],
     [{ "content-type": "image/svg+xml" }, false],
     [{ "content-type": "application/ld+json" }, false],
-    [{}, false],
+    [{}, true],
   ])("%p blocks: %p", (headers, blocked) => {
     expect(blocksDownload(response(headers))).toBe(blocked);
   });
@@ -68,6 +68,20 @@ describe("download link input", () => {
   ])("%p activates: %p", (params, expected) => {
     expect(activatingKey(params)).toBe(expected);
   });
+
+  test.each([null, 10])(
+    "returns an opaque frame for debugger inspection, x=%p",
+    (x) => {
+      const frame = { contentDocument: null, tagName: "IFRAME" };
+      const guard = new Function(
+        "document",
+        `return ${downloadTargetExpression(x, 20)}`
+      );
+      expect(
+        guard({ activeElement: frame, elementFromPoint: () => frame })
+      ).toBe(frame);
+    }
+  );
 
   test("the guard expression parses for a point and for the focus", () => {
     expect(

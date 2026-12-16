@@ -815,7 +815,8 @@ esac"#,
         if !crate::privilege::on_path("dbus-daemon") {
             return;
         }
-        let dir = tempfile::tempdir().unwrap();
+        // A checkout-relative TMPDIR can exceed the Unix socket path limit.
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
         let d = Desktop::for_test(dir.path());
         d.start_bus().unwrap();
         let address = d.bus.get().expect("bus address").clone();

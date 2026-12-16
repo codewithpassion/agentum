@@ -5,13 +5,14 @@ use super::{Blob, invalid, now, origin, safe_id};
 use crate::{
     computer::{Fault, OpResult, encode_reply},
     instance::{ComputerConfig, Paths, private_dir},
-    relay::Reply,
+    relay::{Reply, Shutdown},
 };
 use frames::{Envelope, Reassembly};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -82,6 +83,7 @@ impl Request {
     }
 }
 struct Offer {
+    generation: u64,
     request_id: String,
     code: String,
     origins: Vec<String>,
@@ -94,6 +96,8 @@ struct Offer {
     expires_ms: i64,
 }
 struct Grant {
+    run: String,
+    generation: u64,
     epoch: u64,
     conversation: String,
     profile: String,
@@ -101,6 +105,10 @@ struct Grant {
 }
 impl Grant {
     fn matches(&self, r: &Request) -> bool {
+        self.run == r.run_id && self.generation == r.generation && self.addressed_by(r)
+    }
+    // A rejected grant may no longer have a server-side run or generation.
+    fn addressed_by(&self, r: &Request) -> bool {
         self.epoch == r.grant_epoch
             && self.conversation == r.conversation_id
             && self.profile == r.profile_id
@@ -117,6 +125,7 @@ struct State {
     grant: Option<Grant>,
     link: Option<Link>,
     links: u64,
+    socket_inode: Option<u64>,
     pending: HashMap<String, (u64, oneshot::Sender<OpResult<Value>>)>,
     blobs: HashMap<String, (String, String, Blob)>,
 }
@@ -197,9 +206,8 @@ impl Shared {
             "browser_grant" => self.offer(&r),
             "browser_open" => {
                 let mut s = self.state();
-                let live = s.grant.as_ref().is_some_and(|g| g.matches(&r));
                 if p["release"] == true {
-                    if live {
+                    if s.grant.as_ref().is_some_and(|g| g.addressed_by(&r)) {
                         self.end(&mut s, "run_end", None);
                     }
                     return Ok(json!({"resumed":false}));
@@ -207,7 +215,7 @@ impl Shared {
                 if p["backend"] != "shared_tab" {
                     return Err(invalid());
                 }
-                if live {
+                if s.grant.as_ref().is_some_and(|g| g.matches(&r)) {
                     Ok(json!({"resumed":true}))
                 } else {
                     Err(missing())
@@ -297,6 +305,7 @@ impl Shared {
         s.offers.insert(
             request_id.into(),
             Offer {
+                generation: r.generation,
                 request_id: request_id.into(),
                 code: code.into(),
                 origins,
@@ -398,6 +407,9 @@ impl Shared {
     }
     fn on_body(&self, link: u64, body: Value) {
         let mut s = self.state();
+        if s.link.as_ref().is_none_or(|l| l.id != link) {
+            return;
+        }
         match body["type"].as_str() {
             Some("result") => {
                 let id = body["id"].as_str().unwrap_or_default();
@@ -424,6 +436,8 @@ impl Shared {
                 };
                 self.end(&mut s, "tab_replaced", Some("tab_replaced"));
                 s.grant = Some(Grant {
+                    run: o.run.clone(),
+                    generation: o.generation,
                     epoch,
                     conversation: o.conversation.clone(),
                     profile: o.profile.clone(),
@@ -509,6 +523,7 @@ impl Shared {
             let mut s = self.state();
             s.links += 1;
             let id = s.links;
+            self.end(&mut s, "closed", Some("closed"));
             if let Some(old) = s.link.replace(Link {
                 id,
                 tx,
@@ -571,6 +586,7 @@ impl Shared {
             _ => {}
         }
         let listener = UnixListener::bind(path)?;
+        self.state().socket_inode = Some(std::fs::metadata(path)?.ino());
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         let me = self.clone();
         let euid = nix::unistd::geteuid().as_raw();
@@ -597,14 +613,22 @@ impl Shared {
         }
         self.serve(stream).await
     }
-    pub fn stop(&self) {
+    pub fn shutdown(&self, reason: Shutdown) {
+        if reason == Shutdown::Disconnected {
+            self.end(&mut self.state(), "disconnected", None);
+            return;
+        }
         let mut s = self.state();
         self.end(&mut s, "stopped", None);
         if let Some(link) = s.link.take() {
             link.close.cancel();
         }
         self.stopped.cancel();
-        let _ = std::fs::remove_file(self.root.join("shared.sock"));
+        // A replacement daemon may already have bound the same path.
+        let path = self.root.join("shared.sock");
+        if std::fs::metadata(&path).is_ok_and(|m| Some(m.ino()) == s.socket_inode) {
+            let _ = std::fs::remove_file(path);
+        }
     }
 }
 pub fn owner(config: &ComputerConfig) -> Option<Vec<String>> {
@@ -818,6 +842,18 @@ mod tests {
                 .code,
             "grant_missing"
         );
+        for field in ["run_id", "generation"] {
+            let mut other = op("browser_command", 3, command());
+            other[field] = if field == "run_id" {
+                json!("run2")
+            } else {
+                json!(2)
+            };
+            assert_eq!(
+                shared.handle(other).await.unwrap_err().code,
+                "grant_missing"
+            );
+        }
         let mut other = op("browser_command", 3, command());
         other["conversation_id"] = json!("c2");
         assert_eq!(
@@ -1000,6 +1036,19 @@ mod tests {
         );
     }
     #[tokio::test]
+    async fn replacement_releases_only_its_own_socket() {
+        let (tmp, shared, _events) = host();
+        let path = tmp.path().join("shared.sock");
+        shared.listen(&path).unwrap();
+        let (new, _) = Shared::new(tmp.path().into(), vec![A.into()]);
+        new.listen(&path).unwrap();
+        shared.shutdown(Shutdown::Replaced);
+        assert!(shared.stopped.is_cancelled());
+        assert!(UnixStream::connect(&path).await.is_ok());
+        new.shutdown(Shutdown::Replaced);
+        assert!(!path.exists());
+    }
+    #[tokio::test]
     async fn socket_same_uid_gets_a_challenge() {
         use std::os::unix::fs::PermissionsExt;
         let (tmp, shared, _events) = host();
@@ -1027,7 +1076,7 @@ mod tests {
             read_json(&mut stream).await.unwrap().unwrap(),
             json!({"type":"refused","reason":"auth"})
         );
-        shared.stop();
+        shared.shutdown(Shutdown::Stopped);
         assert!(!path.exists());
     }
 }

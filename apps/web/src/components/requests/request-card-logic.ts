@@ -13,6 +13,9 @@ import {
   type ApprovalAnswer,
   type ApprovalDisplay,
   approvalDisplaySchema,
+  type BrowserGrantAnswer,
+  type BrowserGrantDisplay,
+  browserGrantDisplaySchema,
   type DecisionsAnswer,
   type DecisionsDisplay,
   decisionsDisplaySchema,
@@ -39,6 +42,7 @@ const MINUTES_PER_HOUR = 60;
 export type Settled =
   | {
       answer:
+        | BrowserGrantAnswer
         | ApprovalAnswer
         | QuestionAnswer
         | TakeoverAnswer
@@ -70,6 +74,11 @@ interface RequestBase {
 
 /** A request the chat shows, pending or settled. */
 export type RequestView =
+  | (RequestBase & {
+      display: BrowserGrantDisplay;
+      kind: "browser_grant";
+      consented: boolean;
+    })
   | (RequestBase & { display: ApprovalDisplay; kind: "approval" })
   | (RequestBase & {
       display: DecisionsDisplay;
@@ -137,8 +146,15 @@ const SURFACE_TEXT: Record<AnswerSurface, string> = {
 };
 
 /** The word a card uses for an answer: questions and decisions are answered, the rest are handled. */
-const answeredVerb = (kind: RequestView["kind"]): string =>
-  kind === "question" || kind === "decisions" ? "Answered" : "Handled";
+const answeredVerb = (
+  kind: RequestView["kind"],
+  answer: Extract<Settled, { status: "answered" }>["answer"]
+): string => {
+  if ("granted" in answer) {
+    return answer.granted ? "Tab shared" : "Tab sharing declined";
+  }
+  return kind === "question" || kind === "decisions" ? "Answered" : "Handled";
+};
 
 /** A decision queue is dismissed by a person, or cancelled with its run. Other kinds are withdrawn when their task ends. */
 const cancelledLine = (
@@ -187,7 +203,7 @@ export const settledLine = (
           : DECISION_TEXT[answer.decision];
         return `${text}${who}${where}${note}`;
       }
-      return `${answeredVerb(kind)}${who}${where}`;
+      return `${answeredVerb(kind, answer)}${who}${where}`;
     }
   }
 };
@@ -412,6 +428,18 @@ export const viewFromOpened = (
     return null;
   }
   const base = { anchorId, expiresAt, id, runId, settled: null };
+  if (payload.kind === "browser_grant") {
+    const display = browserGrantDisplaySchema.safeParse(payload.display);
+    return display.success
+      ? {
+          ...base,
+          consented:
+            isRecord(payload.answer) && payload.answer.granted === true,
+          display: display.data,
+          kind: "browser_grant",
+        }
+      : null;
+  }
   if (payload.kind === "approval") {
     const display = approvalDisplaySchema.safeParse(payload.display);
     return display.success
@@ -499,6 +527,17 @@ export const settledFromEvent = (
         note === null
           ? { decision: payload.decision }
           : { decision: payload.decision, note },
+      answeredBy,
+      status: "answered",
+      via,
+    };
+  }
+  if (
+    payload.kind === "browser_grant" &&
+    typeof payload.granted === "boolean"
+  ) {
+    return {
+      answer: { granted: payload.granted },
       answeredBy,
       status: "answered",
       via,
