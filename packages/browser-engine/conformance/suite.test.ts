@@ -8,9 +8,10 @@ import {
   type EngineToolCall,
 } from "../src/index.ts";
 
-const login = `<script>
+const login = (restoring: boolean) => `<script>
 const open=indexedDB.open("accounts",3);
 open.onupgradeneeded=()=>{
+ if(${restoring})return;
  const store=open.result.createObjectStore("logins",{keyPath:"id",autoIncrement:true});
  store.createIndex("token","token",{unique:true});
  store.add({token:"yes",date:new Date(42),bytes:new Uint8Array([7])});
@@ -40,13 +41,9 @@ export async function runConformance(launch: Launch) {
         return Response.redirect(`${other}/blocked`);
       }
       const pages: Record<string, string> = {
+        "/changed": `<button id="change" onclick="this.textContent='Changed'">Change</button><button style="display:none">Hidden</button><a href="/next">Go</a>`,
         "/frame": `<iframe src="${other}/child"></iframe>`,
-        "/login": restoring
-          ? login.replace(
-              "open.onupgradeneeded=()=>{",
-              "open.onupgradeneeded=()=>{return;"
-            )
-          : login,
+        "/login": login(restoring),
         "/popup": `<button onclick="window.open('${other}/blocked')">Open</button>`,
       };
       return new Response(pages[path] ?? form, {
@@ -132,6 +129,25 @@ export async function runConformance(launch: Launch) {
       const { engine, navigate, tabs, click, call, ok, commands } = first;
       await engine.start();
       const { tabId } = await navigate("/");
+      const logs = await ok({ input: {}, tool: "browser_console" });
+      expect(logs.entries.map((entry) => entry.text)).toContain("ready");
+      const requests = await ok({ input: {}, tool: "browser_network" });
+      expect(requests.entries).toContainEqual(
+        expect.objectContaining({
+          origin: base,
+          resourceType: "Document",
+          status: 200,
+        })
+      );
+      const ax = await ok({ input: {}, tool: "browser_snapshot" });
+      if (ax.format !== "ax") {
+        throw new Error("Expected default AX");
+      }
+      expect(
+        ax.nodes.some(
+          (node) => node.role === "textbox" && node.name === "Account"
+        )
+      ).toBe(true);
       const page = await ok({
         input: { format: "text" },
         tool: "browser_snapshot",
@@ -153,6 +169,7 @@ export async function runConformance(launch: Launch) {
         throw new Error("Missing account");
       }
       const type = { input: { ref, text: "!" }, tool: "browser_type" } as const;
+      await ok(type);
       expect((await call(type, "other")).outcome).toMatchObject({
         code: "stale_ref",
       });
@@ -168,7 +185,7 @@ export async function runConformance(launch: Launch) {
       await click("button");
       await ok({ input: { selector: "button", tabId }, tool: "browser_click" });
       expect((await tabs()).tabs.map((t) => t.title)).toEqual([
-        "first",
+        "first!",
         "second",
       ]);
       await ok({ input: { tabId: second.tabId }, tool: "browser_close_tab" });
@@ -190,6 +207,45 @@ export async function runConformance(launch: Launch) {
         ok({ input: { action: "inspect" }, tool: "browser_dialog" });
       expect(await inspect()).toMatchObject({ outcome: "ok" });
       expect(await inspect()).toMatchObject({ outcome: null });
+      await call({
+        input: { selector: "button+button" },
+        tool: "browser_click",
+      });
+      await engine.dismissIdleDialogs();
+      expect(
+        (await call({ input: {}, tool: "browser_tabs" })).outcome
+      ).toMatchObject({ code: "dismissed_dialog" });
+      const [beforeHash] = (
+        await ok({ input: { role: "textbox" }, tool: "browser_find" })
+      ).nodes;
+      expect(await click("a")).toMatchObject({ navigation: "same_document" });
+      expect(
+        (
+          await call({
+            input: { ref: beforeHash?.ref ?? "", text: "x" },
+            tool: "browser_type",
+          })
+        ).outcome
+      ).toMatchObject({ code: "stale_ref" });
+      await navigate("/changed");
+      const [change] = (
+        await ok({ input: { name: "Change" }, tool: "browser_find" })
+      ).nodes;
+      const edit = {
+        input: { ref: change?.ref },
+        tool: "browser_click",
+      } as const;
+      await ok(edit);
+      expect((await call(edit)).outcome).toMatchObject({ code: "stale_ref" });
+      expect(
+        (
+          await call({
+            input: { selector: "button+button" },
+            tool: "browser_click",
+          })
+        ).outcome
+      ).toMatchObject({ code: "stale_ref" });
+      expect(await click("a")).toMatchObject({ navigation: "new_document" });
       await navigate("/frame");
       const resume = commands.indexOf("iframe:Runtime.runIfWaitingForDebugger");
       expect(commands.slice(0, resume)).toContain(
@@ -199,7 +255,11 @@ export async function runConformance(launch: Launch) {
       expect(hits).toContain("/child");
       deny = true;
       await navigate("/popup");
-      await call({ input: { selector: "button" }, tool: "browser_click" });
+      const popup = await call({
+        input: { selector: "button" },
+        tool: "browser_click",
+      });
+      expect(popup.outcome).toMatchObject({ code: "approval_required" });
       await eventually(() => decisions.includes("popup"));
       expect(commands).toContain("browser:Fetch.enable");
       expect(

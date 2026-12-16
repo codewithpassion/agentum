@@ -182,7 +182,11 @@ export async function act(tab: Tab, command: Action) {
         ...mouse,
         type: "mouseReleased",
       });
-      await tab.send("Runtime.evaluate", { expression: "void 0" });
+      // A renderer round trip flushes same-document and window.open events.
+      await tab
+        .send("Runtime.evaluate", { expression: "void 0" })
+        .catch(() => undefined);
+      await tab.pendingNavigation;
       let navigation: "same_document" | "new_document" | "none" = "none";
       if (tab.documentId !== documentId) {
         navigation = "new_document";

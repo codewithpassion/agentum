@@ -78,8 +78,11 @@ export class Controller {
     }
     this.deps.onUncontrolled?.();
   };
+  private hasStopped() {
+    return this.status === "stopped";
+  }
   async start() {
-    if (this.unsubscribe || this.status === "stopped") {
+    if (this.unsubscribe || this.hasStopped()) {
       fail("session_lost");
     }
     this.unsubscribe = this.transport.on((event) => {
@@ -120,6 +123,7 @@ export class Controller {
         waitForDebuggerOnStart: false,
       }),
       this.transport.send("Fetch.disable"),
+      this.transport.send("Target.setDiscoverTargets", { discover: false }),
     ]);
   }
   async create(hidden = false) {
@@ -145,6 +149,7 @@ export class Controller {
     this.forget(tab);
   }
   private forget(tab: Tab) {
+    tab.settled();
     this.tabs.delete(tab.target);
     this.sessions.delete(tab.session);
     this.focus(tab);
@@ -158,7 +163,13 @@ export class Controller {
     }
     const page = info.type === "page" || info.type === "other";
     const tab = page
-      ? new Tab(target, session, this.deps, this.transport)
+      ? new Tab(
+          target,
+          session,
+          this.deps,
+          this.transport,
+          () => !this.hasStopped()
+        )
       : parent;
     if (tab) {
       this.sessions.set(session, tab);
@@ -167,7 +178,7 @@ export class Controller {
         tab.title = String(info.title ?? "");
         tab.kind = info.openerId ? "popup" : "navigation";
         this.tabs.set(target, tab);
-        if (info.openerId && this.visible.length > BROWSER_LIMITS.maxTabs) {
+        if (this.visible.length > BROWSER_LIMITS.maxTabs) {
           await this.remove(tab);
           return;
         }
@@ -248,7 +259,8 @@ export class Controller {
     if (
       method === TRANSPORT_CLOSED ||
       method === "Target.targetCrashed" ||
-      method === "Inspector.targetCrashed"
+      method === "Inspector.targetCrashed" ||
+      method === "Inspector.detached"
     ) {
       this.lose();
       return;
@@ -336,11 +348,15 @@ export class Controller {
       case "Page.lifecycleEvent":
         tab.lifecycle(p);
         break;
+      case "Page.frameStartedNavigating":
+        tab.navigating();
+        break;
       case "Page.frameStartedLoading":
         tab.loading = true;
         break;
       case "Page.frameStoppedLoading":
         tab.loading = false;
+        tab.settled();
         break;
       default:
         break;

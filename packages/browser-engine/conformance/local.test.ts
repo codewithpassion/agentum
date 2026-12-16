@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import type { CdpEvent, CdpTransport } from "../src/index.ts";
-import { runConformance } from "./suite.ts";
+import { runConformance } from "./suite.test.ts";
 
 const binary =
   globalThis.Bun.env.CHROMIUM_PATH ??

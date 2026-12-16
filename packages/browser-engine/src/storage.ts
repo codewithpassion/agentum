@@ -89,9 +89,7 @@ function saveCookie({
     value,
   };
   if (partitionKey) {
-    cookie.partitionKey =
-      partitionKey.topLevelSite +
-      (partitionKey.hasCrossSiteAncestor ? "_ancestor" : "");
+    cookie.partitionKey = partitionKey.topLevelSite;
   }
   return cookie;
 }
@@ -99,15 +97,9 @@ function loadCookie({ partitionKey, ...cookie }: SavedCookie) {
   if (!partitionKey) {
     return cookie;
   }
-  const hasCrossSiteAncestor = partitionKey.endsWith("_ancestor");
   return {
     ...cookie,
-    partitionKey: {
-      hasCrossSiteAncestor,
-      topLevelSite: hasCrossSiteAncestor
-        ? partitionKey.slice(0, -9)
-        : partitionKey,
-    },
+    partitionKey: { hasCrossSiteAncestor: true, topLevelSite: partitionKey },
   };
 }
 export async function exportState(c: Controller, origins: readonly string[]) {

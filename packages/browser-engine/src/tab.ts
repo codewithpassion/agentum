@@ -31,16 +31,30 @@ export class Tab {
   readonly session: string;
   readonly deps: EngineDeps;
   private readonly transport: CdpTransport;
+  private readonly active: () => boolean;
+  private navigation?: ReturnType<typeof Promise.withResolvers<void>>;
+  navigating() {
+    this.navigation ??= Promise.withResolvers<void>();
+  }
+  settled() {
+    this.navigation?.resolve();
+    this.navigation = undefined;
+  }
+  get pendingNavigation() {
+    return this.navigation?.promise;
+  }
   constructor(
     target: string,
     session: string,
     deps: EngineDeps,
-    transport: CdpTransport
+    transport: CdpTransport,
+    active: () => boolean
   ) {
     this.target = target;
     this.session = session;
     this.deps = deps;
     this.transport = transport;
+    this.active = active;
     this.frame = target;
     this.tabId = deps.id();
     this.documentId = deps.id();
@@ -110,6 +124,9 @@ export class Tab {
     }
   }
   async send<T = Json>(method: string, params: Json = {}): Promise<T> {
+    if (!this.active()) {
+      fail("session_lost");
+    }
     return (await this.transport.send(method, params, this.session)) as T;
   }
   async world() {
