@@ -69,7 +69,7 @@ export const fixture = () => {
     clock,
     db,
     finishRun: (id: string) =>
-      db.update(runs).set({ status: "completed" }).where(eq(runs.id, id)).run(),
+      db.update(runs).set({ status: "done" }).where(eq(runs.id, id)).run(),
     objects: memoryBrowserObjects(),
     secretsKey: btoa("a".repeat(32)),
     startRun: (id: string) =>
