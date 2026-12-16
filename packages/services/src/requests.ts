@@ -254,6 +254,7 @@ export const createRequestsService = ({
   secrets,
   guestPresence,
   runTokenKey,
+  takeoverHolder,
 }: {
   /** Turns the intents the browser gate staged for a request live once a person allows it. */
   browserIntents?: Pick<BrowserIntents, "activate" | "void">;
@@ -268,7 +269,20 @@ export const createRequestsService = ({
   events: EventsService;
   runs: RunsService;
   secrets: Pick<SecretsService, "maskerFor">;
+  /** The member holding a takeover's lease, or null when only any member may close it. */
+  takeoverHolder?: (target: TakeoverTarget) => Promise<string | null>;
 }) => {
+  // Hand-back and cancel of a held browser takeover come only from its holder.
+  const refuseOtherHolder = async (userId: string, row: RequestRow) => {
+    if (row.kind !== "takeover" || !takeoverHolder) {
+      return;
+    }
+    const { target } = takeoverDisplaySchema.parse(JSON.parse(row.display));
+    const holder = await takeoverHolder(target);
+    if (holder !== null && holder !== userId) {
+      throw new ForbiddenError("takeover.hand_back");
+    }
+  };
   const requireRun = async (principal: Principal, runId: string) => {
     const run = await loadRun(
       db,
@@ -1667,6 +1681,7 @@ export const createRequestsService = ({
       throw new ForbiddenError("artifacts.decide_grant");
     }
     refuseDecisions(row);
+    await refuseOtherHolder(principal.userId, row);
     const parsed = answerSchemas[row.kind].parse(input.answer);
     if (row.kind === "browser_grant" && grantAllowed(input.answer)) {
       return await consentToGrant(principal, row, input.via);
@@ -1863,6 +1878,7 @@ export const createRequestsService = ({
     if (principal.kind !== "user") {
       throw new ForbiddenError("requests.answer");
     }
+    await refuseOtherHolder(principal.userId, row);
     const [closed] = await db
       .update(runRequests)
       .set({ questionKeys: null, status: "cancelled" })
