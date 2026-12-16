@@ -63,4 +63,4 @@ The flow lives once in `scripts/e2e/browser/login-flow.ts`, and the fixture in `
 
 ## Checks
 
-`bun run check`, `bun run test`, `bun run build` and `cargo test` in `apps/agentum` run from the checkout root. Rust builds here need `CC=/usr/bin/cc` and `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/cc`, because another `cc` comes first on the PATH. Results are in the task log.
+`bun run check`, `bun run test`, `bun run build` and `cargo test` in `apps/agentum` run from the checkout root. Rust builds here need `CC=/usr/bin/cc` and `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=/usr/bin/cc`, because another `cc` comes first on the PATH. At a55c7acd all four pass, cargo with 295 tests and none failing, and the client bundle has no `drizzle`.
