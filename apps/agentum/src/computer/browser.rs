@@ -417,10 +417,12 @@ pub(super) struct Host {
 impl Host {
     pub fn start(computer: &super::Computer) -> OpResult<Self> {
         let config = computer.config.computer.clone();
+        // Origins read back from config.json skip clap's parser, so a hand-edited
+        // file is refused here instead of reaching the proxy.
         if !configured(&config) {
             return Err(Fault::new(
                 "browser_unavailable",
-                "Private browser needs at least one --browser-origin",
+                "Private browser needs at least one --browser-origin, each a canonical HTTP(S) origin",
             ));
         }
         let root = computer.paths.state(&computer.name).join("browser");
@@ -571,6 +573,22 @@ mod tests {
         assert!(!configured(&open));
         open.browser_origin = vec!["https://example.org/path".into()];
         assert!(!configured(&open));
+        // The persisted config.json is read without clap's value parser.
+        for bad in [
+            "https://Example.com",
+            "https://example.com:443",
+            "https://user@example.com",
+            "https://example.com/",
+            "https://example.com/path",
+            "ftp://example.com",
+            "example.com",
+        ] {
+            let file = json!({"allow_browser":"private","browser_origin":["https://ok.org", bad]});
+            let loaded: ComputerConfig = serde_json::from_value(file).unwrap();
+            assert!(!configured(&loaded), "{bad}");
+        }
+        let file = json!({"allow_browser":"private","browser_origin":["https://ok.org","http://localhost:8080"]});
+        assert!(configured(&serde_json::from_value(file).unwrap()));
         assert!(separate(100, Some(101)));
         assert!(!separate(100, None));
         assert!(!separate(100, Some(100)));
