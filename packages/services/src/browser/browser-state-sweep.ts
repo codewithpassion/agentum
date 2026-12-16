@@ -7,7 +7,7 @@ import {
   browserStates as states,
   browserStateVersions as versions,
 } from "@repo/db/schema/browser";
-import { and, eq, inArray, lt, lte, type SQL, sql } from "drizzle-orm";
+import { and, eq, exists, inArray, lt, lte, type SQL, sql } from "drizzle-orm";
 import type {
   BrowserStateStore,
   QueueTombstone,
@@ -62,10 +62,7 @@ export const createMaintenance = (deps: StateDeps) => {
       await queue(row);
     }
     const where = and(eq(states.id, row.id), guard);
-    const keys = await db
-      .select({ key: versions.r2Key })
-      .from(versions)
-      .where(eq(versions.stateId, row.id));
+    let keys: { key: string }[] = [];
     let removed = false;
     await atomic(
       [
@@ -74,11 +71,21 @@ export const createMaintenance = (deps: StateDeps) => {
           .set({ generation: sql`${states.generation}+1` })
           .where(where)
           .returning({ id: states.id }),
-        // Versions cascade with the state, including any pending save racing Forget.
+        // Collect the keys in the same transaction, including saves racing Forget.
+        db
+          .delete(versions)
+          .where(
+            and(
+              eq(versions.stateId, row.id),
+              exists(db.select({ id: states.id }).from(states).where(where))
+            )
+          )
+          .returning({ key: versions.r2Key }),
         db.delete(states).where(where).returning({ id: states.id }),
       ],
       (results) => {
-        removed = (results[1] as unknown[]).length === 1;
+        keys = results[1] as { key: string }[];
+        removed = (results[2] as unknown[]).length === 1;
       }
     );
     if (removed && keys.length) {
@@ -91,11 +98,17 @@ export const createMaintenance = (deps: StateDeps) => {
     const now = at.toISOString();
     const expired = await listExpiredBrowserStates(db, { limit: 50, now });
     const counts = { objects: 0, pendingVersions: 0, states: 0 };
+    let failed = false;
     for (const row of expired) {
-      // biome-ignore lint/performance/noAwaitInLoops: bound database and relay load during expiry
-      const removed = await remove(row, lte(states.expiresAt, now), queue);
-      counts.states += removed.states;
-      counts.objects += removed.objects;
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: bound database and relay load during expiry
+        const removed = await remove(row, lte(states.expiresAt, now), queue);
+        counts.states += removed.states;
+        counts.objects += removed.objects;
+      } catch {
+        // A failed relay delivery leaves its row for retry. Continue unrelated cleanup.
+        failed = true;
+      }
     }
     const pending = await db
       .delete(versions)
@@ -112,6 +125,9 @@ export const createMaintenance = (deps: StateDeps) => {
     counts.pendingVersions = pending.length;
     counts.objects =
       (await sweepOrphans(deps, "browser-states/")) + counts.objects;
+    if (failed) {
+      throw new Error("Browser expiry incomplete");
+    }
     return counts;
   };
   return { remove, sweep };

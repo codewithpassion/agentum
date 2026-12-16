@@ -408,8 +408,29 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
   };
 
   const save: BrowserStateStore["save"] = async (snapshot, state) => {
+    let row: BrowserStateRow | undefined;
+    const failed = async (
+      reason: "failed" | "too_large"
+    ): Promise<SaveStateResult> => {
+      if (row) {
+        // A slow failure must not undo a newer successful checkpoint.
+        await db
+          .update(states)
+          .set({ durabilityDegradedAt: now() })
+          .where(
+            and(
+              live(row, now()),
+              row.currentVersion === null
+                ? isNull(states.currentVersion)
+                : eq(states.currentVersion, row.currentVersion)
+            )
+          )
+          .catch(() => undefined);
+      }
+      return { reason, saved: false };
+    };
     try {
-      const row = await fresh(snapshot);
+      row = await fresh(snapshot);
       if (!row) {
         return { reason: "fenced", saved: false };
       }
@@ -418,11 +439,11 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
         row.backend === "machine" ||
         row.backend === "shared_tab"
       ) {
-        return { reason: "failed", saved: false };
+        return failed("failed");
       }
       const plaintext = new TextEncoder().encode(JSON.stringify(state));
       if (plaintext.length > SAVED_STATE_LIMITS.maxBlobBytes) {
-        return { reason: "too_large", saved: false };
+        return failed("too_large");
       }
       const version = await nextBrowserStateVersion(db, row.id);
       const { bytes, ...sealed } = await cipher.seal({
@@ -446,9 +467,11 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
       if (await promote(row, version, r2Key, state.trimmed)) {
         return { saved: true, version };
       }
+      // The upload may have completed after Forget already deleted the reserved key.
+      await objects.delete([r2Key]).catch(() => undefined);
       return { reason: "fenced", saved: false };
     } catch {
-      return { reason: "failed", saved: false };
+      return failed("failed");
     }
   };
 

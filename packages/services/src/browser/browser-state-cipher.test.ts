@@ -1,4 +1,10 @@
 import { expect, test } from "bun:test";
+import {
+  decryptSecretWithFingerprint,
+  encryptSecret,
+  importSecretsKey,
+  keyFingerprint,
+} from "../crypto.ts";
 import { createEnvelopeCipher } from "./browser-state-cipher.ts";
 
 const key = btoa("a".repeat(32));
@@ -29,4 +35,16 @@ test("fresh envelopes bind the workspace, row, version and wrapped key", async (
     // biome-ignore lint/performance/noAwaitInLoops: assert each independent rejection in order
     await expect(cipher.open({ ...sealed, ...change })).rejects.toThrow();
   }
+});
+
+test("unwrapping identifies the key actually used during rotation", async () => {
+  const previous = await importSecretsKey(key);
+  const current = await importSecretsKey(`${btoa("b".repeat(32))},${key}`);
+  const binding = { ...input, field: "origins_enc", table: "browser_states" };
+  const stored = await encryptSecret(previous, binding, "[]");
+  expect(await decryptSecretWithFingerprint(current, binding, stored)).toEqual({
+    keyFingerprint: keyFingerprint(previous),
+    plaintext: "[]",
+  });
+  expect(keyFingerprint(previous)).not.toBe(keyFingerprint(current));
 });

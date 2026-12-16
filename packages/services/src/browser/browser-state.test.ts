@@ -156,6 +156,7 @@ test("Forget during put fences a late writer even after reopen", async () => {
     saved: false,
   });
   expect((await store.load(await store.open(input))).kind).toBe("none");
+  expect((await objects.list("browser-states/")).keys).toEqual([]);
 });
 test("expired rows cannot be loaded or extended even without the tick", async () => {
   const { row, store, advance } = await setup();
@@ -240,7 +241,7 @@ test("expiry queues private profile tombstones before deletion and retries offli
   advance(BROWSER_STATE_TTL_MS);
   await expect(
     store.sweep(() => Promise.reject(new Error("offline")))
-  ).rejects.toThrow("offline");
+  ).rejects.toThrow("Browser expiry incomplete");
   const sent: string[] = [];
   await store.sweep((row) => {
     sent.push(`${row.machineId}/${row.profileId}/${row.generation}`);
@@ -248,4 +249,31 @@ test("expiry queues private profile tombstones before deletion and retries offli
   });
   expect(sent).toEqual(["m/p/0"]);
   expect(db.select().from(browserStates).all()).toEqual([]);
+});
+
+test("8 MiB of serialized state fits exactly, one extra UTF-8 byte leaves it intact", async () => {
+  const { store, row } = await setup();
+  const entry = { name: "key", value: "" };
+  const atLimit = {
+    ...state,
+    origins: [
+      {
+        localStorage: [entry],
+        origin: "https://example.org",
+      },
+    ],
+  };
+  const bytes =
+    8 * 1024 * 1024 - new TextEncoder().encode(JSON.stringify(atLimit)).length;
+  entry.value = `é${"a".repeat(bytes - 2)}`;
+  expect(await store.save(row, atLimit)).toEqual({ saved: true, version: 1 });
+  entry.value += "x";
+  expect(await store.save(row, atLimit)).toEqual({
+    reason: "too_large",
+    saved: false,
+  });
+  expect((await store.open(input)).durabilityDegradedAt).not.toBeNull();
+  expect((await store.load(row)).kind).toBe("state");
+  await store.save(row, state);
+  expect((await store.open(input)).durabilityDegradedAt).toBeNull();
 });
