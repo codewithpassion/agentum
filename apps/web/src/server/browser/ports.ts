@@ -1,10 +1,6 @@
 // The app's adapters for the browser service ports in
 // `@repo/services/browser/ports`.
-import type {
-  BrowserObjectStore,
-  LegacyBrowserSessionStore,
-} from "@repo/services/browser/ports";
-import type { BrowserRunConversation } from "./browser-run-object.ts";
+import type { BrowserObjectStore } from "@repo/services/browser/ports";
 
 /** The `BROWSER_STATE` R2 bucket as the browser object store. */
 export const r2BrowserObjects = (bucket: R2Bucket): BrowserObjectStore => ({
@@ -27,14 +23,4 @@ export const r2BrowserObjects = (bucket: R2Bucket): BrowserObjectStore => ({
   put: async (key, bytes) => {
     await bucket.put(key, bytes);
   },
-});
-
-/** The legacy tools' session IDs, kept in each conversation's Browser Run object. */
-export const legacyBrowserSessionsOf = (
-  namespace: DurableObjectNamespace<BrowserRunConversation>
-): LegacyBrowserSessionStore => ({
-  get: (conversationKey) =>
-    namespace.getByName(conversationKey).legacySession(),
-  put: (conversationKey, value) =>
-    namespace.getByName(conversationKey).setLegacySession(value),
 });

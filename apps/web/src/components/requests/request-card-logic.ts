@@ -288,6 +288,19 @@ export const requestHeading = (
   return `${proposal?.leadName ?? agentName} needs you`;
 };
 
+/** What a takeover card offers to take over. */
+export const takeoverTitle = (display: TakeoverDisplay): string =>
+  display.target.kind === "browser"
+    ? "Take over the browser"
+    : "Take over the computer";
+
+/**
+ * Whether a takeover hands over a Browser Run browser, which the member who
+ * claimed it opens through a Live View link. Other browsers have no link.
+ */
+export const offersLiveView = (display: TakeoverDisplay): boolean =>
+  display.target.kind === "browser" && display.target.backend === "browser_run";
+
 /** The words a proposal card uses for a field. */
 export const PROPOSAL_FIELD_LABELS: Record<ProposalField, string> = {
   contextBudget: "Context budget",

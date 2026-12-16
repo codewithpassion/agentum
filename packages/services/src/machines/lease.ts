@@ -3,7 +3,7 @@ import { agents } from "@repo/db/schema/agents";
 import type { EventType } from "@repo/db/shared";
 import type { TakeoverTarget } from "@repo/protocol/requests";
 import { and, eq } from "drizzle-orm";
-import { NotImplementedError } from "../browser/not-implemented.ts";
+import type { BrowserTakeovers } from "../browser/session.ts";
 import { ServiceError } from "../errors.ts";
 import type { EventRecord } from "../events.ts";
 import type { MachineRelayPort } from "./types.ts";
@@ -16,20 +16,28 @@ export interface TakeoverLease {
 
 /**
  * The lease a takeover request needs. A computer target is the desktop lease,
- * backed by the machine's relay; a browser target is BC.5's.
+ * backed by the machine's relay; a browser target is the conversation's
+ * browser, claimed and handed back through the browser service.
  * `take` gives the desktop to the person, and refuses with a conflict when the
  * computer has no desktop or is still clearing another person's clipboard.
  * `release` lets go of whichever person holds it, because a takeover closes by
  * hand-back, cancel, expiry or the run ending, and the person who hands back
  * need not be the one who took control. Releasing a desktop nobody holds does
- * nothing, so a close that is reported twice is harmless.
+ * nothing, so a close that is reported twice is harmless. For a browser,
+ * `take` claims it for the person (a conflict when another member holds it or
+ * the backend has no takeover) and `release` hands it back, which closes the
+ * session; hand back is idempotent too.
  */
 export const createTakeoverLease = (
-  relay: MachineRelayPort
+  relay: MachineRelayPort,
+  browser?: Pick<BrowserTakeovers, "claim" | "handBack">
 ): TakeoverLease => ({
   release: async (target) => {
     if (target.kind === "browser") {
-      // BC.5: hand back closes the Browser Run session; nothing to release before then.
+      await browser?.handBack({
+        backend: target.backend,
+        conversationId: target.conversationId,
+      });
       return;
     }
     const { control } = await relay.computerStatus(target.machineId);
@@ -39,7 +47,17 @@ export const createTakeoverLease = (
   },
   take: async (target, userId) => {
     if (target.kind === "browser") {
-      throw new NotImplementedError("Browser takeover", "BC.5");
+      if (!browser) {
+        throw new ServiceError(
+          "conflict",
+          "Browser takeover is not available."
+        );
+      }
+      await browser.claim(
+        { backend: target.backend, conversationId: target.conversationId },
+        userId
+      );
+      return;
     }
     const taken = await relay.takeHumanLease(target.machineId, userId);
     if (!taken.ok) {

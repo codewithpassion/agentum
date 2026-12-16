@@ -423,6 +423,81 @@ test("a question waits in Needs you as a question card", async () => {
   });
 });
 
+test("a browser grant, a browser takeover and a browser approval reach the rail's Needs you", async () => {
+  const a3 = (
+    await agents.create(user(), { model: "m", name: "Gamma", runtime: "cloud" })
+  ).id;
+  const waiting = async (agentId: string) => {
+    const started = await runs.startRun(user(), {
+      agentId,
+      input: { text: "browse" },
+      session: { origin: "ui" },
+    });
+    await runs.claimRun(system, started.runId);
+    return started.runId;
+  };
+  const grant = await requests.open(system, {
+    kind: "browser_grant",
+    machineId: "m1",
+    reason: "Share your tab",
+    runId: await waiting(a1),
+    toolName: "browser_navigate",
+    toolUseId: "grant",
+  });
+  const takeover = await requests.open(system, {
+    kind: "takeover",
+    reason: "Sign in",
+    runId: await waiting(a2),
+    target: "browser",
+    toolUseId: "takeover",
+  });
+  const approval = await requests.open(system, {
+    input: {},
+    kind: "approval",
+    runId: await waiting(a3),
+    summary: "Open example.com",
+    toolKey: "browser_navigate",
+    toolName: "browser_navigate",
+    toolUseId: "approval",
+  });
+  const opened = [
+    { id: grant.id, kind: "browser_grant" },
+    { id: takeover.id, kind: "takeover" },
+    { id: approval.id, kind: "approval" },
+  ];
+
+  const rail = await desk.railSources(user(), { dayStart: DAY_START });
+
+  expect(rail.pending.map((record) => record.id).sort()).toEqual(
+    opened.map((request) => request.id).sort()
+  );
+  expect(
+    rail.needsYou
+      .map((card) => [card.id, card.needsYouKind])
+      .sort(([a], [b]) => String(a).localeCompare(String(b)))
+  ).toEqual(
+    opened
+      .map((request) => [request.id, request.kind])
+      .sort(([a], [b]) => String(a).localeCompare(String(b)))
+  );
+  expect(
+    (
+      await desk.pendingRequests({
+        kind: "user",
+        userId: "u1",
+        via: "session",
+        workspaceId: "w1",
+      })
+    )
+      .map((item) => item.title)
+      .sort()
+  ).toEqual([
+    "Open example.com",
+    "Share a browser tab",
+    "Take over the browser",
+  ]);
+});
+
 test("a running run's band follows its newest tool call or assistant message", async () => {
   const quiet = await seed({ status: "running" });
   const searching = await seed({ status: "running" });

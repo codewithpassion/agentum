@@ -221,6 +221,8 @@ test("an unflagged client learns only whether to ask, and nothing is opened", as
 });
 
 test("an allowed input-rule call gets an intent that is consumed once, and two identical calls need two intents", async () => {
+  // An agent that already existed: new destinations are off.
+  await setConfig({});
   const runId = await start();
   const first = await navigate(runId, "https://example.com/a", "t1");
   const second = await navigate(runId, "https://example.com/a", "t2");

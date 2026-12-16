@@ -126,22 +126,6 @@ export interface BrowserHosts {
   vm?: BrowserHost;
 }
 
-/**
- * Where the legacy Browser Run path keeps the session ID of a conversation's
- * browser between calls, now that `browser_sessions` is gone. The app keeps
- * it in the Browser Run conversation Durable Object. BC.5 replaces the legacy
- * path and this port with the driver.
- */
-export interface LegacyBrowserSessionStore {
-  get: (
-    conversationKey: string
-  ) => Promise<{ sessionId: string; updatedAt: string } | null>;
-  put: (
-    conversationKey: string,
-    value: { sessionId: string; updatedAt: string }
-  ) => Promise<void>;
-}
-
 /** The Durable Object name of a conversation's Browser Run browser (spec "Browser Run driver"). */
 export const browserRunObjectName = (key: {
   agentId: string;
@@ -167,18 +151,6 @@ export const memoryBrowserObjects = (): BrowserObjectStore => {
       }),
     put: (key, bytes) => {
       objects.set(key, bytes);
-      return Promise.resolve();
-    },
-  };
-};
-
-/** A legacy session store in memory, for tests and for a composition with no Browser Run object. */
-export const memoryLegacyBrowserSessions = (): LegacyBrowserSessionStore => {
-  const saved = new Map<string, { sessionId: string; updatedAt: string }>();
-  return {
-    get: (key) => Promise.resolve(saved.get(key) ?? null),
-    put: (key, value) => {
-      saved.set(key, value);
       return Promise.resolve();
     },
   };

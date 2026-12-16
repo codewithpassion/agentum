@@ -344,14 +344,7 @@ describe("computer and browser capabilities", () => {
   test("requires opt-in and a port and never offers takeover", () => {
     const ports: McpPorts = {
       ...fakePorts,
-      browser: {
-        call: uncalled,
-        click: uncalled,
-        fill: uncalled,
-        navigate: uncalled,
-        screenshot: uncalled,
-        snapshot: uncalled,
-      },
+      browser: { call: uncalled },
       computer: {
         desktopAct: uncalled,
         desktopApps: uncalled,
@@ -437,17 +430,21 @@ test("computer and browser calls work over MCP and writes respect dry run", asyn
   const ports: McpPorts = {
     ...fakePorts,
     browser: {
-      call: uncalled,
-      click: uncalled,
-      fill: uncalled,
-      navigate: uncalled,
-      screenshot: () =>
+      call: () =>
         Promise.resolve({
-          image: { data: "aGk=", mimeType: "image/png" },
-          ok: true,
-          pageUrl: "https://example.com",
+          image: { data: "aGk=", mimeType: "image/png" as const },
+          outcome: {
+            capture: {
+              byteSize: 2,
+              captureId: "c1",
+              expiresAt: "2026-12-18T00:00:00.000Z",
+              mimeType: "image/png" as const,
+              sha256: "0".repeat(64),
+            },
+            ok: true as const,
+            tabId: "t1",
+          },
         }),
-      snapshot: uncalled,
     },
     computer: {
       desktopAct: uncalled,

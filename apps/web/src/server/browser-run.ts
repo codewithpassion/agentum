@@ -1,14 +1,5 @@
-import {
-  type Browser,
-  type BrowserWorker,
-  connect,
-  launch,
-  type Page,
-  type WorkersConnectOptions,
-  type WorkersLaunchOptions,
-} from "@cloudflare/playwright";
+import { type BrowserWorker, launch, type Page } from "@cloudflare/playwright";
 import type { RawSnapshot } from "@repo/services/browser/snapshot";
-import type { BrowserDriver, BrowserPage } from "@repo/services/browser/types";
 import type {
   ArtifactTestBrowser,
   ArtifactTestPage,
@@ -18,11 +9,6 @@ import { type PrintSession, printPDF } from "./live-exports/pdf";
 /**
  * The only place `@cloudflare/playwright` is imported. Browser Run is beta, so
  * everything above this file speaks in plain values: a `Page` never escapes it.
- *
- * `persistent: true` is load-bearing on both `launch` and `connect`. Without it
- * the reconnected browser reports zero contexts and the previous call's page is
- * unreachable. The option is not in the published option types, hence the two
- * local types.
  */
 
 /**
@@ -33,21 +19,8 @@ import { type PrintSession, printPDF } from "./live-exports/pdf";
 const endpoint = (binding: Env["BROWSER"]): BrowserWorker =>
   binding as unknown as BrowserWorker;
 
-type LaunchOptions = WorkersLaunchOptions & { persistent?: boolean };
-type ConnectOptions = WorkersConnectOptions & { persistent?: boolean };
-
 const NAVIGATION_TIMEOUT_MS = 30_000;
 const ACTION_TIMEOUT_MS = 15_000;
-
-/**
- * One tab per agent. The persistent context opens with a blank page already in
- * it, so reusing the first page keeps an agent from accumulating tabs it has no
- * way to switch between.
- */
-const singlePage = async (browser: Browser): Promise<Page> => {
-  const context = browser.contexts()[0] ?? (await browser.newContext());
-  return context.pages()[0] ?? (await context.newPage());
-};
 
 /**
  * The page as text and links. `innerText` rather than the accessibility tree:
@@ -67,63 +40,6 @@ const readPage = async (page: Page): Promise<RawSnapshot> => {
   ]);
   return { links: content.links, text: content.text, title, url: page.url() };
 };
-
-/**
- * `release` differs by how the browser was obtained. In Playwright, `close()`
- * on a browser from `connect` only disconnects (the session stays alive for its
- * keep_alive), but on a browser from `launch` it ends the session. So a page
- * from `connect` closes its browser, and a page from `launch` leaves it open:
- * the connection ends with the request.
- */
-const browserPage = (
-  page: Page,
-  release: () => Promise<void>
-): BrowserPage => ({
-  click: async (selector) => {
-    await page.click(selector, { timeout: ACTION_TIMEOUT_MS });
-    // A click that navigates leaves the load in flight; a snapshot taken
-    // straight after would otherwise read the old page.
-    await page.waitForLoadState("domcontentloaded", {
-      timeout: NAVIGATION_TIMEOUT_MS,
-    });
-  },
-  fill: async (selector, value) => {
-    await page.fill(selector, value, { timeout: ACTION_TIMEOUT_MS });
-  },
-  navigate: async (url) => {
-    await page.goto(url, {
-      timeout: NAVIGATION_TIMEOUT_MS,
-      waitUntil: "domcontentloaded",
-    });
-  },
-  release,
-  screenshot: async () => await page.screenshot({ type: "png" }),
-  snapshot: async () => await readPage(page),
-});
-
-const keepSessionOpen = async (): Promise<void> => undefined;
-
-export const browserRunDriver = (binding: Env["BROWSER"]): BrowserDriver => ({
-  connect: async (sessionId) => {
-    const options: ConnectOptions = { persistent: true, sessionId };
-    // Throws when the session is gone; the service catches it and relaunches.
-    const browser = await connect(endpoint(binding), options);
-    return browserPage(await singlePage(browser), async () => {
-      await browser.close();
-    });
-  },
-  launch: async ({ keepAliveMs }) => {
-    const options: LaunchOptions = {
-      keep_alive: keepAliveMs,
-      persistent: true,
-    };
-    const browser = await launch(endpoint(binding), options);
-    return {
-      page: browserPage(await singlePage(browser), keepSessionOpen),
-      sessionId: browser.sessionId(),
-    };
-  },
-});
 
 const artifactTestPage = (page: Page): ArtifactTestPage => ({
   goto: async (url) => {

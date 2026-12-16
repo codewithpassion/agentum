@@ -194,6 +194,7 @@ describe("an admin key", () => {
       runtime: "cloud",
     });
     expect(agent.runtimeConfig).toEqual({
+      browserNewDestinations: true,
       environment: "linux-vm",
       maxTurns: 40,
       networkAccess: false,
@@ -205,6 +206,7 @@ describe("an admin key", () => {
     });
     expect(updated.instructions).toBe("Be brief.");
     expect(updated.runtimeConfig).toEqual({
+      browserNewDestinations: true,
       environment: "linux-vm",
       maxTurns: 60,
       networkAccess: false,

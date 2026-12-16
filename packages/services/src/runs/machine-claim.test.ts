@@ -980,6 +980,7 @@ test("a claim carries the agent's thinking level and context budget in its runti
   const claimed = await claim("m1", (await start(configured.id)).runId);
 
   expect(claimed.agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
     contextBudget: "large",
     effort: "low",
   });
@@ -1017,11 +1018,15 @@ test("a subagent's claim keeps its own settings and carries neither of the agent
   const claimedChild = await claim("m1", child.runId);
 
   expect(claimedParent.agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
     contextBudget: "large",
     effort: "high",
     maxTurns: 20,
   });
-  expect(claimedChild.agent.runtimeConfig).toEqual({ maxTurns: 20 });
+  expect(claimedChild.agent.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    maxTurns: 20,
+  });
 });
 
 /** A memory file as the library holds it: one note, written by a person. */
