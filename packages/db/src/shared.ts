@@ -781,6 +781,7 @@ export const NEEDS_YOU_KINDS = [
   "dream_question",
   "dream_held",
   "decisions",
+  "browser_grant",
 ] as const;
 export type NeedsYouKind = (typeof NEEDS_YOU_KINDS)[number];
 
@@ -793,6 +794,7 @@ export const NEEDS_YOU_HEADINGS: Record<
   a2a_message: (name) => `A message for ${name} waits for approval`,
   approval: (name) => `${name} asks for approval`,
   artifact_grant: (name) => `${name} asks for app permissions`,
+  browser_grant: (name) => `${name} asks you to share a browser tab`,
   connector_secret: (name) => `${name} needs a connector secret`,
   decisions: (name) => `${name} has decisions waiting`,
   dream_held: (name) => `${name} has dream changes waiting for your approval`,

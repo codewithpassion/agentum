@@ -974,15 +974,22 @@ export const BROWSER_MODE_KEY = "browserMode";
 export const BROWSER_NEW_DESTINATIONS_KEY = "browserNewDestinations";
 /** The machine a machine-browser opt-in was approved for; cleared when the agent's machine changes. */
 export const BROWSER_MACHINE_ID_KEY = "browserMachineId";
+/** The agent's hostname allowlist, intersected with the workspace's, the owner's and the session's. Absent means any public origin. */
+export const BROWSER_ALLOWED_HOSTS_KEY = "browserAllowedHosts";
 
 export const BROWSER_RUNTIME_CONFIG_KEYS = [
   BROWSER_LOCATION_KEY,
   BROWSER_MODE_KEY,
   BROWSER_NEW_DESTINATIONS_KEY,
   BROWSER_MACHINE_ID_KEY,
+  BROWSER_ALLOWED_HOSTS_KEY,
 ] as const;
 
 export const browserRuntimeConfigSchema = z.object({
+  [BROWSER_ALLOWED_HOSTS_KEY]: z
+    .array(z.string().min(1).max(253))
+    .max(50)
+    .optional(),
   [BROWSER_LOCATION_KEY]: z.enum(BROWSER_LOCATIONS).optional(),
   [BROWSER_MACHINE_ID_KEY]: z.string().min(1).max(200).optional(),
   [BROWSER_MODE_KEY]: z.enum(BROWSER_MODES).optional(),
@@ -995,7 +1002,9 @@ export const BROWSER_SETTINGS_DEFAULTS = {
   [BROWSER_LOCATION_KEY]: "browser_run",
   [BROWSER_MODE_KEY]: "private",
   [BROWSER_NEW_DESTINATIONS_KEY]: false,
-} as const satisfies Required<Omit<BrowserRuntimeConfig, "browserMachineId">>;
+} as const satisfies Required<
+  Omit<BrowserRuntimeConfig, "browserMachineId" | "browserAllowedHosts">
+>;
 
 /** The backend a location and mode select. */
 export const browserBackendOf = (

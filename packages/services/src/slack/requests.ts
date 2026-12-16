@@ -203,11 +203,20 @@ export const createSlackRequests = ({
       expiresAt: Date.parse(row.expiresAt),
       requestId: row.id,
     };
-    if ("machineId" in display) {
+    if ("target" in display) {
       return {
         ...base,
         publicBaseUrl,
         reason: display.reason,
+        runId: row.runId,
+      };
+    }
+    // A tab grant is answered in Agentum and confirmed at the machine (BC.8); Slack links there.
+    if ("pairingCode" in display) {
+      return {
+        ...base,
+        publicBaseUrl,
+        reason: `Share a browser tab (code ${display.pairingCode}): ${display.reason}`,
         runId: row.runId,
       };
     }

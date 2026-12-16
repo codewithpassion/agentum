@@ -1,6 +1,6 @@
 import type { Database } from "@repo/db";
 import type { Atomic } from "@repo/db/atomic";
-import { agents, browserSessions } from "@repo/db/schema/agents";
+import { agents } from "@repo/db/schema/agents";
 import { runs } from "@repo/db/schema/runs";
 import { taskFolderPath } from "@repo/db/shared";
 import { and, eq } from "drizzle-orm";
@@ -10,6 +10,10 @@ import type { EventsService } from "../events.ts";
 import type { LibraryService } from "../library.ts";
 import type { Clock } from "../runs/types.ts";
 import type { Principal } from "../workspaces.ts";
+import {
+  browserRunObjectName,
+  type LegacyBrowserSessionStore,
+} from "./ports.ts";
 import {
   isSessionStale,
   KEEP_ALIVE_MS,
@@ -40,6 +44,11 @@ const hostOf = (url: string | null): string | null => {
   return result.ok ? new URL(result.url).hostname : null;
 };
 
+/**
+ * The five legacy tools over Browser Run (V6.11). BC.5 replaces this path with
+ * the driver in `session.ts`; until then the session ID is kept per
+ * conversation in `sessions` instead of the dropped `browser_sessions` table.
+ */
 export const createBrowserService = ({
   db,
   atomic,
@@ -47,6 +56,7 @@ export const createBrowserService = ({
   driver,
   events,
   library,
+  sessions,
 }: {
   db: Database;
   atomic: Atomic;
@@ -54,6 +64,7 @@ export const createBrowserService = ({
   driver: BrowserDriver;
   events: Pick<EventsService, "insertStatement">;
   library: Pick<LibraryService, "write">;
+  sessions: LegacyBrowserSessionStore;
 }) => {
   const context = async (principal: Principal) => {
     // Tools act as the run itself, which also owns its screenshot output folder.
@@ -65,7 +76,7 @@ export const createBrowserService = ({
       workspaceId: principal.workspaceId,
     });
     const [row] = await db
-      .select({ slug: agents.slug })
+      .select({ conversationId: runs.sessionId, slug: agents.slug })
       .from(agents)
       .innerJoin(runs, eq(runs.agentId, agents.id))
       .where(
@@ -79,7 +90,15 @@ export const createBrowserService = ({
     if (!row) {
       throw new ForbiddenError("browser.action");
     }
-    return { principal, slug: row.slug };
+    return {
+      conversationKey: browserRunObjectName({
+        agentId: principal.agentId,
+        conversationId: row.conversationId,
+        workspaceId: principal.workspaceId,
+      }),
+      principal,
+      slug: row.slug,
+    };
   };
   const event = (
     principal: RunPrincipal,
@@ -95,16 +114,8 @@ export const createBrowserService = ({
       type: "browser.action",
       workspaceId: principal.workspaceId,
     });
-  const attach = async (principal: RunPrincipal) => {
-    const [row] = await db
-      .select()
-      .from(browserSessions)
-      .where(
-        and(
-          eq(browserSessions.agentId, principal.agentId),
-          eq(browserSessions.workspaceId, principal.workspaceId)
-        )
-      );
+  const attach = async (conversationKey: string) => {
+    const row = await sessions.get(conversationKey);
     if (
       row &&
       !isSessionStale(Date.parse(row.updatedAt), clock.now().getTime())
@@ -137,43 +148,24 @@ export const createBrowserService = ({
     try {
       const input = prepare();
       host = hostOf(input.url ?? null);
-      attached = await attach(member.principal);
+      attached = await attach(member.conversationKey);
       // Persist a newly launched id before actions, so a failed action can retry
       // on the same page. Browser operations cannot be rolled back with D1.
-      await atomic([
-        db
-          .insert(browserSessions)
-          .values({
-            agentId: member.principal.agentId,
-            currentUrl: null,
-            sessionId: attached.sessionId,
-            updatedAt: clock.now().toISOString(),
-            workspaceId: member.principal.workspaceId,
-          })
-          .onConflictDoUpdate({
-            set: {
-              sessionId: attached.sessionId,
-              updatedAt: clock.now().toISOString(),
-            },
-            target: browserSessions.agentId,
-          }),
-      ]);
+      await sessions.put(member.conversationKey, {
+        sessionId: attached.sessionId,
+        updatedAt: clock.now().toISOString(),
+      });
       if (!input.url) {
         host = hostOf((await attached.page.snapshot()).url);
       }
       const result = await operation(attached.page, input, member.slug);
       const snapshot = await attached.page.snapshot();
       host = hostOf(snapshot.url);
-      await atomic([
-        db
-          .update(browserSessions)
-          .set({
-            currentUrl: snapshot.url,
-            updatedAt: clock.now().toISOString(),
-          })
-          .where(eq(browserSessions.agentId, member.principal.agentId)),
-        event(member.principal, action, host, "success"),
-      ]);
+      await sessions.put(member.conversationKey, {
+        sessionId: attached.sessionId,
+        updatedAt: clock.now().toISOString(),
+      });
+      await atomic([event(member.principal, action, host, "success")]);
       recorded = true;
       return result;
     } catch (error) {

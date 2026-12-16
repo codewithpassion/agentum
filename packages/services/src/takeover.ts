@@ -9,6 +9,7 @@ import { and, eq } from "drizzle-orm";
 import { ForbiddenError } from "./authz.ts";
 import { ServiceError } from "./errors.ts";
 import type { EventRecord, EventsService } from "./events.ts";
+import type { TakeoverLease } from "./machines/lease.ts";
 import type { RequestsService } from "./requests.ts";
 import type { Principal } from "./workspaces.ts";
 
@@ -21,10 +22,7 @@ export const createTakeoverService = ({
   db: Database;
   events: EventsService;
   requests: RequestsService;
-  lease?: {
-    take: (machineId: string, userId: string) => Promise<void>;
-    release: (machineId: string) => Promise<void>;
-  };
+  lease?: TakeoverLease;
 }) => {
   const displayOf = (display: string) =>
     takeoverDisplaySchema.parse(JSON.parse(display));
@@ -58,9 +56,12 @@ export const createTakeoverService = ({
       throw new ServiceError("conflict", "Already answered");
     }
     // A refused take throws here, so no computer.taken event is logged for it.
-    await lease?.take(display.machineId, user.userId);
+    await lease?.take(display.target, user.userId);
+    if (display.target.kind !== "computer") {
+      return;
+    }
     const payload: ComputerTakenPayload = {
-      machineId: display.machineId,
+      machineId: display.target.machineId,
       userId: user.userId,
     };
     await events.append({
@@ -84,14 +85,17 @@ export const createTakeoverService = ({
       requestId,
       via: "web",
     });
-    await lease?.release(display.machineId);
+    await lease?.release(display.target);
+    if (display.target.kind !== "computer") {
+      return;
+    }
     // The runtime receives the original note; the event uses the scrubbed answer.
     const cleanNote =
       answered.answer && "note" in answered.answer
         ? answered.answer.note
         : undefined;
     const payload: ComputerHandedBackPayload = {
-      machineId: display.machineId,
+      machineId: display.target.machineId,
       userId: user.userId,
       ...(cleanNote === undefined ? {} : { note: cleanNote }),
     };
@@ -109,7 +113,7 @@ export const createTakeoverService = ({
     const { user, display } = await load(principal, requestId);
     await requests.cancel(user, requestId);
     // The onEvent listener also releases on request.cancelled. Release is idempotent, so both are safe.
-    await lease?.release(display.machineId);
+    await lease?.release(display.target);
   };
   // Releases the lease when a takeover closes without a hand-back, by expiry or by its run ending.
   const closedWithoutHandBack = new Set([
@@ -136,7 +140,7 @@ export const createTakeoverService = ({
     if (row?.kind !== "takeover") {
       return;
     }
-    await lease?.release(displayOf(row.display).machineId);
+    await lease?.release(displayOf(row.display).target);
   };
   return { cancel, handBack, onEvent, take };
 };

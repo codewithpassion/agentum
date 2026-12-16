@@ -1,0 +1,22 @@
+// What every driver factory gets. Built once in `createBrowserSessions`, so a
+// driver added later needs no new compose parameter.
+
+import type { Database } from "@repo/db";
+import type { Atomic } from "@repo/db/atomic";
+import type { EventsService } from "../../events.ts";
+import type { Clock } from "../../runs/types.ts";
+import type { BrowserStateStore } from "../browser-state.ts";
+import type { BrowserCaptures } from "../captures.ts";
+import type { BrowserHost, BrowserObjectStore } from "../ports.ts";
+
+export interface DriverContext {
+  atomic: Atomic;
+  captures: BrowserCaptures;
+  clock: Pick<Clock, "now">;
+  db: Database;
+  events: Pick<EventsService, "append" | "insertStatement">;
+  /** The backend's host, or undefined when the deployment has none (the driver answers `offline`). */
+  host: BrowserHost | undefined;
+  objects: BrowserObjectStore;
+  states: BrowserStateStore;
+}

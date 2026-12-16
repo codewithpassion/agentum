@@ -494,11 +494,21 @@ export const createSessionsService = ({
   db,
   events,
   authorizeScopedRun,
+  afterArchive,
   clock = { now: () => new Date() },
 }: {
   db: Database;
   events: EventsService;
   authorizeScopedRun?: (principal: Principal, runId: string) => Promise<void>;
+  /**
+   * Runs once a session is archived. Archiving emits no event, so the browser
+   * service hears of it here and ends the conversation's browsers. Must not
+   * throw: the archive has already happened.
+   */
+  afterArchive?: (session: {
+    id: string;
+    workspaceId: string;
+  }) => Promise<void>;
   clock?: Pick<Clock, "now">;
 }) => {
   const visibleTo = async (reader: Reader) => {
@@ -1059,8 +1069,16 @@ export const createSessionsService = ({
   const unpin = (principal: Principal, sessionId: string) =>
     change(principal, sessionId, { pinnedAt: null });
 
-  const archive = (principal: Principal, sessionId: string) =>
-    change(principal, sessionId, { archivedAt: clock.now().toISOString() });
+  const archive = async (principal: Principal, sessionId: string) => {
+    const archived = await change(principal, sessionId, {
+      archivedAt: clock.now().toISOString(),
+    });
+    await afterArchive?.({
+      id: archived.id,
+      workspaceId: requireWriter(principal).workspaceId,
+    });
+    return archived;
+  };
 
   const unarchive = (principal: Principal, sessionId: string) =>
     change(principal, sessionId, { archivedAt: null });

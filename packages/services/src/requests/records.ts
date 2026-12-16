@@ -5,6 +5,8 @@ import {
   type ApprovalAnswer,
   approvalAnswerSchema,
   approvalDisplaySchema,
+  browserGrantAnswerSchema,
+  browserGrantDisplaySchema,
   type DecisionsAnswer,
   decisionsAnswerSchema,
   decisionsDisplaySchema,
@@ -15,6 +17,7 @@ import {
   type TakeoverAnswer,
   takeoverAnswerSchema,
   takeoverDisplaySchema,
+  takeoverReasonSchema,
 } from "@repo/protocol/requests";
 import { z } from "zod";
 import { payloadSchema } from "../events/payload.ts";
@@ -36,7 +39,7 @@ export const openInputSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({
     kind: z.literal("takeover"),
-    reason: takeoverDisplaySchema.shape.reason,
+    reason: takeoverReasonSchema,
     runId: id,
     toolUseId: id,
   }),
@@ -64,12 +67,14 @@ export const outcomeOf = (row: RequestRow) =>
       });
 export const answerSchemas = {
   approval: approvalAnswerSchema,
+  browser_grant: browserGrantAnswerSchema,
   decisions: decisionsAnswerSchema,
   question: questionAnswerSchema,
   takeover: takeoverAnswerSchema,
 };
 const displaySchemas = {
   approval: approvalDisplaySchema,
+  browser_grant: browserGrantDisplaySchema,
   decisions: decisionsDisplaySchema,
   question: questionDisplaySchema,
   takeover: takeoverDisplaySchema,

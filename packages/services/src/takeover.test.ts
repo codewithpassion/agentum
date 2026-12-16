@@ -16,6 +16,7 @@ import { eq } from "drizzle-orm";
 import { createAgentsService } from "./agents.ts";
 
 import { createEventsService } from "./events.ts";
+import type { TakeoverLease } from "./machines/lease.ts";
 import type { RequestRecord } from "./requests.ts";
 import { createRequestsService } from "./requests.ts";
 import type { RuntimeAdapter } from "./runs/types.ts";
@@ -135,10 +136,11 @@ const open = (runId: string, toolUseId = "takeover") =>
     runId,
     toolUseId,
   });
-const service = (lease?: {
-  take: (machineId: string, userId: string) => Promise<void>;
-  release: (machineId: string) => Promise<void>;
-}) => createTakeoverService({ db, events, lease, requests });
+/** The machine id of a computer target, the conversation id of a browser one. */
+const machineOf = (target: Parameters<TakeoverLease["release"]>[0]) =>
+  target.kind === "computer" ? target.machineId : target.conversationId;
+const service = (lease?: TakeoverLease) =>
+  createTakeoverService({ db, events, lease, requests });
 
 test("takeover requires a computer, waits, scrubs reason, and refuses another pending request", async () => {
   const runId = await start();
@@ -146,8 +148,8 @@ test("takeover requires a computer, waits, scrubs reason, and refuses another pe
   await attachComputer();
   const request = await open(runId);
   expect(request.display).toEqual({
-    machineId: "computer",
     reason: "Log in [secret:NAME]",
+    target: { kind: "computer", machineId: "computer" },
   });
   expect(request.toolName).toBe("request_human_takeover");
   expect(request.toolKey).toBeNull();
@@ -192,7 +194,10 @@ test("take and first hand-back call the lease and events; resume carries the raw
     answer: { note: "done granted-value-123" },
     status: "answered",
   });
-  expect(calls).toEqual([["computer", "u1"], ["computer"]]);
+  expect(calls).toEqual([
+    [{ kind: "computer", machineId: "computer" }, "u1"],
+    [{ kind: "computer", machineId: "computer" }],
+  ]);
   const computerEvents = (
     await events.query(user, "w1", { runId: request.runId })
   ).filter((event) => event.type.startsWith("computer."));
@@ -214,7 +219,7 @@ test("cancel resumes the cancelled outcome and releases the lease once", async (
   const calls: string[] = [];
   const takeover = service({
     release: (id) => {
-      calls.push(id);
+      calls.push(machineOf(id));
       return Promise.resolve();
     },
     take: () => Promise.resolve(),
@@ -337,7 +342,9 @@ test("a takeover on another computer is allowed while one is pending", async () 
   const other = await agentOn("computer-2", "Other");
 
   const request = await open(await startOf(other));
-  expect(request.display).toMatchObject({ machineId: "computer-2" });
+  expect(request.display).toMatchObject({
+    target: { kind: "computer", machineId: "computer-2" },
+  });
 });
 
 test("a hand-back frees the desktop for another agent on the same computer", async () => {
@@ -346,12 +353,12 @@ test("a hand-back frees the desktop for another agent on the same computer", asy
   const other = await agentOn("computer", "Other");
   const calls: unknown[][] = [];
   const takeover = service({
-    release: (machineId) => {
-      calls.push(["release", machineId]);
+    release: (target) => {
+      calls.push(["release", machineOf(target)]);
       return Promise.resolve();
     },
-    take: (machineId, userId) => {
-      calls.push(["take", machineId, userId]);
+    take: (target, userId) => {
+      calls.push(["take", machineOf(target), userId]);
       return Promise.resolve();
     },
   });
@@ -390,7 +397,7 @@ test("an expired takeover releases the lease", async () => {
   const calls: string[] = [];
   const takeover = service({
     release: (id) => {
-      calls.push(id);
+      calls.push(machineOf(id));
       return Promise.resolve();
     },
     take: () => Promise.resolve(),
@@ -408,7 +415,7 @@ test("a takeover pending when its run ends is cancelled and releases the lease o
   const calls: string[] = [];
   const takeover = service({
     release: (id) => {
-      calls.push(id);
+      calls.push(machineOf(id));
       return Promise.resolve();
     },
     take: () => Promise.resolve(),
@@ -434,7 +441,7 @@ test("an expired approval does not release the lease", async () => {
   events.onAppend(
     service({
       release: (id) => {
-        calls.push(id);
+        calls.push(machineOf(id));
         return Promise.resolve();
       },
       take: () => Promise.resolve(),
@@ -460,7 +467,7 @@ test("an expired question does not release the lease", async () => {
   events.onAppend(
     service({
       release: (id) => {
-        calls.push(id);
+        calls.push(machineOf(id));
         return Promise.resolve();
       },
       take: () => Promise.resolve(),
