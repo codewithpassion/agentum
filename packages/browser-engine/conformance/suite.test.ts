@@ -9,12 +9,15 @@ import {
 } from "../src/index.ts";
 
 const login = (restoring: boolean) => `<script>
+(async()=>{
+const key=await crypto.subtle.generateKey({name:"AES-GCM",length:128},false,["encrypt"]);
 const open=indexedDB.open("accounts",3);
 open.onupgradeneeded=()=>{
  if(${restoring})return;
  const store=open.result.createObjectStore("logins",{keyPath:"id",autoIncrement:true});
  store.createIndex("token","token",{unique:true});
  const other=open.result.createObjectStore("extra");
+ other.put(key,"non-extractable");
  other.put("x".repeat(1024*1024),"large");
  other.put({plain:true},"after");
  store.add({token:"yes",date:new Date(42),bytes:new Uint8Array([7])});
@@ -24,7 +27,7 @@ open.onsuccess=()=>{
  const get=open.result.transaction("logins").objectStore("logins").index("token").get("yes");
  get.onsuccess=()=>{const row=get.result;document.title=[row.date.getTime(),row.bytes[0],localStorage.saved,document.cookie].join("/")};
 };
-</script>`;
+})();</script>`;
 const form = `<title>Form</title><input aria-label="Account"><button onclick="document.title=document.querySelector('input').value">Submit</button>
 <button onclick="confirm('Continue?')">Dialog</button><a href="#new">Next</a>
 <script>console.log("ready")</script>`;
@@ -131,7 +134,17 @@ export async function runConformance(launch: Launch) {
     try {
       const { engine, navigate, tabs, click, call, ok, commands } = first;
       await engine.start();
-      const { tabId } = await navigate("/");
+      const firstVisit = await call({
+        input: { url: base },
+        tool: "browser_navigate",
+      });
+      expect(firstVisit.newOrigins).toEqual([base]);
+      if (!firstVisit.outcome.ok) {
+        throw new Error("Navigation failed");
+      }
+      const { tabId } = browserResultSchemas.browser_navigate.parse(
+        firstVisit.outcome
+      );
       const logs = await ok({ input: {}, tool: "browser_console" });
       expect(logs.entries.map((entry) => entry.text)).toContain("ready");
       const requests = await ok({ input: {}, tool: "browser_network" });
@@ -289,8 +302,18 @@ export async function runConformance(launch: Launch) {
       expect(extra?.records).toEqual([
         { key: "after", value: { plain: true } },
       ]);
-      expect(state.trimmed).toBe(1);
+      expect(state.trimmed).toBe(2);
       expect(hits.slice(before)).not.toContain("/");
+      const remaining = 8 - (await tabs()).tabs.length;
+      await Promise.all(
+        Array.from({ length: remaining }, () =>
+          ok({ input: {}, tool: "browser_new_tab" })
+        )
+      );
+      expect(
+        (await call({ input: {}, tool: "browser_new_tab" })).outcome
+      ).toMatchObject({ code: "busy" });
+      expect((await tabs()).tabs).toHaveLength(8);
     } finally {
       await first.close();
     }
@@ -300,7 +323,7 @@ export async function runConformance(launch: Launch) {
       // Disable first-visit seeding so only restored state can satisfy the assertion.
       restoring = true;
       expect(state.cookies[0]?.value).toBe("yes");
-      expect(await fresh.engine.restoreState(state)).toEqual({ trimmed: 1 });
+      expect(await fresh.engine.restoreState(state)).toEqual({ trimmed: 2 });
       await eventually(async () =>
         (await fresh.tabs()).tabs.some(
           (t) => t.current && t.title === "42/7/yes/login=yes"

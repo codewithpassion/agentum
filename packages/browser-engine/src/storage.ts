@@ -16,32 +16,53 @@ export function capState(
   limit: number = limits.maxBlobBytes
 ) {
   const state: SavedBrowserState = { ...input, origins: [] };
-  if (size(state) > limit) {
-    fail("too_large");
-  }
-  const databases: { saved: SavedOrigin; data: SavedOrigin["indexedDB"] }[] =
-    [];
+  // Account for JSON commas and for growth of the trimmed counter. Re-encoding
+  // the whole checkpoint for each origin would be quadratic on large profiles.
+  let used = size(state) - size(state.trimmed);
+  const databases: {
+    saved: SavedOrigin;
+    data: NonNullable<SavedOrigin["indexedDB"]>;
+  }[] = [];
+  const retained: SavedOrigin[] = [];
   for (const { origin, localStorage, indexedDB } of input.origins) {
     const saved: SavedOrigin = { localStorage, origin };
-    state.origins.push(saved);
-    if (size(state) > limit) {
-      state.origins.pop();
+    const cost = size(saved) + (state.origins.length ? 1 : 0);
+    if (used + cost + size(state.trimmed) > limit) {
       state.trimmed += 1;
-    } else if (indexedDB?.length) {
+      continue;
+    }
+    state.origins.push(saved);
+    used += cost;
+    if (indexedDB?.length) {
       databases.push({ data: indexedDB, saved });
     }
   }
   for (const { saved, data } of databases) {
-    saved.indexedDB = data;
-    if (size(state) > limit) {
-      saved.indexedDB = undefined;
+    const cost = size(data) + ',"indexedDB":'.length;
+    if (used + cost + size(state.trimmed) > limit) {
       state.trimmed += 1;
+      continue;
     }
+    saved.indexedDB = data;
+    used += cost;
+    retained.push(saved);
   }
-  const bytes = size(state);
-  if (bytes > limit) {
-    fail("too_large");
+  // Crossing a decimal boundary on a later skip can consume the last byte.
+  while (used + size(state.trimmed) > limit) {
+    const last = retained.pop();
+    if (last) {
+      used -= size(last.indexedDB) + ',"indexedDB":'.length;
+      last.indexedDB = undefined;
+    } else {
+      const origin = state.origins.pop();
+      if (!origin) {
+        fail("too_large");
+      }
+      used -= size(origin) + (state.origins.length ? 1 : 0);
+    }
+    state.trimmed += 1;
   }
+  const bytes = used + size(state.trimmed);
   return { bytes, state };
 }
 async function visit(c: Controller, origin: string, restore?: SavedOrigin) {
@@ -105,7 +126,7 @@ function loadCookie({ partitionKey, ...cookie }: SavedCookie) {
 export async function exportState(c: Controller, origins: readonly string[]) {
   const { cookies } = await c.transport.send("Storage.getCookies");
   const tabs = c.visible;
-  const state: SavedBrowserState = {
+  let state: SavedBrowserState = {
     cookies: (cookies as WireCookie[]).map(saveCookie),
     currentTab: c.current ? tabs.indexOf(c.current) : null,
     format: SAVED_STATE_FORMAT,
@@ -117,11 +138,17 @@ export async function exportState(c: Controller, origins: readonly string[]) {
   if (size(state) > limits.maxBlobBytes) {
     fail("too_large");
   }
+  let collected = size(state);
   for (const origin of state.visitedOrigins) {
     // biome-ignore lint/performance/noAwaitInLoops: a single hidden page at a time
     const data = await visit(c, origin);
     state.origins.push(data.origin);
     state.trimmed += data.trimmed;
+    collected += size(data.origin) + 1;
+    // Never retain eight MiB per visited origin in the host between visits.
+    if (collected > limits.maxBlobBytes) {
+      ({ state, bytes: collected } = capState(state));
+    }
   }
   return capState(state);
 }

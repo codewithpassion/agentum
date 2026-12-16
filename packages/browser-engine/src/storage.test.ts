@@ -36,6 +36,9 @@ test("cap keeps cookies, then all local storage, then databases in order", () =>
   };
   const capped = capState(state, 900);
   expect(capped.bytes).toBeLessThanOrEqual(900);
+  expect(capped.bytes).toBe(
+    new TextEncoder().encode(JSON.stringify(capped.state)).length
+  );
   expect(capped.state.origins).toHaveLength(2);
   expect(capped.state.origins[0]?.indexedDB).toHaveLength(1);
   expect(capped.state.origins[1]?.indexedDB).toBeUndefined();
