@@ -503,3 +503,48 @@ test("late origin approval permits one top-level request", async () => {
   ]);
   await engine.close();
 });
+
+test.each(["allow", "approval"] as const)(
+  "a late origin approval covers one navigation and its redirect hops (host answers %s)",
+  async (verdict) => {
+    {
+      const cdp = fake(() => undefined);
+      const engine = createEngine(cdp.transport, {
+        ...deps,
+        destination: () => verdict,
+      });
+      await engine.start();
+      const origin = "https://new.example";
+      const pause = (id: string, redirectedRequestId?: string) =>
+        cdp.emit({
+          method: "Fetch.requestPaused",
+          params: {
+            frameId: "t",
+            redirectedRequestId,
+            request: { url: `${origin}/${id}` },
+            requestId: id,
+          },
+        });
+      const action = engine.execute(
+        { ...command, input: {}, tool: "browser_tabs" },
+        {
+          approvedOrigins: [origin],
+          newDestinations: verdict === "allow",
+          visitedOrigins: [],
+        }
+      );
+      // The approved navigation, a redirect hop back to the same origin, then
+      // an unrelated navigation to that origin.
+      pause("1");
+      pause("2", "1");
+      pause("3");
+      await action;
+      expect(cdp.sent.slice(-3)).toEqual([
+        "Fetch.continueRequest",
+        "Fetch.continueRequest",
+        "Fetch.failRequest",
+      ]);
+      await engine.close();
+    }
+  }
+);

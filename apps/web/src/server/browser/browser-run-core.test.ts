@@ -7,6 +7,7 @@ import type {
   EngineCommand,
   EngineDeps,
   EngineResult,
+  NavigationPolicy,
   SavedBrowserState,
 } from "@repo/browser-engine";
 import type {
@@ -98,7 +99,10 @@ function setup(
       sessionId: `session-${sockets.length + 1}`,
     }),
     closeSession: async (_id: string): Promise<unknown> => ({}),
-    execute: async (_command: EngineCommand): Promise<EngineResult> => ({
+    execute: async (
+      _command: EngineCommand,
+      _navigation?: NavigationPolicy
+    ): Promise<EngineResult> => ({
       newOrigins: [],
       outcome: { ok: true } as EngineResult["outcome"],
     }),
@@ -166,7 +170,8 @@ function setup(
           return engine.live;
         },
         dismissIdleDialogs: () => record("dismiss"),
-        execute: (input: EngineCommand) => behaviour.execute(input),
+        execute: (input: EngineCommand, navigation?: NavigationPolicy) =>
+          behaviour.execute(input, navigation),
         exportState: async () => {
           calls.push("export");
           await transport.send("Storage.getCookies");
@@ -657,6 +662,33 @@ test("end closes the session and deletes storage", async () => {
   expect(t.storage.size).toBe(0);
   expect(t.alarmAt).toBeNull();
   expect((await t.core.capabilities(scope)).enforcement).toBe("enforced");
+});
+
+test("a command's late-discovery approvals go to the engine, which spends them per navigation", async () => {
+  const t = setup();
+  await t.core.open(scope, policy);
+  let given: NavigationPolicy | undefined;
+  t.behaviour.execute = (_cmd, navigation) => {
+    given = navigation;
+    return Promise.resolve({
+      newOrigins: [],
+      outcome: { ok: true } as EngineResult["outcome"],
+    });
+  };
+  await t.core.execute(
+    scope,
+    { ...policy, approvedOrigins: ["https://late.example"] },
+    command("browser_click")
+  );
+  expect(given).toEqual({
+    approvedOrigins: ["https://late.example"],
+    newDestinations: false,
+    visitedOrigins: [],
+  });
+  // The host itself keeps answering approval, so a second navigation needs the engine's say.
+  expect(
+    t.engines[0]?.deps.destination("https://late.example", "navigation")
+  ).toBe("approval");
 });
 
 test("parallel commands and opens cannot borrow or overwrite navigation permissions", async () => {

@@ -377,10 +377,12 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       takeover.add(origin);
       return "allow";
     }
+    // A late-discovery approval is spent per navigation by the engine, the
+    // same on every host, so it answers `approval` here and lets the engine
+    // apply `approvedOrigins`.
     return !policy?.newDestinations ||
       visited.has(origin) ||
       policy.visitedOrigins.includes(origin) ||
-      policy.approvedOrigins.includes(origin) ||
       authorized === origin
       ? "allow"
       : "approval";
@@ -792,7 +794,13 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     command: EngineCommand
   ): Promise<EngineResult> => {
     try {
-      const result = await current.engine.execute(command);
+      // The new-destination rule runs in `destination` above; the engine only
+      // spends this command's late-discovery approvals.
+      const result = await current.engine.execute(command, {
+        approvedOrigins: [...(policy?.approvedOrigins ?? [])],
+        newDestinations: false,
+        visitedOrigins: [],
+      });
       return current.dropped && !result.outcome.ok
         ? { newOrigins: result.newOrigins, outcome: unknown }
         : result;
