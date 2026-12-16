@@ -3,9 +3,9 @@ id: BC.6
 title: "VM browser: supervisor, per-context proxy, browser egress token, sleep and saved state"
 milestone: BC
 size: L
-status: todo
+status: in_progress
 depends_on: [BC.0, BC.2, BC.4]
-branch: null
+branch: task/BC.6-browser-vm
 lane: vm
 executor: codex
 ---
@@ -28,3 +28,4 @@ Probe findings (BC.0): Chromium's own background traffic rode a conversation's p
 Unit tests for the proxy address filter, the token injection rules (every B4 case in "Credentials from the browser" as a unit case), `requireToken`, re-mint after eviction. If docker is available, build the image and run Chromium in it with two concurrent conversations and the conformance suite; otherwise record that as not run. `bun run check`, `bun run test`, `bun run build`.
 
 ## Log
+- 17 Dec 2026: dispatched (Astra)

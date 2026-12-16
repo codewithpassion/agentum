@@ -3,7 +3,7 @@ id: BC.2
 title: "Browser engine core over raw CDP and the conformance suite"
 milestone: BC
 size: L
-status: in_progress
+status: done
 depends_on: [BC.1]
 branch: task/BC.2-browser-engine-core
 lane: engine
@@ -30,3 +30,4 @@ Fill `packages/browser-engine` (skeleton from BC.1). It imports only `@repo/prot
 
 ## Log
 - 16 Dec 2026: dispatched
+- 17 Dec 2026: Opus review, 6 must-fix fixed with tests. Merged 41b55670. Nits: any timeout ends control; renderer crash ends whole browser; shadow DOM hit test gives stale_ref.
