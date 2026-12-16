@@ -45,6 +45,7 @@
     "@modelcontextprotocol/server": "^2.0.0",
     "@repo/a2a": "workspace:*",
     "@repo/app-gateway": "workspace:*",
+    "@repo/browser-engine": "workspace:*",
     "@repo/db": "workspace:*",
     "@repo/library-sync": "workspace:*",
     "@repo/live-deck": "workspace:*",

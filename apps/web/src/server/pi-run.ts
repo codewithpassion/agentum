@@ -1043,31 +1043,24 @@ export class PiRun extends DurableObject<Env> {
    * and the VM's proxy books each request to the run the token names (see
    * `docs/v4/parallel-runs.md`, section 4.1). Only ids, hosts and the token's
    * hash go to the VM. It is called with no hosts too, so the run is named.
-   * The VM still works when this fails, and its requests to such a host are
-   * then refused or go out without the credential.
+   * Fail the run before a browser or shell can use an unconfigured VM.
    */
-  async #routeVmEgress(vm: LinuxVm, run: RunRef) {
-    try {
-      const token = mintEgressToken();
-      const stored: StoredEgressToken = { runId: run.runId, token };
-      await this.ctx.storage.put(EGRESS_TOKEN_KEY, stored);
-      const { proxy } = await this.#services().secrets.resolveForAgent(
-        run.workspaceId,
-        run.agentId,
-        run.runId
-      );
-      const hosts = [...new Set(proxy.flatMap((entry) => entry.hosts))];
-      await vm.setEgress({
-        hosts,
-        run,
-        tokenHash: await hashEgressToken(token),
-      });
-    } catch (error) {
-      console.warn(
-        `PiRun: routing the VM's proxied hosts for run ${run.runId} failed`,
-        error instanceof Error ? error.name : "unknown error"
-      );
-    }
+  async #routeVmEgress(vm: LinuxVm, run: RunRef, requireToken: boolean) {
+    const token = mintEgressToken();
+    const stored: StoredEgressToken = { runId: run.runId, token };
+    await this.ctx.storage.put(EGRESS_TOKEN_KEY, stored);
+    const { proxy } = await this.#services().secrets.resolveForAgent(
+      run.workspaceId,
+      run.agentId,
+      run.runId
+    );
+    const hosts = [...new Set(proxy.flatMap((entry) => entry.hosts))];
+    await vm.setEgress({
+      hosts,
+      requireToken,
+      run,
+      tokenHash: await hashEgressToken(token),
+    });
   }
 
   /**
@@ -1446,7 +1439,11 @@ export class PiRun extends DurableObject<Env> {
     }
     if (this.#vm) {
       // Before anything is placed in the VM: a change of egress can restart it, and a restart keeps only the home folder.
-      await this.#routeVmEgress(this.#vm, runRefOf(input));
+      await this.#routeVmEgress(
+        this.#vm,
+        runRefOf(input),
+        input.agent.runtimeConfig.browserLocation === "vm"
+      );
       await this.#syncLibraryIn(input);
     } else {
       await this.#ensureHome(input);

@@ -11,8 +11,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends libnss3-tools o
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN playwright install chromium && chmod -R a+rX /opt/ms-playwright
 
-RUN useradd --system --create-home --home-dir /home/agentum-browser \
-    --shell /usr/sbin/nologin agentum-browser
 
 COPY lib /opt/agentum-browser-probe/lib
 COPY vm/in-container.ts /opt/agentum-browser-probe/vm/in-container.ts

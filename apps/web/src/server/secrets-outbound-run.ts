@@ -6,7 +6,9 @@
  * `docs/v4/parallel-runs.md`, section 4.1. Free of `cloudflare:workers`, so
  * bun can test it.
  */
+
 import { EGRESS_RUN_TOKEN } from "@repo/protocol/token-prefixes";
+import { intercepted } from "../../container/browser/policy.ts";
 
 /** The header a command in the VM sends its run token in. Lower case, as `Headers` reads it. */
 export const EGRESS_TOKEN_HEADER = "x-agentum-egress-token";
@@ -27,6 +29,7 @@ export interface IsolateOutboundProps extends OutboundRun {
 
 /** One run that uses the VM. A run stored before run tokens existed has no hash. */
 export interface VmOutboundRun {
+  browser?: { hash: string; hosts: string[] };
   runId: string;
   tokenHash?: string;
 }
@@ -34,6 +37,7 @@ export interface VmOutboundRun {
 /** The props of a Linux VM's HTTPS intercepts: every run that uses the VM. */
 export interface VmOutboundProps {
   agentId: string;
+  requireToken?: boolean;
   runs: VmOutboundRun[];
   source: "vm";
   workspaceId: string;
@@ -99,13 +103,18 @@ const stripped = (request: Request): Request => {
 /** The VM run a token names, or undefined when no run of the VM holds it. */
 const runOfToken = async (
   token: string,
+  url: URL,
   runs: readonly VmOutboundRun[]
 ): Promise<string | undefined> => {
   if (!EGRESS_RUN_TOKEN.matches(token)) {
     return;
   }
   const hash = await hashEgressToken(token);
-  return runs.find((run) => run.tokenHash === hash)?.runId;
+  return runs.find(
+    (run) =>
+      run.tokenHash === hash ||
+      (run.browser?.hash === hash && intercepted(url, run.browser.hosts))
+  )?.runId;
 };
 
 /**
@@ -140,12 +149,17 @@ export const attributeRequest = async (
     run: { agentId, runId, workspaceId },
   });
   if (token !== null) {
-    const runId = await runOfToken(token, runs);
+    const runId = await runOfToken(token, new URL(request.url), runs);
     if (runId === undefined) {
       return refuse(UNKNOWN_TOKEN);
     }
     const live = await liveRuns();
     return live.includes(runId) ? booked(runId) : refuse(ENDED);
+  }
+  if (props.requireToken) {
+    return refuse(
+      "VM browser routing requires the X-Agentum-Egress-Token header."
+    );
   }
   const live = await liveRuns();
   const [only] = live;
