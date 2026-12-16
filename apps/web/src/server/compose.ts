@@ -108,6 +108,8 @@ import {
 import {
   type BrowserStateStore,
   createBrowserStateStore,
+  detachMachineBrowsers,
+  type QueueTombstone,
 } from "@repo/services/browser/browser-state";
 import {
   type BrowserCaptures,
@@ -220,6 +222,8 @@ import {
 import {
   createDesktopRelease,
   createTakeoverLease,
+  type MachineBrowserLease,
+  machineBrowserLease,
 } from "@repo/services/machines/lease";
 import { createMachineRuntime } from "@repo/services/machines/runtime";
 import type { MachineRelayPort } from "@repo/services/machines/types";
@@ -388,6 +392,7 @@ import {
 } from "./a2a-transport.ts";
 import { appStorePort } from "./app-store/port.ts";
 import { browserHostsOf } from "./browser/hosts.ts";
+import { queueBrowserTombstone } from "./browser/machine-host.ts";
 import { r2BrowserObjects } from "./browser/ports.ts";
 import { exportPrintPDF } from "./browser-run.ts";
 import { clerkMembers } from "./clerk-members.ts";
@@ -450,6 +455,7 @@ export interface Infra {
   blobs: Blobs;
   /** The process that owns a live browser, per backend (BC.5 to BC.8). A backend without one answers `offline`. */
   browserHosts?: BrowserHosts;
+  browserLease?: MachineBrowserLease;
   /** The `BROWSER_STATE` R2 bucket. Tests omit it and get an in-memory store. */
   browserObjects?: BrowserObjectStore;
   clock: Clock;
@@ -512,6 +518,7 @@ export interface Infra {
   proxyFetch?: (request: Request) => Promise<Response>;
   /** `PUBLIC_BASE_URL`. A Connect path posted to Slack becomes a link under it. */
   publicBaseUrl?: string;
+  queueBrowserTombstone?: QueueTombstone;
   relay: MachineRelayPort;
   /** Dev only: the origin of the request being served, so a Cloud run can tell it `publicBaseUrl` is on another port. */
   requestOrigin?: string;
@@ -785,6 +792,7 @@ const composeBrowser = ({
     clock: infra.clock,
     db,
     objects,
+    queueTombstone: infra.queueBrowserTombstone,
     secretsKey: infra.secretsKey,
   });
   const browserCaptures = createBrowserCaptures({
@@ -884,6 +892,12 @@ export const composeWith = ({
     people: infra.people,
   });
   const members = createMembersService({ db, lister: infra.members });
+  const endMachineBrowsers = (
+    agentId: string,
+    workspaceId: string,
+    machineId: string
+  ) =>
+    detachMachineBrowsers(db, browserStates)(agentId, workspaceId, machineId);
   const agents = createAgentsService({
     atomic: infra.atomic,
     db,
@@ -908,6 +922,7 @@ export const composeWith = ({
         )
       );
     },
+    endMachineBrowsers,
     events,
     members,
     // `runs` is built below, so a raised limit reaches it lazily.
@@ -1074,6 +1089,7 @@ export const composeWith = ({
     atomic: infra.atomic,
     clock: infra.clock,
     db,
+    endMachineBrowsers,
     events,
     latestDaemonVersion: infra.latestDaemonVersion,
     outdatedDaemonVersions: infra.outdatedDaemonVersions,
@@ -1344,7 +1360,11 @@ export const composeWith = ({
     browser: browserSessions.takeovers,
     db,
     events,
-    lease: createTakeoverLease(infra.relay, browserSessions.takeovers),
+    lease: createTakeoverLease(
+      infra.relay,
+      browserSessions.takeovers,
+      infra.browserLease && machineBrowserLease(db, infra.browserLease)
+    ),
     requests,
   });
   // A takeover that expires, or whose run ends, lets go of the desktop or browser too.
@@ -1828,6 +1848,10 @@ export const compose = (
       atomic: d1Atomic(db),
       blobs: r2Blobs(env.FILES),
       browserHosts: browserHostsOf(env as Env),
+      browserLease: (machineId, profileId, userId, expiresAt) =>
+        env.MACHINE_RELAY.get(
+          env.MACHINE_RELAY.idFromName(machineId)
+        ).browserLease(profileId, userId, expiresAt),
       browserObjects: r2BrowserObjects(env.BROWSER_STATE),
       clock: systemClock,
       cloudRunner: durableRunnerPort(env.PI_RUN, (sessionId) =>
@@ -1871,6 +1895,7 @@ export const compose = (
         localFetch: inProcessFetch(env as Env, defer),
         publicBaseUrl: env.PUBLIC_BASE_URL,
       }),
+      queueBrowserTombstone: queueBrowserTombstone(env as Env),
       ...mailInfra(env),
       // A bucket error must not take the machines page down with it.
       latestDaemonVersion: async (product = "agentum-rs") => {

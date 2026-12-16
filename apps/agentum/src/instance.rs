@@ -82,6 +82,8 @@ impl RunAs {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct ComputerConfig {
+    pub allow_browser: Option<String>,
+    pub browser_origin: Vec<String>,
     pub workdir: Option<PathBuf>,
     pub allow_root: bool,
     pub read_only: bool,
@@ -108,6 +110,8 @@ pub struct ComputerConfig {
 impl Default for ComputerConfig {
     fn default() -> Self {
         Self {
+            allow_browser: None,
+            browser_origin: vec![],
             workdir: None,
             allow_root: false,
             read_only: false,
@@ -141,6 +145,12 @@ impl ComputerConfig {
             audit_keep,
             desktop_runs
         );
+        if args.allow_browser.is_some() {
+            self.allow_browser = args.allow_browser.clone();
+        }
+        if !args.browser_origin.is_empty() {
+            self.browser_origin = args.browser_origin.clone();
+        }
         if args.workdir.is_some() {
             self.workdir = args.workdir.clone();
         }

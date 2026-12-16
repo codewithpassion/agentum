@@ -52,6 +52,7 @@ import type {
   TakeHumanLeaseOutcome,
 } from "@repo/services/machines/types";
 import { z } from "zod";
+import { browserRelay } from "./browser/machine-relay.ts";
 import {
   IDENTITY_KEY,
   type RelaySocket,
@@ -307,6 +308,7 @@ const decideForPerson = ({
 
 /** What the socket keeps about itself. It survives hibernation. */
 interface SocketAttachment {
+  readonly browserReady?: boolean;
   readonly connectedAt: number;
   readonly generation: number;
 }
@@ -616,7 +618,14 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     op: string,
     principal: ComputerPrincipal
   ): Record<string, unknown> => {
-    const { create_display: _create, run_id: _run, ...rest } = message;
+    const {
+      browser_profile: _profile,
+      browserProfile: _browser,
+      all_displays: _all,
+      create_display: _create,
+      run_id: _run,
+      ...rest
+    } = message;
     const runId = displayRunOf(op, principal);
     if (runId === undefined) {
       return rest;
@@ -680,6 +689,22 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     return await outcome;
   };
 
+  const browser = browserRelay({
+    background,
+    clear: CLEAR_CLIPBOARD,
+    dispatch,
+    load,
+    now,
+    ready: () => {
+      const attachment = currentSocket()?.deserializeAttachment();
+      return (
+        isSocketAttachment(attachment) &&
+        attachment.browserReady === true &&
+        hello?.capabilities.browser?.private === true
+      );
+    },
+    storage,
+  });
   const countFailedClear = () => {
     if (lease?.kind === "clearing") {
       setLease({ failedClears: lease.failedClears + 1, kind: "clearing" });
@@ -857,11 +882,6 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     if (isAgentDesktopOp(op) && hello?.capabilities.agent_desktop !== true) {
       return refusal("desktop_unavailable", AGENT_DESKTOP_OFF_MESSAGE);
     }
-    // Browser routing, tombstones and validation land in BC.7; until then a
-    // client that never reported the capability is never sent a browser op.
-    if (isBrowserOp(op) && hello?.capabilities.browser === undefined) {
-      return refusal("client_error", "This computer does not run a browser.");
-    }
   };
   /**
    * One protocol message to the computer, resolved with its outcome. Never
@@ -877,6 +897,16 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     }
     // Decided before the first await, so two callers can never both take a free lease.
     const op = typeof message.op === "string" ? message.op : "";
+    if (isBrowserOp(op)) {
+      return refusal("forbidden", "Browser operations require a server scope.");
+    }
+    if (principal.kind === "human" && principal.browserProfile) {
+      return browser.display(
+        principal.browserProfile,
+        principal.userId,
+        routed(message, op, principal)
+      );
+    }
     const missing = missingCapability(op);
     if (missing) {
       return missing;
@@ -958,6 +988,13 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     } catch (error) {
       // The socket is the live thing and the row a projection of it. The alarm writes it again.
       logFailure("marking the computer online", error);
+    }
+    if (next.capabilities.browser?.private && socket === currentSocket()) {
+      const attachment = socket.deserializeAttachment();
+      if (isSocketAttachment(attachment)) {
+        socket.serializeAttachment({ ...attachment, browserReady: true });
+        browser.replay();
+      }
     }
     // A clear that failed while the machine was away is sent again as soon as it is back.
     currentLease(at);
@@ -1205,6 +1242,7 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
   return {
     accepted,
     alarm,
+    browser,
     clipboardGet: (principal: ComputerPrincipal = AGENT) =>
       request(
         {

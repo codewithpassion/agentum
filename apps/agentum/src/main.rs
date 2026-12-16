@@ -171,6 +171,9 @@ async fn status(paths: &Paths, name: &str) -> Result<Value> {
 }
 async fn execute(cli: Cli, environment_code: Option<&str>) -> Result<()> {
     match cli.command {
+        Command::Setup { system } => {
+            agentum::computer::browser::setup(&Paths::discover(system)).await?
+        }
         Command::Version => println!("{}", agentum::VERSION),
         Command::Enroll(mut args) => {
             args.name = args.name.or(cli.instance.clone());

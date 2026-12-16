@@ -103,6 +103,10 @@ beforeEach(() => {
   agentsService = createAgentsService({
     atomic: sqliteAtomic(db),
     db,
+    endMachineBrowsers: (agentId) => {
+      ended.push({ agentId, cause: "machine_changed" });
+      return Promise.resolve();
+    },
     events,
   });
   service = createBrowserSettingsService({
@@ -384,4 +388,39 @@ test("endAgentBrowsers ends each conversation of the agent", async () => {
     },
   })({ agentId: agent.id, cause: "settings_changed", workspaceId: WORKSPACE });
   expect(calls.sort()).toEqual(["s1", "s2"]);
+});
+
+test("reassignment ends the old machine browser and removes its opt-in", async () => {
+  insertMachine("old");
+  insertMachine("new");
+  const agent = await agentsService.create(owner, {
+    machineId: "old",
+    model: "claude-sonnet-5-5",
+    name: "Local",
+    runtime: "machine",
+  });
+  await service.update(owner, { agentId: agent.id, location: "machine" });
+  ended = [];
+  await agentsService.update(owner, agent.id, { machineId: "new" });
+  expect(configOf(agent.id)).not.toHaveProperty("browserMachineId");
+  expect(ended).toEqual([{ agentId: agent.id, cause: "machine_changed" }]);
+});
+
+test("moving the agent to another machine ends the old machine browser", async () => {
+  insertMachine("old");
+  insertMachine("new");
+  const agent = await agentsService.create(owner, {
+    machineId: "old",
+    model: "claude-sonnet-5-5",
+    name: "Local",
+    runtime: "machine",
+  });
+  await service.update(owner, { agentId: agent.id, location: "machine" });
+  ended = [];
+  await agentsService.changeRuntime(owner, agent.id, {
+    machineId: "new",
+    runtime: "machine",
+  });
+  expect(configOf(agent.id)).not.toHaveProperty("browserMachineId");
+  expect(ended).toEqual([{ agentId: agent.id, cause: "machine_changed" }]);
 });

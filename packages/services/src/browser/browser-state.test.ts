@@ -5,6 +5,7 @@ import {
   browserStateVersions as versions,
 } from "@repo/db/schema/browser";
 import { machines } from "@repo/db/schema/machines";
+import { sessions } from "@repo/db/schema/sessions";
 import { BROWSER_STATE_TTL_MS } from "@repo/db/shared";
 import { eq } from "drizzle-orm";
 import { createBrowserStateStore } from "./browser-state.ts";
@@ -319,4 +320,50 @@ test("visited origins from a superseded generation cannot widen the new browser 
     rotated.generation
   );
   expect(await store.origins(rotated)).toEqual(["https://current.example"]);
+});
+
+test("a full page of failing tombstones cannot block the next expired state", async () => {
+  const { store, advance, db, clock, row } = await setup();
+  db.insert(machines)
+    .values({
+      capabilities: "{}",
+      createdAt: clock.now().toISOString(),
+      credentialHash: "h",
+      enrolledBy: "u",
+      id: "offline",
+      name: "test",
+      singleUser: true,
+      status: "offline",
+      workspaceId: input.workspaceId,
+    })
+    .run();
+  const [session] = db.select().from(sessions).all();
+  if (!session) {
+    throw new Error("Missing fixture");
+  }
+  for (let i = 0; i < 50; i += 1) {
+    const id = `!${i}`;
+    db.insert(sessions)
+      .values({ ...session, id })
+      .run();
+    db.insert(browserStates)
+      .values({
+        ...row,
+        backend: "machine",
+        conversationId: id,
+        id,
+        location: "machine",
+        machineId: "offline",
+        profileId: `p${i}`,
+      })
+      .run();
+  }
+  advance(BROWSER_STATE_TTL_MS);
+  await expect(
+    store.sweep(() => Promise.reject(new Error("offline")))
+  ).rejects.toThrow("Browser expiry incomplete");
+  expect(
+    db.select().from(browserStates).where(eq(browserStates.id, row.id)).all()
+  ).toHaveLength(0);
+  expect(db.select().from(browserStates).all()).toHaveLength(50);
 });

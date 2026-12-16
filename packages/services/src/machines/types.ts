@@ -22,7 +22,7 @@ import type {
  */
 export type ComputerPrincipal =
   | { kind: "agent"; agentId?: string; runId?: string }
-  | { kind: "human"; userId: string; runId?: string };
+  | { kind: "human"; userId: string; runId?: string; browserProfile?: string };
 
 /** Why a request got no answer from the computer. A client's own error is `client_error`, with its `code`. */
 export type ComputerFailureReason =

@@ -7,11 +7,13 @@
 // A backend with no host answers `offline`.
 import type { BrowserHosts } from "@repo/services/browser/ports";
 import { browserRunHost } from "./browser-run-host.ts";
+import { machineHost } from "./machine-host.ts";
 import { vmHost } from "./vm-host.ts";
 
 export const browserHostsOf = (env: Env): BrowserHosts => ({
   browser_run: env.BROWSER_RUN_CONVERSATION
     ? browserRunHost(env.BROWSER_RUN_CONVERSATION)
     : undefined,
+  machine: env.MACHINE_RELAY ? machineHost(env) : undefined,
   vm: env.LINUX_VM ? vmHost(env) : undefined,
 });

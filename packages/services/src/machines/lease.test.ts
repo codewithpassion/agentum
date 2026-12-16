@@ -148,3 +148,25 @@ test("without a browser service a browser take is a conflict and release does no
   });
   await lease.release(browserTarget);
 });
+
+test("a machine browser target goes to the machine lease, never the Browser Run service", async () => {
+  const calls: unknown[] = [];
+  const lease = createTakeoverLease(
+    relayWith({}),
+    {
+      claim: () => Promise.reject(new Error("browser service called")),
+      handBack: () => Promise.reject(new Error("browser service called")),
+    },
+    (conversationId, userId) => {
+      calls.push([conversationId, userId]);
+      return Promise.resolve();
+    }
+  );
+  const target = { ...browserTarget, backend: "machine" } as const;
+  await lease.take(target, "u1");
+  await lease.release(target);
+  expect(calls).toEqual([
+    ["c1", "u1"],
+    ["c1", null],
+  ]);
+});

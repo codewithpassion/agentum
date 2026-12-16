@@ -1,8 +1,10 @@
 import type { Database } from "@repo/db";
 import { agents } from "@repo/db/schema/agents";
+import { browserStates } from "@repo/db/schema/browser";
+import { runRequests } from "@repo/db/schema/requests";
 import type { EventType } from "@repo/db/shared";
 import type { TakeoverTarget } from "@repo/protocol/requests";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { BrowserTakeovers } from "../browser/session.ts";
 import { ServiceError } from "../errors.ts";
 import type { EventRecord } from "../events.ts";
@@ -30,10 +32,15 @@ export interface TakeoverLease {
  */
 export const createTakeoverLease = (
   relay: MachineRelayPort,
-  browser?: Pick<BrowserTakeovers, "claim" | "handBack">
+  browser?: Pick<BrowserTakeovers, "claim" | "handBack">,
+  privateLease?: ReturnType<typeof machineBrowserLease>
 ): TakeoverLease => ({
   release: async (target) => {
     if (target.kind === "browser") {
+      if (target.backend === "machine") {
+        await privateLease?.(target.conversationId, null);
+        return;
+      }
       await browser?.handBack({
         backend: target.backend,
         conversationId: target.conversationId,
@@ -47,6 +54,15 @@ export const createTakeoverLease = (
   },
   take: async (target, userId) => {
     if (target.kind === "browser") {
+      if (target.backend === "machine") {
+        if (!privateLease) {
+          throw new ServiceError(
+            "conflict",
+            "Browser takeover is not available."
+          );
+        }
+        return privateLease(target.conversationId, userId);
+      }
       if (!browser) {
         throw new ServiceError(
           "conflict",
@@ -108,3 +124,88 @@ export const createDesktopRelease = ({
     await relay.releaseDesktop(agent.machineId, { agentId, runId });
   },
 });
+
+export type MachineBrowserLease = (
+  machineId: string,
+  profileId: string,
+  userId: string | null,
+  expiresAt: number
+) => Promise<boolean>;
+
+// Called from the takeover service after it checked request visibility. Only
+// a pending request on this conversation's live claim can start a viewer.
+export function machineBrowserLease(db: Database, port: MachineBrowserLease) {
+  return async (conversationId: string, userId: string | null) => {
+    const [state] = await db
+      .select()
+      .from(browserStates)
+      .where(
+        and(
+          eq(browserStates.conversationId, conversationId),
+          eq(browserStates.backend, "machine")
+        )
+      );
+    if (!(state?.machineId && state.profileId)) {
+      if (!userId) {
+        return;
+      }
+      throw new ServiceError("conflict", "The browser is no longer open");
+    }
+    let expiresAt = 0;
+    if (userId) {
+      const [request] = await db
+        .select()
+        .from(runRequests)
+        .where(
+          and(
+            eq(runRequests.workspaceId, state.workspaceId),
+            eq(runRequests.agentId, state.agentId),
+            eq(runRequests.sessionId, conversationId),
+            eq(runRequests.runId, state.claimRunId ?? ""),
+            eq(runRequests.kind, "takeover"),
+            eq(runRequests.status, "pending"),
+            sql`json_extract(${runRequests.display}, '$.target.backend')='machine'`,
+            sql`json_extract(${runRequests.display}, '$.target.conversationId')=${conversationId}`
+          )
+        );
+      if (!request) {
+        throw new ServiceError("conflict", "No pending browser takeover");
+      }
+      expiresAt = Math.min(
+        Date.parse(request.expiresAt),
+        Date.parse(state.expiresAt)
+      );
+    }
+    if (
+      !(await port(state.machineId, state.profileId, userId, expiresAt)) &&
+      userId
+    ) {
+      throw new ServiceError("conflict", "The browser display is unavailable");
+    }
+    if (userId) {
+      // Fence the agent before the viewer starts. The first open after
+      // hand-back carries the new generation, invalidating all old refs.
+      const [claimed] = await db
+        .update(browserStates)
+        .set({
+          generation: state.generation + 1,
+          loginUserId: userId,
+        })
+        .where(
+          and(
+            eq(browserStates.id, state.id),
+            eq(browserStates.generation, state.generation),
+            eq(browserStates.profileId, state.profileId)
+          )
+        )
+        .returning({ id: browserStates.id });
+      if (!claimed) {
+        await port(state.machineId, state.profileId, null, 0);
+        throw new ServiceError(
+          "conflict",
+          "The browser changed during takeover"
+        );
+      }
+    }
+  };
+}

@@ -1,13 +1,20 @@
-import {
-  type BrowserStateRow,
-  listExpiredBrowserStates,
-} from "@repo/db/browser";
+import type { BrowserStateRow } from "@repo/db/browser";
 import {
   browserCaptures,
   browserStates as states,
   browserStateVersions as versions,
 } from "@repo/db/schema/browser";
-import { and, eq, exists, inArray, lt, lte, type SQL, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  gt,
+  inArray,
+  lt,
+  lte,
+  type SQL,
+  sql,
+} from "drizzle-orm";
 import type {
   BrowserStateStore,
   QueueTombstone,
@@ -96,18 +103,38 @@ export const createMaintenance = (deps: StateDeps) => {
   const sweep: BrowserStateStore["sweep"] = async (queue) => {
     const at = clock.now();
     const now = at.toISOString();
-    const expired = await listExpiredBrowserStates(db, { limit: 50, now });
+    let after: string | undefined;
     const counts = { objects: 0, pendingVersions: 0, states: 0 };
     let failed = false;
-    for (const row of expired) {
-      try {
-        // biome-ignore lint/performance/noAwaitInLoops: bound database and relay load during expiry
-        const removed = await remove(row, lte(states.expiresAt, now), queue);
-        counts.states += removed.states;
-        counts.objects += removed.objects;
-      } catch {
-        // A failed relay delivery leaves its row for retry. Continue unrelated cleanup.
-        failed = true;
+    // Advance past failed deliveries as well as deleted rows. Stop after
+    // fifty successful removals to keep normal ticks bounded.
+    while (counts.states < 50) {
+      // biome-ignore lint/performance/noAwaitInLoops: keyset pagination across failed tombstones
+      const expired: BrowserStateRow[] = await db
+        .select()
+        .from(states)
+        .where(
+          and(
+            lte(states.expiresAt, now),
+            after ? gt(states.id, after) : undefined
+          )
+        )
+        .orderBy(states.id)
+        .limit(50 - counts.states);
+      if (!expired.length) {
+        break;
+      }
+      for (const row of expired) {
+        after = row.id;
+        try {
+          // biome-ignore lint/performance/noAwaitInLoops: bound database and relay load during expiry
+          const removed = await remove(row, lte(states.expiresAt, now), queue);
+          counts.states += removed.states;
+          counts.objects += removed.objects;
+        } catch {
+          // A failed relay delivery leaves its row for retry. Continue unrelated cleanup.
+          failed = true;
+        }
       }
     }
     const pending = await db

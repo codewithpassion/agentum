@@ -1,5 +1,14 @@
 use std::process::Command;
 fn main() {
+    println!("cargo:rerun-if-env-changed=AGENTUM_SIDECAR");
+    if let Ok(path) = std::env::var("AGENTUM_SIDECAR") {
+        println!("cargo:rerun-if-changed={path}");
+        println!("cargo:rustc-env=SIDECAR_PATH={path}");
+    } else {
+        let empty = format!("{}/empty", std::env::var("OUT_DIR").unwrap());
+        std::fs::write(&empty, []).unwrap();
+        println!("cargo:rustc-env=SIDECAR_PATH={empty}");
+    }
     println!("cargo:rerun-if-env-changed=AGENTUM_VERSION");
     // Release publishing supplies the exact manifest version. Local builds follow git HEAD.
     println!("cargo:rerun-if-changed=../../.git");

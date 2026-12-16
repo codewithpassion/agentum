@@ -56,6 +56,10 @@ jobs:
         with:
           python-version: '3.12'
 
+      - uses: oven-sh/setup-bun@v2
+
+      - run: bun install --frozen-lockfile
+
       - name: Static Rust binaries
         run: |
           pip install ziglang==0.14.1
@@ -63,10 +67,6 @@ jobs:
           cargo install cargo-zigbuild --version 0.24.1 --locked
           export PATH="$(python -c 'import ziglang, pathlib; print(pathlib.Path(ziglang.__file__).parent)'):$PATH"
           bash apps/agentum/scripts/build-all.sh
-
-      - uses: oven-sh/setup-bun@v2
-
-      - run: bun install --frozen-lockfile
 
       - name: Publish binaries to R2
         if: inputs.buckets != 'none'

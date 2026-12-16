@@ -96,6 +96,29 @@ Computer policy flags such as `--read-only`, `--workdir-only`, `--allow`, `--den
 installation and are saved in config. Flags on `run` apply to that run; `--save`
 persists them. Running computer commands as root requires `--allow-root`.
 
+## Private Chromium on Linux
+
+Install Xvfb, xdotool, xclip, unzip and the Chromium runtime libraries. Run
+`agentum setup` as the user running the daemon, or `agentum setup --system`
+for system paths. Setup downloads the pinned browser. On Ubuntu 24.04 it
+uses sudo to install a path-specific AppArmor profile. The daemon checks
+the browser sandbox before advertising private mode.
+
+```sh
+agentum run --allow-browser=private --browser-origin https://example.org
+```
+
+Repeat the origin flag for each allowed HTTP or HTTPS origin. Without an
+origin flag, the proxy accepts public destinations allowed by the server.
+The agent owner must also select this machine in browser settings. Each
+conversation keeps a private profile for 24 hours after its last command.
+Commands running as the daemon user can access these profiles, so the
+browser reports advisory enforcement in that configuration.
+
+Release builds embed the Bun sidecar. For a local debug build run
+`bun build --compile ../browser-sidecar/src/main.ts --outfile target/debug/agentum-browser`
+from this folder before starting the daemon.
+
 ## Controlling apps through accessibility (opt-in)
 
 A desktop can also give agents `desktop_apps`, `desktop_snapshot`, `desktop_act` and
