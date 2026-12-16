@@ -65,7 +65,7 @@ export function KeysTab({ onOpenTab, room }: RoomTabProps) {
         </p>
       ) : null}
       <RoomSection title="Apps it can use">
-        <BrowserSwitch agent={agent} />
+        <BrowserSwitch agent={agent} canManage={canManage} />
         {keys === null ? null : <AppsSection agent={agent} apps={keys.apps} />}
       </RoomSection>
       <IdentitySection

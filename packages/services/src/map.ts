@@ -14,6 +14,7 @@ import { z } from "zod";
 import { type AgentsService, avatarOf } from "./agents.ts";
 import { authorize, ForbiddenError } from "./authz.ts";
 import { requireApprover } from "./automation-access.ts";
+import type { BrowserSettingsService } from "./browser/settings.ts";
 import type { ConnectorsService } from "./connectors.ts";
 import { ServiceError } from "./errors.ts";
 import type { EventsService } from "./events.ts";
@@ -68,6 +69,7 @@ export const createMapService = ({
   clock,
   requests,
   agents,
+  browserSettings,
   triggers,
   routines,
   connectors,
@@ -75,7 +77,9 @@ export const createMapService = ({
   machines,
   events,
 }: {
-  agents: Pick<AgentsService, "get" | "update">;
+  agents: Pick<AgentsService, "get">;
+  /** The browser's on/off switch: plugging and unplugging the browser port. */
+  browserSettings: Pick<BrowserSettingsService, "update">;
   triggers: Pick<TriggersService, "reassign" | "revoke">;
   routines: Pick<RoutinesService, "remove">;
   connectors: Pick<ConnectorsService, "assign" | "unassign">;
@@ -118,19 +122,6 @@ export const createMapService = ({
     }
     await machines.attachComputer(principal, agentId, plug ? machineId : null);
   };
-  const changeBrowser = async (
-    principal: Principal,
-    agentId: string,
-    plug: boolean
-  ) => {
-    const agent = await agents.get(principal, agentId);
-    const { browser: _, ...enabledConfig } = agent.runtimeConfig;
-    // Missing browser means on, matching V6's run capabilities.
-    const runtimeConfig = plug
-      ? enabledConfig
-      : { ...enabledConfig, browser: false };
-    await agents.update(principal, agentId, { runtimeConfig });
-  };
   const toolChange = async (
     principal: Principal,
     agentId: string,
@@ -153,7 +144,7 @@ export const createMapService = ({
     } else if (tool.kind === "computer") {
       await changeComputer(principal, agentId, tool.id, plug);
     } else {
-      await changeBrowser(principal, agentId, plug);
+      await browserSettings.update(principal, { agentId, enabled: plug });
     }
     await edited(principal, {
       action: plug ? "plugTool" : "unplugTool",

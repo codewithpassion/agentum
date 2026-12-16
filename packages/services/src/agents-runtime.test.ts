@@ -11,7 +11,7 @@ import { sessions } from "@repo/db/schema/sessions";
 import { workspaces } from "@repo/db/schema/workspaces";
 import { migrated } from "@repo/db/test-db";
 import { eq } from "drizzle-orm";
-import { createAgentsService } from "./agents.ts";
+import { createAgentsService, type RuntimeConfig } from "./agents.ts";
 import { ForbiddenError } from "./authz.ts";
 import { cloudRunnerName } from "./cloud/runner-name.ts";
 import { createEventsService } from "./events.ts";
@@ -497,4 +497,143 @@ test("moving to cloud and back within cloud keeps a limit of 1", async () => {
     runtime: "cloud",
   });
   expect(back.liveRunLimit).toBe(1);
+});
+
+// Browser settings (docs/v4/browser-control.md, open item 10): only
+// `agents.browserSettings` changes them.
+
+const setConfig = (agentId: string, runtimeConfig: object) =>
+  db
+    .update(agents)
+    .set({ runtimeConfig: JSON.stringify(runtimeConfig) })
+    .where(eq(agents.id, agentId))
+    .run();
+
+test("create refuses browser settings other than the defaults", async () => {
+  await Promise.all(
+    [
+      { browserLocation: "vm" },
+      { browserMode: "shared_tab" },
+      { browserNewDestinations: true },
+      { browserMachineId: "m1" },
+      { browserAllowedHosts: ["example.com"] },
+    ].map((runtimeConfig) =>
+      expect(createCloud(runtimeConfig)).rejects.toThrow("browser settings")
+    )
+  );
+  expect(
+    (
+      await createCloud({
+        browserLocation: "browser_run",
+        browserMode: "private",
+        browserNewDestinations: false,
+      })
+    ).runtimeConfig
+  ).toMatchObject({ browserLocation: "browser_run" });
+});
+
+test("activation refuses browser settings other than the defaults", async () => {
+  const draft = await service.createDraft(user, { name: "Draft" });
+  await expect(
+    service.activate(user, draft.id, {
+      model: "claude-sonnet-5-5",
+      runtime: "cloud",
+      runtimeConfig: { browserLocation: "machine" },
+    })
+  ).rejects.toThrow("browser settings");
+});
+
+test("update refuses a change of a browser key and passes it unchanged", async () => {
+  const agent = await createCloud();
+  setConfig(agent.id, {
+    browser: false,
+    browserAllowedHosts: ["example.com"],
+    maxTurns: 50,
+  });
+  const changes: RuntimeConfig[] = [
+    {
+      browser: false,
+      browserAllowedHosts: ["example.com"],
+      browserLocation: "vm",
+      maxTurns: 50,
+    },
+    { browserAllowedHosts: ["example.com"], maxTurns: 50 },
+    { browser: false, maxTurns: 50 },
+    { browser: false, browserAllowedHosts: ["other.com"], maxTurns: 50 },
+  ];
+  await Promise.all(
+    changes.map((runtimeConfig) =>
+      expect(service.update(user, agent.id, { runtimeConfig })).rejects.toThrow(
+        "browser settings"
+      )
+    )
+  );
+  const saved = await service.update(user, agent.id, {
+    runtimeConfig: {
+      browser: false,
+      browserAllowedHosts: ["example.com"],
+      maxTurns: 60,
+    },
+  });
+  expect(saved.runtimeConfig).toEqual({
+    browser: false,
+    browserAllowedHosts: ["example.com"],
+    maxTurns: 60,
+  });
+});
+
+test("an update that does not name the runtime config leaves it as stored", async () => {
+  const agent = await createCloud();
+  setConfig(agent.id, { browser: false });
+  await service.update(user, agent.id, { name: "Renamed" });
+  expect((await service.get(user, agent.id)).runtimeConfig).toEqual({
+    browser: false,
+  });
+});
+
+test("changeRuntime drops the browser location and machine opt-in and keeps what only narrows", async () => {
+  insertKey();
+  const agent = await createCloud();
+  setConfig(agent.id, {
+    browser: false,
+    browserAllowedHosts: ["example.com"],
+    browserLocation: "machine",
+    browserMachineId: "m-comp",
+    browserMode: "shared_tab",
+    browserNewDestinations: true,
+  });
+  const moved = await service.changeRuntime(user, agent.id, {
+    runtime: "managed",
+  });
+  expect(moved.runtimeConfig).toEqual({
+    browser: false,
+    browserAllowedHosts: ["example.com"],
+    browserNewDestinations: true,
+  });
+});
+
+test("a machine agent moved to another machine loses its opt-in", async () => {
+  insertMachine("m-a");
+  insertMachine("m-b");
+  const agent = await service.create(user, {
+    machineId: "m-a",
+    model: "claude-sonnet-5-5",
+    name: "Box",
+    runtime: "machine",
+  });
+  setConfig(agent.id, {
+    browserLocation: "machine",
+    browserMachineId: "m-a",
+  });
+  const moved = await service.changeRuntime(user, agent.id, {
+    machineId: "m-b",
+    runtime: "machine",
+  });
+  expect(moved.runtimeConfig).toEqual({});
+  setConfig(agent.id, {
+    browserLocation: "machine",
+    browserMachineId: "m-b",
+  });
+  const updated = await service.update(user, agent.id, { machineId: "m-a" });
+  expect(updated.runtimeConfig).toEqual({});
 });

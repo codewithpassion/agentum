@@ -23,6 +23,13 @@ import {
   LIVE_RUN_STATUSES,
   MAX_LIVE_RUN_LIMIT,
 } from "@repo/db/shared";
+import {
+  BROWSER_LOCATION_KEY,
+  BROWSER_MACHINE_ID_KEY,
+  BROWSER_MODE_KEY,
+  BROWSER_RUNTIME_CONFIG_KEYS,
+  BROWSER_SETTINGS_DEFAULTS,
+} from "@repo/protocol/browser";
 import { MAX_TURNS_KEY, maxTurnsError } from "@repo/protocol/safeguards";
 import { and, asc, eq, exists, inArray, isNull, ne } from "drizzle-orm";
 import { ulid } from "ulidx";
@@ -121,6 +128,60 @@ const assertRuntimeConfig = (
   }
 };
 
+/** Runtime config keys only `agents.browserSettings` writes: the browser settings and the on/off switch. */
+const BROWSER_GUARDED_KEYS: readonly string[] = [
+  ...BROWSER_RUNTIME_CONFIG_KEYS,
+  "browser",
+];
+const BROWSER_SETTINGS_MESSAGE =
+  "Change the browser settings in the agent's browser settings, not here";
+
+/** Refuses a browser key that differs from the current config, an absent key included. */
+const assertBrowserKeysUnchanged = (
+  current: RuntimeConfig,
+  next: RuntimeConfig
+): void => {
+  for (const key of BROWSER_GUARDED_KEYS) {
+    if (JSON.stringify(current[key]) !== JSON.stringify(next[key])) {
+      throw new ServiceError("invalid", BROWSER_SETTINGS_MESSAGE);
+    }
+  }
+};
+
+/** Refuses browser settings other than the defaults on a new agent. */
+const assertDefaultBrowserKeys = (runtimeConfig: RuntimeConfig): void => {
+  const defaults: Record<string, unknown> = BROWSER_SETTINGS_DEFAULTS;
+  for (const key of BROWSER_RUNTIME_CONFIG_KEYS) {
+    const value = runtimeConfig[key];
+    if (value !== undefined && value !== defaults[key]) {
+      throw new ServiceError("invalid", BROWSER_SETTINGS_MESSAGE);
+    }
+  }
+};
+
+/** Where the browser runs and the machine opt-in, which a move to another runtime or machine does not keep. */
+const withoutBrowserPlacement = (
+  runtimeConfig: RuntimeConfig
+): RuntimeConfig => {
+  const {
+    [BROWSER_LOCATION_KEY]: _location,
+    [BROWSER_MODE_KEY]: _mode,
+    [BROWSER_MACHINE_ID_KEY]: _machine,
+    ...rest
+  } = runtimeConfig;
+  return rest;
+};
+
+/** The runtime config an update writes, or undefined to leave it. A new machine drops the browser's machine opt-in. */
+const configToWrite = (
+  current: { machineId: string | null; runtimeConfig: RuntimeConfig },
+  parsed: { runtimeConfig?: RuntimeConfig },
+  machineId: string | null
+): RuntimeConfig | undefined =>
+  machineId === current.machineId
+    ? parsed.runtimeConfig
+    : withoutBrowserPlacement(parsed.runtimeConfig ?? current.runtimeConfig);
+
 /** Refuses a model for another provider on a runtime that runs Anthropic models only. */
 export const assertModelForRuntime = (
   runtime: AgentRuntime,
@@ -176,12 +237,11 @@ type AgentValues = Pick<
   | "machineId"
   | "model"
   | "name"
-  | "runtimeConfig"
   | "slug"
   | "soul"
   | "subagents"
 > &
-  Partial<Pick<AgentRow, "liveRunLimit">>;
+  Partial<Pick<AgentRow, "liveRunLimit" | "runtimeConfig">>;
 type UserPrincipal = Extract<Principal, { kind: "user" }>;
 
 /** The agent's owner or an org admin, on a browser session. */
@@ -363,7 +423,7 @@ const withConfigPatch = (
     ? { ...input, runtimeConfig: { ...current.runtimeConfig, ...patch } }
     : input;
 
-/** Why an update wrote no row: the agent is gone, or a guarded config changed. */
+/** Why an update wrote no row: the agent is gone, or the config it replaces changed. */
 const unsavedAgent = (patch: object | undefined): ServiceError =>
   patch
     ? new ServiceError("conflict", "The agent changed, try again")
@@ -637,6 +697,7 @@ export const createAgentsService = ({
     const { workspaceId } = user;
     authorize(user, AGENT_CREATE, { kind: AGENT_KIND, workspaceId });
     const machineId = await validateRuntime(parsed, workspaceId);
+    assertDefaultBrowserKeys(parsed.runtimeConfig);
 
     const base = resolveSlug(parsed.slug, parsed.name);
     const slug =
@@ -817,6 +878,7 @@ export const createAgentsService = ({
     });
     const parsed = agentActivateSchema.parse(input);
     const machineId = await validateRuntime(parsed, user.workspaceId);
+    assertDefaultBrowserKeys(parsed.runtimeConfig);
     // Lifecycle transitions only accept drafts, so a retry cannot reconfigure
     // an already active agent or append another agent.created event.
     const [row] = await db
@@ -961,6 +1023,9 @@ export const createAgentsService = ({
     const { id, workspaceId } = current;
     if (parsed.runtimeConfig !== undefined) {
       assertRuntimeConfig(current.runtime, parsed.runtimeConfig);
+      // Only `agents.browserSettings` changes these, so no other update can
+      // restore a revoked setting.
+      assertBrowserKeysUnchanged(current.runtimeConfig, parsed.runtimeConfig);
     }
     if (parsed.model !== undefined) {
       assertModelForRuntime(current.runtime, parsed.model);
@@ -1051,18 +1116,20 @@ export const createAgentsService = ({
       throw slugTaken(slug);
     }
 
-    // The limit is written only when the patch names it, so an unrelated
-    // change never puts back a limit another writer has just changed.
+    // The limit and the runtime config are written only when the patch names
+    // them, so an unrelated change never puts back a value another writer has
+    // just changed.
+    const machineId = parsed.machineId ?? current.machineId;
+    const runtimeConfig = configToWrite(current, parsed, machineId);
     const values: AgentValues = {
       handsTo: JSON.stringify(parsed.handsTo ?? current.handsTo),
       instructions: parsed.instructions ?? current.instructions,
       liveRunLimit: parsed.liveRunLimit,
-      machineId: parsed.machineId ?? current.machineId,
+      machineId,
       model: parsed.model ?? current.model,
       name: parsed.name ?? current.name,
-      runtimeConfig: JSON.stringify(
-        parsed.runtimeConfig ?? current.runtimeConfig
-      ),
+      runtimeConfig:
+        runtimeConfig === undefined ? undefined : JSON.stringify(runtimeConfig),
       slug,
       soul: parsed.soul ?? current.soul,
       subagents: parsed.subagents ?? current.subagents,
@@ -1071,10 +1138,10 @@ export const createAgentsService = ({
       id,
       workspaceId,
       values,
-      runtimeConfigPatch && JSON.stringify(current.runtimeConfig)
+      runtimeConfig && JSON.stringify(current.runtimeConfig)
     );
     if (!row) {
-      throw unsavedAgent(runtimeConfigPatch);
+      throw unsavedAgent(runtimeConfig);
     }
 
     await events.append({
@@ -1159,11 +1226,18 @@ export const createAgentsService = ({
       );
     }
     const dropped = configKeysDroppedFor(parsed.runtime);
-    const runtimeConfig = Object.fromEntries(
+    const kept = Object.fromEntries(
       Object.entries(current.runtimeConfig).filter(
         ([key]) => !dropped.includes(key)
       )
     );
+    // The browser's location and machine opt-in were approved for where the
+    // agent ran, so a move resets them. The switch, the allowlist and the
+    // new-destination rule only narrow the browser, so they stay.
+    const runtimeConfig =
+      parsed.runtime === current.runtime && machineId === current.machineId
+        ? kept
+        : withoutBrowserPlacement(kept);
     await validateRuntime(
       { machineId, model, runtime: parsed.runtime, runtimeConfig },
       current.workspaceId

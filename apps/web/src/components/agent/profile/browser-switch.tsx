@@ -4,30 +4,32 @@ import { Switch } from "#/components/ui/switch.tsx";
 import { getTrpc } from "#/integrations/trpc/client";
 import type { AgentRecord } from "#/integrations/trpc/types";
 import { errorMessage } from "#/lib/error-message";
-import { browserConfig, browserOn } from "./profile-logic.ts";
+import { BrowserLocationPicker } from "./browser-location-picker.tsx";
+import { browserOn } from "./profile-logic.ts";
 
-/** The on/off switch for the built-in browser, shown on the Tools row. */
+/** The on/off switch for the built-in browser and where it runs, shown on the Tools row. Only the owner or an org admin changes them. */
 export function BrowserSwitch({
   agent,
+  canManage,
   onChanged,
 }: {
   agent: AgentRecord;
+  canManage: boolean;
   onChanged?: () => void;
 }) {
   const router = useRouter();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  const on = browserOn(agent.runtimeConfig);
 
   const change = useCallback(
     async (checked: boolean) => {
       setSaving(true);
       setError(undefined);
       try {
-        await getTrpc().agents.update.mutate({
-          id: agent.id,
-          patch: {
-            runtimeConfig: browserConfig(agent.runtimeConfig, checked),
-          },
+        await getTrpc().agents.browserSettings.update.mutate({
+          agentId: agent.id,
+          enabled: checked,
         });
         await router.invalidate();
         onChanged?.();
@@ -37,15 +39,15 @@ export function BrowserSwitch({
         setSaving(false);
       }
     },
-    [agent.id, agent.runtimeConfig, onChanged, router]
+    [agent.id, onChanged, router]
   );
 
   return (
     <div className="flex flex-col gap-1">
       <Switch
         aria-label="Browser"
-        checked={browserOn(agent.runtimeConfig)}
-        disabled={saving}
+        checked={on}
+        disabled={saving || !canManage}
         onCheckedChange={change}
         size="sm"
       />
@@ -54,6 +56,13 @@ export function BrowserSwitch({
           {error}
         </p>
       )}
+      {on ? (
+        <BrowserLocationPicker
+          agent={agent}
+          canManage={canManage}
+          onChanged={onChanged}
+        />
+      ) : null}
     </div>
   );
 }
