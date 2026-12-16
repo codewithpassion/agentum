@@ -57,6 +57,11 @@ const admin = (workspaceId = "w1"): Principal => ({
   workspaceId,
 });
 
+/** Most tests here are about the other actions; the browser's own asks have their own test. */
+const notBrowserKey = (key: string): boolean =>
+  !key.startsWith("harbourmaster/browser_");
+const withoutBrowser = (keys: string[]): string[] => keys.filter(notBrowserKey);
+
 let db: ReturnType<typeof migrated>;
 let agents: AgentsService;
 let secrets: ReturnType<typeof createSecretsService>;
@@ -518,7 +523,7 @@ test("askBefore lists the built-ins and the connector tools that change things",
 
   const actions = await service.askBefore(user(), { agentId: a1 });
 
-  expect(actions.map((row) => row.action)).toEqual([
+  expect(actions.map((row) => row.action).filter(notBrowserKey)).toEqual([
     "bash",
     "write",
     "edit",
@@ -543,7 +548,11 @@ test("askBefore lists the built-ins and the connector tools that change things",
   expect(
     actions.find((row) => row.action === "xero-2/send-invoice")?.label
   ).toBe("Xero: send invoice");
-  expect(actions.every((row) => row.ask === false)).toBe(true);
+  expect(
+    actions
+      .filter((row) => notBrowserKey(row.action))
+      .every((row) => row.ask === false)
+  ).toBe(true);
   expect(actions.find((row) => row.action === "bash")?.covers).toBe(
     "Also the library script shell and the computer shell."
   );
@@ -579,7 +588,8 @@ test("toggling ask before round-trips through V1's rules", async () => {
   const asking = async () =>
     (await service.askBefore(user(), { agentId: a1 }))
       .filter((row) => row.ask)
-      .map((row) => row.action);
+      .map((row) => row.action)
+      .filter(notBrowserKey);
 
   await service.setAskBefore(user(), {
     action: "xero/create_bill",
@@ -823,9 +833,47 @@ test("live document tools have stable platform approval labels", () => {
 const asking = async () =>
   (await service.askBefore(user(), { agentId: a1 }))
     .filter((row) => row.ask)
-    .map((row) => row.action);
+    .map((row) => row.action)
+    .filter(notBrowserKey);
 
 const NEW_AGENT_ASKS: string[] = [];
+
+test("an agent with a browser asks before the browser tools whose default is to ask, and fill_secret takes no allow rule", async () => {
+  expect(
+    (await askKeysOf(db, { id: a1, workspaceId: "w1" })).filter(
+      (key) => !notBrowserKey(key)
+    )
+  ).toEqual([
+    "harbourmaster/browser_evaluate",
+    "harbourmaster/browser_fill_secret",
+    "harbourmaster/browser_gif",
+    "harbourmaster/browser_upload",
+  ]);
+  await expect(
+    service.setAskBefore(user(), {
+      action: "harbourmaster/browser_fill_secret",
+      agentId: a1,
+      ask: false,
+    })
+  ).rejects.toMatchObject({ code: "invalid" });
+  await service.setAskBefore(user(), {
+    action: "harbourmaster/browser_evaluate",
+    agentId: a1,
+    ask: false,
+  });
+  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).not.toContain(
+    "harbourmaster/browser_evaluate"
+  );
+  await db
+    .update(agentRows)
+    .set({ runtimeConfig: JSON.stringify({ browser: false }) })
+    .where(eq(agentRows.id, a1));
+  expect(
+    (await askKeysOf(db, { id: a1, workspaceId: "w1" })).filter(
+      (key) => !notBrowserKey(key)
+    )
+  ).toEqual([]);
+});
 
 test("send_message and start_subagent are gateable actions", async () => {
   const actions = await service.askBefore(user(), { agentId: a1 });
@@ -833,6 +881,7 @@ test("send_message and start_subagent are gateable actions", async () => {
     actions
       .filter((row) => row.action.startsWith("harbourmaster/"))
       .map((row) => row.action)
+      .filter(notBrowserKey)
   ).toEqual([
     "harbourmaster/send_message",
     "harbourmaster/start_subagent",
@@ -845,9 +894,9 @@ test("send_message and start_subagent are gateable actions", async () => {
     ask: true,
   });
   expect(await asking()).toEqual(["harbourmaster/start_subagent"]);
-  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toEqual([
-    "harbourmaster/start_subagent",
-  ]);
+  expect(
+    withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+  ).toEqual(["harbourmaster/start_subagent"]);
 });
 
 test("a new agent asks rarely, and custom is what a migrated agent with rules reads as", async () => {
@@ -864,6 +913,7 @@ test("a new agent asks rarely, and custom is what a migrated agent with rules re
     (await service.askBefore(user(), { agentId: id }))
       .filter((row) => row.ask)
       .map((row) => row.action)
+      .filter(notBrowserKey)
   ).toEqual(NEW_AGENT_ASKS);
 });
 
@@ -876,7 +926,9 @@ test("each level asks about its own set of actions, and keeps asking when a conn
     expect(await service.askLevel(user(), { agentId: a1 })).toBe(level);
     const shown = await asking();
     // The runs gate from the same answer the card shows.
-    const gated = await askKeysOf(db, { id: a1, workspaceId: "w1" });
+    const gated = withoutBrowser(
+      await askKeysOf(db, { id: a1, workspaceId: "w1" })
+    );
     for (const key of shown) {
       expect(gated).toContain(key);
     }
@@ -906,9 +958,9 @@ test("each level asks about its own set of actions, and keeps asking when a conn
   // A connector assigned later follows the level, with no rule written.
   await connect("c2", "Jira", [tool("create_issue", false)]);
   expect(await asking()).toContain("jira/create_issue");
-  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toContain(
-    "jira/create_issue"
-  );
+  expect(
+    withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+  ).toContain("jira/create_issue");
   await service.setAskLevel(user(), { agentId: a1, level: "rarely" });
   expect(await asking()).not.toContain("jira/create_issue");
   expect(await requests.listRules(user(), { agentId: a1 })).toEqual([]);
@@ -938,7 +990,9 @@ test("a rule overrides the level, both ways, and a switch that agrees with the l
     ask: true,
     overridden: true,
   });
-  const keys = await askKeysOf(db, { id: a1, workspaceId: "w1" });
+  const keys = withoutBrowser(
+    await askKeysOf(db, { id: a1, workspaceId: "w1" })
+  );
   expect(keys).not.toContain("xero/create_bill");
   expect(keys).toContain("bash");
   // The platform tools the bash switch covers follow it.
@@ -1036,18 +1090,18 @@ test("an agent whose computer allows apps asks before acting in one, at every le
   for (const level of ["rarely", "outside", "everything"] as const) {
     // biome-ignore lint/performance/noAwaitInLoops: each level is set, then read
     await service.setAskLevel(user(), { agentId: a1, level });
-    expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toEqual(
-      expect.arrayContaining(DESKTOP_KEYS)
-    );
+    expect(
+      withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+    ).toEqual(expect.arrayContaining(DESKTOP_KEYS));
     expect(await asking()).toEqual(expect.arrayContaining(DESKTOP_KEYS));
   }
   await db
     .update(agentRows)
     .set({ askLevel: "custom" })
     .where(eq(agentRows.id, a1));
-  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toEqual(
-    DESKTOP_KEYS
-  );
+  expect(
+    withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+  ).toEqual(DESKTOP_KEYS);
 });
 
 test("an allow rule stops the question, and turning the switch back on removes the rule", async () => {
@@ -1057,9 +1111,9 @@ test("an allow rule stops the question, and turning the switch back on removes t
     agentId: a1,
     ask: false,
   });
-  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toEqual([
-    "harbourmaster/desktop_act_headed",
-  ]);
+  expect(
+    withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+  ).toEqual(["harbourmaster/desktop_act_headed"]);
   expect(
     (await service.askBefore(user(), { agentId: a1 })).find(
       (row) => row.action === "harbourmaster/desktop_act"
@@ -1071,20 +1125,26 @@ test("an allow rule stops the question, and turning the switch back on removes t
     ask: true,
   });
   expect(await requests.listRules(user(), { agentId: a1 })).toEqual([]);
-  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toEqual(
-    DESKTOP_KEYS
-  );
+  expect(
+    withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+  ).toEqual(DESKTOP_KEYS);
 });
 
 test("an agent with no computer, a computer without apps or an unreadable hello asks about no app tool", async () => {
-  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toEqual([]);
+  expect(
+    withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+  ).toEqual([]);
   await attachComputer(JSON.stringify({ agentDesktop: false, desktop: true }));
-  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toEqual([]);
+  expect(
+    withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+  ).toEqual([]);
   await db
     .update(machines)
     .set({ computerCapabilities: "not json" })
     .where(eq(machines.id, "m-desk"));
-  expect(await askKeysOf(db, { id: a1, workspaceId: "w1" })).toEqual([]);
+  expect(
+    withoutBrowser(await askKeysOf(db, { id: a1, workspaceId: "w1" }))
+  ).toEqual([]);
 });
 
 const adminOf = (workspaceId = "w1"): Principal => ({

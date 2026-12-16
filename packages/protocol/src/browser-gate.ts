@@ -46,7 +46,7 @@ export const gateRequestBodySchema = z.strictObject({
 });
 export type GateRequestBody = z.infer<typeof gateRequestBodySchema>;
 
-/** What the server function `evaluateBrowserGate` takes. */
+/** What `createBrowserGate(...).evaluate` takes. */
 export const gateRequestSchema = gateRequestBodySchema
   .omit({ capability: true })
   .extend({ runId: z.string().min(1).max(200) });

@@ -13,6 +13,7 @@ import {
   type BrowserMode,
 } from "@repo/db/shared";
 import { z } from "zod";
+import { PLATFORM_KEY } from "./server-keys.ts";
 
 // biome-ignore lint/performance/noBarrelFile: the column enums live in @repo/db/shared; the protocol is where drivers and the engine read them
 export {
@@ -1036,3 +1037,21 @@ export const browserAllowsTakeover = (
 /** What `request_human_takeover` may name: today's computer, or the conversation's browser. */
 export const TAKEOVER_TARGET_KINDS = ["computer", "browser"] as const;
 export type TakeoverTargetKind = (typeof TAKEOVER_TARGET_KINDS)[number];
+
+/**
+ * The browser tool a rule key names, or null. Every runtime keys the platform
+ * MCP server's tools as `harbourmaster/<tool>` (`toolKey` in requests.ts), so
+ * a machine, cloud and managed call of one tool share one key.
+ */
+export const browserToolOfKey = (key: string): BrowserToolName | null => {
+  const prefix = `${PLATFORM_KEY}/`;
+  if (!key.startsWith(prefix)) {
+    return null;
+  }
+  const name = key.slice(prefix.length);
+  return isBrowserToolName(name) ? name : null;
+};
+
+/** The rule key of a browser tool. */
+export const browserToolKey = (name: BrowserToolName): string =>
+  `${PLATFORM_KEY}/${name}`;
