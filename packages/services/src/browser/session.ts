@@ -117,8 +117,7 @@ export interface BrowserTakeoverTarget {
 
 /**
  * Browser takeover (spec "Human handoff"), called by the takeover lease and
- * the takeover service. Only Browser Run has a takeover here; other backends
- * refuse with a conflict.
+ * the takeover service. Browser Run opens Live View. Shared tabs detach.
  */
 export interface BrowserTakeovers {
   /** A member claimed the pending request: opens or restores the browser and binds the claim. Throws a conflict when it can't. */
@@ -394,7 +393,7 @@ export const createBrowserSessions = (
       location: row.location,
       machineId: onMachine ? row.machineId : null,
       mode: row.mode,
-      profileId: row.backend === "machine" ? row.profileId : null,
+      profileId: onMachine ? row.profileId : null,
       runId,
       stateId: row.id,
       workspaceId: row.workspaceId,
@@ -488,6 +487,7 @@ export const createBrowserSessions = (
       .set({
         claimRunId: null,
         grantEpoch: 0,
+        grantedByUserId: null,
         runFence: sql`${browserStates.runFence} + 1`,
         updatedAt: now(),
       })
@@ -507,7 +507,7 @@ export const createBrowserSessions = (
     }
     await auditLifecycle({ ...row, reason: "run_ended", runId });
     await drivers(updated.backend)
-      .release(scopeOf(updated, runId))
+      .release(scopeOf(row, runId))
       .catch(log("Releasing a browser failed"));
   };
 
@@ -696,7 +696,7 @@ export const createBrowserSessions = (
           generation: 0,
           grantEpoch: 0,
           location: settings.location,
-          machineId: null,
+          machineId: settings.machineId,
           mode: settings.mode,
           profileId: null,
           runId: run.id,
@@ -905,6 +905,7 @@ export const createBrowserSessions = (
     if (
       current?.generation !== row.generation ||
       current.id !== row.id ||
+      current.grantEpoch !== row.grantEpoch ||
       current.claimRunId !== run.id
     ) {
       return { reason: "failed", result: { outcome: OUTCOME_UNKNOWN } };
@@ -1075,6 +1076,15 @@ export const createBrowserSessions = (
     result: BrowserCallResult<BrowserToolName>;
   }> => {
     const { agentId, backend, config, run, settings } = checked;
+    if (
+      backend === "shared_tab" &&
+      (tool === "browser_new_tab" || tool === "browser_close_tab")
+    ) {
+      throw new Refused(
+        refusal("unsupported", "A shared tab cannot open or close tabs."),
+        "unsupported"
+      );
+    }
     const consumeIntent = await authorizeInput(principal, checked, tool, input);
     // The gate authorized this top-level navigation.
     const navigationAuthorized = consumeIntent !== null && isNavigation(tool);
@@ -1319,7 +1329,11 @@ export const createBrowserSessions = (
 
   const pendingTakeover = async (key: BrowserConversationKey) => {
     const [request] = await db
-      .select({ id: runRequests.id, runId: runRequests.runId })
+      .select({
+        answeredBy: runRequests.answeredBy,
+        id: runRequests.id,
+        runId: runRequests.runId,
+      })
       .from(runRequests)
       .where(
         and(
@@ -1334,8 +1348,37 @@ export const createBrowserSessions = (
     return request;
   };
 
+  const claimSharedTab = async (
+    target: BrowserTakeoverTarget,
+    userId: string
+  ) => {
+    const key = await takeoverKey(target);
+    const pending = key && (await pendingTakeover(key));
+    const row =
+      key && (await states.current({ ...key, backend: "shared_tab" }));
+    if (
+      !(pending && row?.grantEpoch) ||
+      row.claimRunId !== pending.runId ||
+      row.grantedByUserId !== userId ||
+      pending.answeredBy !== userId
+    ) {
+      throw new ServiceError("conflict", NO_TAKEOVER);
+    }
+    // The person works directly in Chrome. Hand-back cannot revive this epoch.
+    await releaseClaim(row, pending.runId);
+    await auditLifecycle({
+      ...row,
+      reason: "claimed",
+      runId: pending.runId,
+      userId,
+    });
+  };
+
   const takeovers: BrowserTakeovers = {
     claim: async (target, userId) => {
+      if (target.backend === "shared_tab") {
+        return claimSharedTab(target, userId);
+      }
       const found = await takeoverHost(target);
       if (!found) {
         throw new ServiceError("conflict", NO_TAKEOVER);

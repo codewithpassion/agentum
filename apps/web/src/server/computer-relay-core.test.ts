@@ -185,10 +185,23 @@ let user: Extract<Principal, { kind: "user" }>;
 type TestCore = ReturnType<typeof buildCore>;
 let core: TestCore;
 
+let browserEvents: { event: unknown; machineId: string }[] = [];
+
 const buildCore = (store: RelayStorage = storage, statusChanged?: () => void) =>
   createComputerRelayCore<FakeSocket>({
     background: (work) => {
       background.push(work);
+    },
+    browserEvent: async (who, event) => {
+      // A slow D1 write: a later event must still wait for this one.
+      await new Promise((resolve) => {
+        setTimeout(resolve, event.kind === "granted" ? 5 : 0);
+      });
+      browserEvents.push({ event, machineId: who.machineId });
+    },
+    browserOffline: (who) => {
+      browserEvents.push({ event: "offline", machineId: who.machineId });
+      return Promise.resolve();
     },
     heartbeatAt: (socket) => heartbeats.get(socket) ?? null,
     machines: services.machines,
@@ -207,6 +220,7 @@ beforeEach(async () => {
   db = migrated([ORG]);
   nowMs = START;
   background = [];
+  browserEvents = [];
   heartbeats = new Map();
   ids = 0;
   open = [];
@@ -1646,6 +1660,7 @@ test("only a browser lease holder can address its display and hand-back clears b
   await core.message(socket, browserHello());
   expect(await core.browser.lease("p", "alice", START + 5000)).toBe(true);
   expect(await core.browser.lease("p", "bob", START + 5000)).toBe(false);
+  expect(await core.browser.holder("p")).toBe("alice");
   expect(
     (
       await core.clipboardGet({
@@ -1673,6 +1688,7 @@ test("only a browser lease holder can address its display and hand-back clears b
     text: "",
   });
   expect(await core.browser.held("p", "alice")).toBe(false);
+  expect(await core.browser.holder("p")).toBeNull();
   await answer(socket, idOf(clear), { ok: true });
   expect(await release).toBe(true);
 });
@@ -1715,4 +1731,68 @@ test("a tombstone that fails in transit stays queued and blocks opens", async ()
     resumed: false,
   });
   expect((await opening).ok).toBe(true);
+});
+
+test("a shared-tab event from the current connection reaches the grants, and one from a replaced connection does not", async () => {
+  const { identity, socket } = await connectOnline();
+  const ended = {
+    event: {
+      conversation_id: "c1",
+      grant_epoch: 7,
+      kind: "grant_ended",
+      profile_id: "p1",
+      reason: "stop",
+    },
+    type: "browser_event",
+  };
+  await core.message(socket, JSON.stringify(ended));
+  expect(browserEvents).toEqual([
+    { event: ended.event, machineId: identity.machineId },
+  ]);
+  // A malformed event is dropped without closing the socket.
+  await core.message(
+    socket,
+    JSON.stringify({ event: { kind: "granted" }, type: "browser_event" })
+  );
+  expect(browserEvents).toHaveLength(1);
+  const replacement = await dial(identity);
+  await core.message(socket, JSON.stringify(ended));
+  expect(browserEvents).toHaveLength(1);
+  await core.message(replacement, JSON.stringify(ended));
+  expect(browserEvents).toHaveLength(2);
+});
+
+test("shared-tab events apply in arrival order, and the last connection closing ends the grants", async () => {
+  const { identity, socket } = await connectOnline();
+  const granted = {
+    conversation_id: "c1",
+    grant_epoch: 7,
+    kind: "granted",
+    origin: "https://example.com",
+    profile_id: "p1",
+    request_id: "r1",
+  };
+  const ended = {
+    conversation_id: "c1",
+    grant_epoch: 7,
+    kind: "grant_ended",
+    profile_id: "p1",
+    reason: "stop",
+  };
+  await Promise.all([
+    core.message(
+      socket,
+      JSON.stringify({ event: granted, type: "browser_event" })
+    ),
+    core.message(
+      socket,
+      JSON.stringify({ event: ended, type: "browser_event" })
+    ),
+  ]);
+  expect(browserEvents.map((entry) => entry.event)).toEqual([granted, ended]);
+  await hangUp(socket);
+  expect(browserEvents.at(-1)).toEqual({
+    event: "offline",
+    machineId: identity.machineId,
+  });
 });

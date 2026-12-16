@@ -42,6 +42,7 @@
     "./browser/browser-state": "./src/browser/browser-state.ts",
     "./browser/captures": "./src/browser/captures.ts",
     "./browser/gate": "./src/browser/gate.ts",
+    "./browser/grants": "./src/browser/grants.ts",
     "./browser/intents": "./src/browser/intents.ts",
     "./browser/ports": "./src/browser/ports.ts",
     "./browser/session": "./src/browser/session.ts",

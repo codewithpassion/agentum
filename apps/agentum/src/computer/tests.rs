@@ -949,6 +949,8 @@ async fn frames_beyond_the_handler_cap_are_refused_and_exec_reservations_release
         capabilities: OnceLock::new(),
         worker: OnceLock::new(),
         browser: OnceLock::new(),
+        shared: OnceLock::new(),
+        relay: tokio::sync::watch::channel(None).0,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

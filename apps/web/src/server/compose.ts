@@ -120,6 +120,12 @@ import {
   createBrowserGate,
 } from "@repo/services/browser/gate";
 import {
+  type BrowserGrants,
+  createBrowserGrants,
+  noSharedTabRelay,
+  type SharedTabRelay,
+} from "@repo/services/browser/grants";
+import {
   type BrowserIntents,
   createBrowserIntents,
 } from "@repo/services/browser/intents";
@@ -222,8 +228,10 @@ import {
 import {
   createDesktopRelease,
   createTakeoverLease,
+  type MachineBrowserHolder,
   type MachineBrowserLease,
   machineBrowserLease,
+  takeoverHolder,
 } from "@repo/services/machines/lease";
 import { createMachineRuntime } from "@repo/services/machines/runtime";
 import type { MachineRelayPort } from "@repo/services/machines/types";
@@ -394,6 +402,7 @@ import { appStorePort } from "./app-store/port.ts";
 import { browserHostsOf } from "./browser/hosts.ts";
 import { queueBrowserTombstone } from "./browser/machine-host.ts";
 import { r2BrowserObjects } from "./browser/ports.ts";
+import { sharedTabRelay } from "./browser/shared-tab-host.ts";
 import { exportPrintPDF } from "./browser-run.ts";
 import { clerkMembers } from "./clerk-members.ts";
 import { clerkOrgName } from "./clerk-org-name.ts";
@@ -453,6 +462,8 @@ export interface Infra {
   artifactViewKey?: string;
   atomic: Atomic;
   blobs: Blobs;
+  /** Who holds a machine browser's display, so only that member hands it back. */
+  browserHolder?: MachineBrowserHolder;
   /** The process that owns a live browser, per backend (BC.5 to BC.8). A backend without one answers `offline`. */
   browserHosts?: BrowserHosts;
   browserLease?: MachineBrowserLease;
@@ -528,6 +539,8 @@ export interface Infra {
   secretsKey?: string;
   /** `GOOGLE_OAUTH_CLIENT_ID` and `_SECRET`, both or neither. The OAuth client for connectors on a googleapis.com host with Google endpoints. */
   sharedGoogleClient?: { clientId: string; clientSecret: string };
+  /** Offers and ends shared-tab grants at a machine (BC.8). Without it, a grant never reaches Chrome. */
+  sharedTabRelay?: SharedTabRelay;
   /** Where the skills store keeps file bytes: R2 in the app. Tests omit it and get an in-memory store. */
   skillBlobs?: SkillBlobs;
   /** Finds the Clerk user behind a Slack email. Without one, nobody is linked. */
@@ -571,6 +584,7 @@ export interface Services {
   assistant: AssistantService;
   browserCaptures: BrowserCaptures;
   browserGate: BrowserGate;
+  browserGrants: BrowserGrants;
   browserIntents: BrowserIntents;
   browserSessions: BrowserSessions;
   browserSettings: BrowserSettingsService;
@@ -831,9 +845,19 @@ const composeBrowser = ({
     secrets,
     states: browserStates,
   });
+  const browserGrants = createBrowserGrants({
+    clock: infra.clock,
+    db,
+    relay: infra.sharedTabRelay ?? noSharedTabRelay,
+    requests,
+    states: browserStates,
+  });
+  // The machine gets the offer when the gate opens a tab grant and again once a member allows it.
+  requests.onBrowserGrant(browserGrants.offer);
   return {
     browserCaptures,
     browserGate,
+    browserGrants,
     browserIntents,
     browserSessions,
     browserSettings: createBrowserSettingsService({
@@ -847,6 +871,10 @@ const composeBrowser = ({
     browserStates,
   };
 };
+
+/** Who may close a held browser takeover, when the deployment has machine browsers. */
+const holderOf = (db: Database, port?: MachineBrowserHolder) =>
+  port && takeoverHolder(db, port);
 
 export const composeWith = ({
   db,
@@ -1304,6 +1332,7 @@ export const composeWith = ({
     runs,
     runTokenKey: infra.runTokenKey,
     secrets,
+    takeoverHolder: holderOf(db, infra.browserHolder),
   });
   const artifactEndpoints = createArtifactEndpointsService({
     atomic: infra.atomic,
@@ -1354,6 +1383,7 @@ export const composeWith = ({
   const {
     browserCaptures,
     browserGate,
+    browserGrants,
     browserIntents,
     browserSessions,
     browserSettings,
@@ -1708,6 +1738,7 @@ export const composeWith = ({
       assistant,
       browserCaptures,
       browserGate,
+      browserGrants,
       browserIntents,
       browserSessions,
       browserSettings,
@@ -1850,6 +1881,10 @@ export const compose = (
       artifactViewKey: env.ARTIFACT_VIEW_KEY || undefined,
       atomic: d1Atomic(db),
       blobs: r2Blobs(env.FILES),
+      browserHolder: (machineId, profileId) =>
+        env.MACHINE_RELAY.get(
+          env.MACHINE_RELAY.idFromName(machineId)
+        ).browserHolder(profileId),
       browserHosts: browserHostsOf(env as Env),
       browserLease: (machineId, profileId, userId, expiresAt) =>
         env.MACHINE_RELAY.get(
@@ -1899,6 +1934,9 @@ export const compose = (
         publicBaseUrl: env.PUBLIC_BASE_URL,
       }),
       queueBrowserTombstone: queueBrowserTombstone(env as Env),
+      sharedTabRelay: env.MACHINE_RELAY
+        ? sharedTabRelay(env as Env)
+        : undefined,
       ...mailInfra(env),
       // A bucket error must not take the machines page down with it.
       latestDaemonVersion: async (product = "agentum-rs") => {

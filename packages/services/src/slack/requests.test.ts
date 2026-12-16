@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { agents as agentRows } from "@repo/db/schema/agents";
+import { browserStates } from "@repo/db/schema/browser";
 import { inboxPosts, inboxThreads } from "@repo/db/schema/inbox";
 import { runRequests } from "@repo/db/schema/requests";
 import { runs as runRows } from "@repo/db/schema/runs";
@@ -1383,4 +1384,31 @@ test("a queue that expires with one answer settles its message and says which ha
   expect(text).toContain("No answer");
   expect(text).toContain("Expired");
   expect(text).not.toContain('"type":"actions"');
+});
+
+test("never posts shared tab approvals to the run's Slack thread", async () => {
+  seedRun(slackReply);
+  db.insert(browserStates)
+    .values({
+      agentId: AGENT,
+      backend: "shared_tab",
+      conversationId: SESSION,
+      createdAt: START,
+      expiresAt: EXPIRES,
+      grantEpoch: 1,
+      grantedByUserId: CLERK_USER,
+      id: "shared",
+      lastCallAt: START,
+      location: "machine",
+      mode: "shared_tab",
+      updatedAt: START,
+      workspaceId: WORKSPACE,
+    })
+    .run();
+  seedRequest({
+    toolKey: "harbourmaster/browser_type",
+    toolName: "browser_type",
+  });
+  await gateway.onEvent(eventOf("request.opened", REQUEST));
+  expect(callsTo("chat.postMessage")).toHaveLength(0);
 });

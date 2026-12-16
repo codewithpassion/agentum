@@ -279,6 +279,7 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
           eq(browserStates.agentId, run.agentId),
           eq(browserStates.conversationId, run.sessionId),
           eq(browserStates.backend, "shared_tab"),
+          eq(browserStates.claimRunId, run.id),
           gt(browserStates.expiresAt, deps.clock.now().toISOString())
         )
       )
@@ -541,6 +542,15 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
     if (!call) {
       return { action: "allow" };
     }
+    if (
+      call.settings.backend === "shared_tab" &&
+      (tool === "browser_new_tab" ||
+        tool === "browser_close_tab" ||
+        tool === "browser_capabilities")
+    ) {
+      // Dispatch answers unsupported or reports capabilities without touching a tab.
+      return { action: "allow" };
+    }
     const rules = await browserRules(principal, run, request, tool, call);
     const { hit, missingInput, needsGrant, spec, toolAsks } = rules;
     const otherRule = toolAsks || needsGrant || missingInput;
@@ -557,7 +567,7 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
     if (otherRule || hit) {
       return await browserWait(principal, run, request, tool, call, rules);
     }
-    if (!spec.inputRules) {
+    if (!spec.inputRules && call.settings.backend !== "shared_tab") {
       return { action: "allow" };
     }
     const { intentId } = await intents.mint({

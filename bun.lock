@@ -18,6 +18,18 @@
       "name": "agentum-rs",
       "version": "0.1.0",
     },
+    "apps/browser-extension": {
+      "name": "@repo/browser-extension",
+      "dependencies": {
+        "@repo/browser-engine": "workspace:*",
+        "@repo/protocol": "workspace:*",
+        "zod": "^4.6.5",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+        "typescript": "^5.9.2",
+      },
+    },
     "apps/browser-sidecar": {
       "name": "@repo/browser-sidecar",
       "dependencies": {
@@ -885,6 +897,8 @@
     "@repo/app-gateway": ["@repo/app-gateway@workspace:packages/app-gateway"],
 
     "@repo/browser-engine": ["@repo/browser-engine@workspace:packages/browser-engine"],
+
+    "@repo/browser-extension": ["@repo/browser-extension@workspace:apps/browser-extension"],
 
     "@repo/browser-sidecar": ["@repo/browser-sidecar@workspace:apps/browser-sidecar"],
 

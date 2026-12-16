@@ -12,6 +12,7 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
+import { viewFromRecord } from "#/components/requests/request-card-logic.ts";
 import { getTrpc as realGetTrpc } from "#/integrations/trpc/client";
 
 // The spend pause card reads Clerk's auth state to decide whether Resume shows.
@@ -354,4 +355,37 @@ test("Reject on a held memory note rejects that change", async () => {
     { changeId: "change_1", decision: "reject" },
   ]);
   expect(page.changed).toBe(1);
+});
+
+test("Needs you shows the shared tab code and waits for Chrome after consent", async () => {
+  const { BrowserGrantCard } = await import(
+    "#/components/requests/request-card.tsx"
+  );
+  const renderGrant = (consented: boolean) => {
+    const view = viewFromRecord(
+      {
+        answer: consented ? { granted: true } : null,
+        display: {
+          allowedOrigins: ["https://example.org"],
+          conversationId: "c",
+          machineId: "m",
+          pairingCode: "ABC123",
+          reason: "Share a tab",
+        },
+        expiresAt: "2027-01-01T00:00:00Z",
+        id: "grant",
+        kind: "browser_grant",
+        runId: "run",
+      },
+      null
+    );
+    if (view?.kind !== "browser_grant") {
+      throw new Error("Missing grant view");
+    }
+    return renderToStaticMarkup(<BrowserGrantCard nowMs={0} view={view} />);
+  };
+  expect(renderGrant(false)).toContain("Allow and continue in Chrome");
+  expect(renderGrant(true)).toContain("ABC123");
+  expect(renderGrant(true)).toContain("Press Grant in Chrome");
+  expect(renderGrant(true)).not.toContain("Allow and continue");
 });

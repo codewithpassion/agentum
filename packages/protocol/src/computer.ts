@@ -561,6 +561,28 @@ export const BrowserBlobRequestSchema = z.object({
 });
 export type BrowserBlobRequest = z.infer<typeof BrowserBlobRequestSchema>;
 
+/**
+ * Offers a pending `browser_grant` to the machine's shared-tab host, which shows it in the extension
+ * with the same pairing code. `ready` turns true once a member answered the request in Needs you;
+ * only then can the person press Grant. The envelope's `grant_epoch` is the epoch the grant will
+ * carry. Sent again on every change, and with `withdraw` when the request closes.
+ */
+export const BrowserGrantRequestSchema = z.object({
+  ...browserEnvelope,
+  op: z.literal("browser_grant"),
+  payload: z.object({
+    /** The agent's allowlist as origins; empty means the owner's `--browser-origin` list alone. */
+    allowed_origins: z.array(z.string().min(1).max(2048)).max(50),
+    expires_ms: z.number().int().positive(),
+    pairing_code: z.string().regex(/^[A-Z0-9]{4,8}$/),
+    ready: z.boolean(),
+    reason: z.string().max(500),
+    request_id: z.string().min(1).max(96),
+    withdraw: z.literal(true).optional(),
+  }),
+});
+export type BrowserGrantRequest = z.infer<typeof BrowserGrantRequestSchema>;
+
 export const BROWSER_END_REASONS = [
   "ended",
   "forgotten",
@@ -615,6 +637,7 @@ export const ClientOpRequestSchema = z.discriminatedUnion("op", [
   BrowserCommandRequestSchema,
   BrowserBlobRequestSchema,
   BrowserEndRequestSchema,
+  BrowserGrantRequestSchema,
 ]);
 export type ClientOpRequest = z.infer<typeof ClientOpRequestSchema>;
 
@@ -642,6 +665,7 @@ const BROWSER_OPS: ReadonlySet<string> = new Set([
   BrowserCommandRequestSchema.shape.op.value,
   BrowserBlobRequestSchema.shape.op.value,
   BrowserEndRequestSchema.shape.op.value,
+  BrowserGrantRequestSchema.shape.op.value,
 ]);
 
 /** Browser ops go only to a client whose hello reported the browser capability. */
@@ -898,6 +922,47 @@ export const ComputerRelayStatusSchema = z.object({
 });
 export type ComputerRelayStatus = z.infer<typeof ComputerRelayStatusSchema>;
 
+/** Why a shared-tab grant ended on the machine. */
+export const BROWSER_GRANT_END_REASONS = [
+  "stop",
+  "detach",
+  "tab_replaced",
+  "navigation",
+  "heartbeat",
+  "closed",
+] as const;
+
+const grantEventBase = {
+  conversation_id: z.string().min(1).max(200),
+  grant_epoch: z.number().int().positive(),
+  profile_id: z.string().regex(/^[A-Za-z0-9_-]{1,96}$/),
+};
+
+/**
+ * What a machine's shared-tab host reports without being asked: the person pressed Grant and the
+ * extension attached the tab, or a live grant ended at the machine. The server checks every field
+ * against its own rows; the machine is trusted only for what happened in its Chrome.
+ */
+export const BrowserEventSchema = z.discriminatedUnion("kind", [
+  z.object({
+    ...grantEventBase,
+    kind: z.literal("granted"),
+    origin: z.string().min(1).max(2048),
+    request_id: z.string().min(1).max(96),
+  }),
+  z.object({
+    ...grantEventBase,
+    kind: z.literal("grant_ended"),
+    reason: z.enum(BROWSER_GRANT_END_REASONS),
+  }),
+]);
+export type BrowserEvent = z.infer<typeof BrowserEventSchema>;
+
+export const BrowserEventFrameSchema = z.object({
+  event: BrowserEventSchema,
+  type: z.literal("browser_event"),
+});
+
 function parseJson(raw: string): unknown {
   try {
     return JSON.parse(raw);
@@ -915,6 +980,7 @@ export type ClientFrame =
   | { readonly kind: "hello"; readonly hello: HelloMessage }
   | { readonly kind: "unreadable_hello" }
   | { readonly kind: "reply"; readonly reply: ClientReply }
+  | { readonly kind: "browser_event"; readonly event: BrowserEvent }
   | { readonly kind: "ignore" };
 
 export function classifyClientFrame(raw: string): ClientFrame {
@@ -929,6 +995,17 @@ export function classifyClientFrame(raw: string): ClientFrame {
     return hello.success
       ? { hello: hello.data, kind: "hello" }
       : { kind: "unreadable_hello" };
+  }
+  if (
+    typeof parsed === "object" &&
+    parsed !== null &&
+    "type" in parsed &&
+    parsed.type === "browser_event"
+  ) {
+    const event = BrowserEventFrameSchema.safeParse(parsed);
+    return event.success
+      ? { event: event.data.event, kind: "browser_event" }
+      : { kind: "ignore" };
   }
   const reply = RawClientReplySchema.safeParse(parsed);
   if (!reply.success) {

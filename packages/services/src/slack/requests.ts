@@ -30,6 +30,7 @@ import {
   type RequestRow,
   requestRecord,
 } from "../requests/records.ts";
+import { broadcastableRequest } from "../requests/shared-tab-routing.ts";
 import type { RequestsService } from "../requests.ts";
 import { type Clock, replyTargetSchema } from "../runs/types.ts";
 import { TRAILING_SLASHES } from "../shared.ts";
@@ -178,7 +179,7 @@ export const createSlackRequests = ({
     const [row] = await db
       .select()
       .from(runRequests)
-      .where(eq(runRequests.id, requestId))
+      .where(and(eq(runRequests.id, requestId), broadcastableRequest))
       .limit(1);
     return row ?? null;
   };

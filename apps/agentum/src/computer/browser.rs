@@ -1,6 +1,8 @@
 //! The daemon owns private profiles, even when a different uid runs computer commands.
+pub mod native;
 mod process;
 mod setup;
+pub mod shared;
 use super::{Fault, OpResult, Reply, Shutdown, encode_reply};
 use crate::instance::{ComputerConfig, Paths, atomic_write, private_dir};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -48,14 +50,27 @@ fn safe_id(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
 }
+/// Which of private and shared-tab mode `--allow-browser` turns on.
+pub fn modes(config: &ComputerConfig) -> (bool, bool) {
+    let list = config.allow_browser.as_deref().unwrap_or_default();
+    let on = |mode| list.split(',').any(|m| m == mode);
+    (on("private"), on("shared-tab"))
+}
+/// `private`, `shared-tab` or both, comma separated, stored in that order.
+pub fn parse_modes(s: &str) -> Result<String, String> {
+    let list: Vec<&str> = s.split(',').map(str::trim).collect();
+    if list.is_empty() || list.iter().any(|m| !["private", "shared-tab"].contains(m)) {
+        return Err("use private, shared-tab or private,shared-tab".into());
+    }
+    Ok(["private", "shared-tab"]
+        .into_iter()
+        .filter(|m| list.contains(m))
+        .collect::<Vec<_>>()
+        .join(","))
+}
 /// Private mode needs the owner's origin list. Without one it stays off.
 fn configured(config: &ComputerConfig) -> bool {
-    config.allow_browser.as_deref() == Some("private")
-        && !config.browser_origin.is_empty()
-        && config
-            .browser_origin
-            .iter()
-            .all(|o| origin(o).as_ref() == Ok(o))
+    modes(config).0 && shared::owner(config).is_some()
 }
 fn separate(daemon: u32, agent: Option<u32>) -> bool {
     agent.is_some_and(|uid| uid != daemon)
@@ -157,6 +172,12 @@ impl Manager {
             &serde_json::to_vec(&self.profiles).map_err(|_| failed())?,
         )
         .map_err(|_| failed())
+    }
+    /// Closes every live browser without ending its profile, so the next open
+    /// relaunches from the folder.
+    async fn close_live(&mut self) {
+        self.claims.retain(|id, _| !self.live.contains_key(id));
+        futures_util::future::join_all(self.live.drain().map(|(_, live)| live.close())).await;
     }
     async fn close(&mut self, id: &str) {
         self.claims.remove(id);
@@ -409,6 +430,7 @@ fn victim<'a>(
 enum Message {
     Frame(Value, Reply),
     Stop(bool, oneshot::Sender<()>),
+    Close(oneshot::Sender<()>),
 }
 pub(super) struct Host {
     tx: mpsc::Sender<Message>,
@@ -417,10 +439,12 @@ pub(super) struct Host {
 impl Host {
     pub fn start(computer: &super::Computer) -> OpResult<Self> {
         let config = computer.config.computer.clone();
+        // Origins read back from config.json skip clap's parser, so a hand-edited
+        // file is refused here instead of reaching the proxy.
         if !configured(&config) {
             return Err(Fault::new(
                 "browser_unavailable",
-                "Private browser needs at least one --browser-origin",
+                "Private browser needs at least one --browser-origin, each a canonical HTTP(S) origin",
             ));
         }
         let root = computer.paths.state(&computer.name).join("browser");
@@ -500,6 +524,10 @@ impl Host {
                             let _=audit.record(json!({"op":op,"request_id":id,"ok":result.is_ok()}));
                             let _=reply.send(encode_reply(&id,result)).await;
                         }
+                        Some(Message::Close(done))=>{
+                            manager.close_live().await;
+                            let _=done.send(());
+                        }
                         Some(Message::Stop(revoked,done))=>{
                             if revoked{let _=manager.sweep(now(),true).await;}
                             futures_util::future::join_all(manager.live.drain().map(|(_,live)|live.close())).await;
@@ -521,14 +549,18 @@ impl Host {
         }
     }
     pub async fn stop(&self, reason: Shutdown) {
-        if matches!(reason, Shutdown::Stopped | Shutdown::Revoked) {
-            let (tx, rx) = oneshot::channel();
-            let _ = self
-                .tx
-                .send(Message::Stop(reason == Shutdown::Revoked, tx))
-                .await;
-            let _ = rx.await;
-        }
+        let (tx, rx) = oneshot::channel();
+        let message = match reason {
+            Shutdown::Stopped | Shutdown::Revoked => Message::Stop(reason == Shutdown::Revoked, tx),
+            // Another daemon took over the machine. Close the Chromium
+            // processes but keep the profiles and keep serving, because this
+            // daemon reconnects and may own the machine again.
+            Shutdown::Replaced => Message::Close(tx),
+            // The socket comes back, so runs keep their browsers.
+            Shutdown::Disconnected => return,
+        };
+        let _ = self.tx.send(message).await;
+        let _ = rx.await;
     }
 }
 pub(super) fn refuse(frame: &Value, reply: Reply) {
@@ -571,6 +603,35 @@ mod tests {
         assert!(!configured(&open));
         open.browser_origin = vec!["https://example.org/path".into()];
         assert!(!configured(&open));
+        assert_eq!(
+            parse_modes("shared-tab,private").unwrap(),
+            "private,shared-tab"
+        );
+        assert_eq!(parse_modes("shared-tab").unwrap(), "shared-tab");
+        assert!(parse_modes("public").is_err());
+        let mut both = cfg.clone();
+        both.allow_browser = Some("private,shared-tab".into());
+        assert_eq!(modes(&both), (true, true));
+        assert!(configured(&both));
+        both.allow_browser = Some("shared-tab".into());
+        assert_eq!(modes(&both), (false, true));
+        assert!(!configured(&both));
+        // The persisted config.json is read without clap's value parser.
+        for bad in [
+            "https://Example.com",
+            "https://example.com:443",
+            "https://user@example.com",
+            "https://example.com/",
+            "https://example.com/path",
+            "ftp://example.com",
+            "example.com",
+        ] {
+            let file = json!({"allow_browser":"private","browser_origin":["https://ok.org", bad]});
+            let loaded: ComputerConfig = serde_json::from_value(file).unwrap();
+            assert!(!configured(&loaded), "{bad}");
+        }
+        let file = json!({"allow_browser":"private","browser_origin":["https://ok.org","http://localhost:8080"]});
+        assert!(configured(&serde_json::from_value(file).unwrap()));
         assert!(separate(100, Some(101)));
         assert!(!separate(100, None));
         assert!(!separate(100, Some(100)));
@@ -640,6 +701,62 @@ mod tests {
         v["profile_id"] = json!("item1");
         v["generation"] = json!(3);
         assert_eq!(m.dispatch(v).await.unwrap_err().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn stop_by_shutdown_reason() {
+        for (reason, expected) in [
+            (Shutdown::Disconnected, None),
+            (Shutdown::Replaced, Some("close")),
+            (Shutdown::Stopped, Some("stop")),
+            (Shutdown::Revoked, Some("revoke")),
+        ] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let host = Host {
+                tx,
+                capability: json!({}),
+            };
+            let answer = tokio::spawn(async move {
+                let got = match rx.recv().await {
+                    Some(Message::Close(done)) => done.send(()).map(|_| "close"),
+                    Some(Message::Stop(true, done)) => done.send(()).map(|_| "revoke"),
+                    Some(Message::Stop(false, done)) => done.send(()).map(|_| "stop"),
+                    _ => return None,
+                };
+                got.ok()
+            });
+            timeout(Duration::from_secs(5), host.stop(reason))
+                .await
+                .unwrap();
+            drop(host);
+            assert_eq!(answer.await.unwrap(), expected, "{reason:?}");
+        }
+    }
+    #[tokio::test]
+    async fn close_live_keeps_profiles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = Manager {
+            root: tmp.path().into(),
+            chrome: "".into(),
+            side: "".into(),
+            config: Default::default(),
+            profiles: Default::default(),
+            live: Default::default(),
+            claims: Default::default(),
+        };
+        m.profiles.insert(
+            "kept".into(),
+            Profile {
+                last: now(),
+                generation: 1,
+                conversation: "c".into(),
+                ended: false,
+            },
+        );
+        fs::create_dir(m.root.join("kept")).unwrap();
+        m.close_live().await;
+        assert!(!m.profiles["kept"].ended);
+        assert!(m.root.join("kept").is_dir());
     }
 
     #[tokio::test(flavor = "multi_thread")]

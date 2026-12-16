@@ -8,6 +8,7 @@
 import type { BrowserHosts } from "@repo/services/browser/ports";
 import { browserRunHost } from "./browser-run-host.ts";
 import { machineHost } from "./machine-host.ts";
+import { sharedTabHost } from "./shared-tab-host.ts";
 import { vmHost } from "./vm-host.ts";
 
 export const browserHostsOf = (env: Env): BrowserHosts => ({
@@ -15,5 +16,6 @@ export const browserHostsOf = (env: Env): BrowserHosts => ({
     ? browserRunHost(env.BROWSER_RUN_CONVERSATION)
     : undefined,
   machine: env.MACHINE_RELAY ? machineHost(env) : undefined,
+  shared_tab: env.MACHINE_RELAY ? sharedTabHost(env) : undefined,
   vm: env.LINUX_VM ? vmHost(env) : undefined,
 });
