@@ -1646,6 +1646,7 @@ test("only a browser lease holder can address its display and hand-back clears b
   await core.message(socket, browserHello());
   expect(await core.browser.lease("p", "alice", START + 5000)).toBe(true);
   expect(await core.browser.lease("p", "bob", START + 5000)).toBe(false);
+  expect(await core.browser.holder("p")).toBe("alice");
   expect(
     (
       await core.clipboardGet({
@@ -1673,6 +1674,7 @@ test("only a browser lease holder can address its display and hand-back clears b
     text: "",
   });
   expect(await core.browser.held("p", "alice")).toBe(false);
+  expect(await core.browser.holder("p")).toBeNull();
   await answer(socket, idOf(clear), { ok: true });
   expect(await release).toBe(true);
 });

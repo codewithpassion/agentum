@@ -229,8 +229,10 @@ import {
 import {
   createDesktopRelease,
   createTakeoverLease,
+  type MachineBrowserHolder,
   type MachineBrowserLease,
   machineBrowserLease,
+  takeoverHolder,
 } from "@repo/services/machines/lease";
 import { createMachineRuntime } from "@repo/services/machines/runtime";
 import type { MachineRelayPort } from "@repo/services/machines/types";
@@ -462,6 +464,8 @@ export interface Infra {
   blobs: Blobs;
   /** Drives the agents' browser: Browser Run in the app. Without it, browser tools answer "unavailable". */
   browserDriver?: BrowserDriver;
+  /** Who holds a machine browser's display, so only that member hands it back. */
+  browserHolder?: MachineBrowserHolder;
   /** The process that owns a live browser, per backend (BC.5 to BC.8). A backend without one answers `offline`. */
   browserHosts?: BrowserHosts;
   browserLease?: MachineBrowserLease;
@@ -869,6 +873,10 @@ const composeBrowser = ({
     browserStates,
   };
 };
+
+/** Who may close a held browser takeover, when the deployment has machine browsers. */
+const holderOf = (db: Database, port?: MachineBrowserHolder) =>
+  port && takeoverHolder(db, port);
 
 export const composeWith = ({
   db,
@@ -1326,6 +1334,7 @@ export const composeWith = ({
     runs,
     runTokenKey: infra.runTokenKey,
     secrets,
+    takeoverHolder: holderOf(db, infra.browserHolder),
   });
   const artifactEndpoints = createArtifactEndpointsService({
     atomic: infra.atomic,
@@ -1873,6 +1882,10 @@ export const compose = (
       atomic: d1Atomic(db),
       blobs: r2Blobs(env.FILES),
       browserDriver: browserRunDriver(env.BROWSER),
+      browserHolder: (machineId, profileId) =>
+        env.MACHINE_RELAY.get(
+          env.MACHINE_RELAY.idFromName(machineId)
+        ).browserHolder(profileId),
       browserHosts: browserHostsOf(env as Env),
       browserLease: (machineId, profileId, userId, expiresAt) =>
         env.MACHINE_RELAY.get(

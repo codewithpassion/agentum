@@ -21,9 +21,10 @@ export interface TakeoverLease {
  * backed by the machine's relay; a browser target is BC.5's.
  * `take` gives the desktop to the person, and refuses with a conflict when the
  * computer has no desktop or is still clearing another person's clipboard.
- * `release` lets go of whichever person holds it, because a takeover closes by
- * hand-back, cancel, expiry or the run ending, and the person who hands back
- * need not be the one who took control. Releasing a desktop nobody holds does
+ * `release` lets go of whichever person holds it, because a takeover also
+ * closes by expiry or the run ending. A member's hand-back or cancel of a
+ * browser takeover is checked first: requests refuses it from anyone but the
+ * holder (see `takeoverHolder`). Releasing a desktop nobody holds does
  * nothing, so a close that is reported twice is harmless.
  */
 export const createTakeoverLease = (
@@ -99,6 +100,41 @@ export const createDesktopRelease = ({
     await relay.releaseDesktop(agent.machineId, { agentId, runId });
   },
 });
+
+/** Who holds a machine browser's display, or null when nobody does. */
+export type MachineBrowserHolder = (
+  machineId: string,
+  profileId: string
+) => Promise<string | null>;
+
+/**
+ * The member holding a takeover's lease, for the targets whose hand-back only
+ * that member may give: a machine browser. Other targets answer null, so any
+ * member may close them as before.
+ */
+export function takeoverHolder(db: Database, port: MachineBrowserHolder) {
+  return async (target: TakeoverTarget): Promise<string | null> => {
+    if (target.kind !== "browser" || target.backend !== "machine") {
+      return null;
+    }
+    const [state] = await db
+      .select({
+        machineId: browserStates.machineId,
+        profileId: browserStates.profileId,
+      })
+      .from(browserStates)
+      .where(
+        and(
+          eq(browserStates.conversationId, target.conversationId),
+          eq(browserStates.backend, "machine")
+        )
+      );
+    if (!(state?.machineId && state.profileId)) {
+      return null;
+    }
+    return await port(state.machineId, state.profileId);
+  };
+}
 
 export type MachineBrowserLease = (
   machineId: string,

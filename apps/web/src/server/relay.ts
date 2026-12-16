@@ -225,6 +225,9 @@ export class MachineRelay extends DurableObject<Env> {
   browserLease(profile: string, userId: string | null, expiresAt: number) {
     return this.#relay().computer.browser.lease(profile, userId, expiresAt);
   }
+  browserHolder(profile: string) {
+    return this.#relay().computer.browser.holder(profile);
+  }
   browserHeld(profile: string, userId: string) {
     return this.#relay().computer.browser.held(profile, userId);
   }
