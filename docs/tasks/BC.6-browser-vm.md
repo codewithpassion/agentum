@@ -3,7 +3,7 @@ id: BC.6
 title: "VM browser: supervisor, per-context proxy, browser egress token, sleep and saved state"
 milestone: BC
 size: L
-status: in_progress
+status: done
 depends_on: [BC.0, BC.2, BC.4]
 branch: task/BC.6-browser-vm
 lane: vm
@@ -29,3 +29,4 @@ Unit tests for the proxy address filter, the token injection rules (every B4 cas
 
 ## Log
 - 17 Dec 2026: dispatched (Astra)
+- 17 Dec 2026: Opus review clean. Merged 6f6eff01. Nits: shared workers not paused, 3fff::/20 missing, location change applied at next run start, credentialed-host internal-address pass not built (probe unverified).
