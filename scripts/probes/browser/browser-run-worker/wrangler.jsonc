@@ -1,0 +1,14 @@
+// The B1 Browser Run probe Worker. browser-run.ts runs it with
+// `wrangler dev --remote`, so it needs the Cloudflare account in
+// CLOUDFLARE_ACCOUNT_ID and no deploy. It has no D1, KV or secrets.
+{
+  "name": "agentum-bc0-browser-probe",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-10-19",
+  "compatibility_flags": ["nodejs_compat"],
+  "browser": { "binding": "BROWSER" },
+  "durable_objects": {
+    "bindings": [{ "name": "HOLDER", "class_name": "Holder" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Holder"] }]
+}
