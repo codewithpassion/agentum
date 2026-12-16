@@ -2,7 +2,7 @@
 !packages/db/package.json
 !packages/db/src/shared.ts
 !packages/protocol/package.json
-!packages/protocol/src/**
+!packages/protocol/src
 !packages/browser-engine/package.json
-!packages/browser-engine/src/**
-!apps/web/container/browser/**
+!packages/browser-engine/src
+!apps/web/container/browser

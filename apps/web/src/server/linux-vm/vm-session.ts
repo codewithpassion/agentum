@@ -88,6 +88,9 @@ export class VmSession extends DurableObject<Env> {
         ctx.exports.DirectoryBackupGateway,
         { binding: SNAPSHOT_BINDING, prefix: SNAPSHOT_PREFIX }
       ),
+      browserStates: () =>
+        compose(env, import.meta.env.DEV, (w) => ctx.waitUntil(w), ctx.exports)
+          .services.browserStates,
       container: vmContainer,
       deleteAlarm: () => ctx.storage.deleteAlarm(),
       files: new Files(container),
@@ -139,6 +142,10 @@ export class VmSession extends DurableObject<Env> {
   }
 
   // The calls below are RPC from the PiRun Durable Object, through `durable-vm.ts`.
+
+  browser(input: import("../../../container/browser/rpc.ts").BrowserCall) {
+    return this.#core.browser(input);
+  }
 
   checkpoint(...args: Parameters<LinuxVm["checkpoint"]>) {
     return this.#core.checkpoint(...args);

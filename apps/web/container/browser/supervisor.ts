@@ -29,6 +29,8 @@ interface Context {
   bind: ReturnType<typeof scopedTransport>["bind"];
   close: () => Promise<void>;
   engine: Engine;
+  exported: () => void;
+  needsExport: () => Promise<boolean>;
   origins: string[];
   restore: DriverCapabilities["restore"];
   saving: boolean;
@@ -75,6 +77,8 @@ async function create(scope: DriverScope) {
     bind: scoped.bind,
     close,
     engine,
+    exported: scoped.exported,
+    needsExport: scoped.needsExport,
     origins: [],
     restore: "fresh",
     saving: false,
@@ -106,10 +110,18 @@ async function open(input: Action, live?: Context): Promise<Body> {
       JSON.stringify(live.scope.allowedOrigins) !==
         JSON.stringify(input.scope.allowedOrigins))
   ) {
-    await live.close();
+    if (!input.resumeOnly) {
+      await live.close();
+    }
   } else if (live) {
+    if (live.scope.runId !== input.scope.runId) {
+      live.bind();
+    }
     live.scope = input.scope;
     return { opened: { resumed: true } };
+  }
+  if (input.resumeOnly) {
+    return {};
   }
   if (contexts.size >= capacity) {
     return {
@@ -168,7 +180,12 @@ async function dispatch(input: Action): Promise<Body> {
     ctx.saving = true;
     try {
       await ctx.engine.dismissIdleDialogs();
-      return { state: (await ctx.engine.exportState(ctx.origins)).state };
+      if (input.periodic && !(await ctx.needsExport())) {
+        return { saved: { reason: "unchanged", saved: false } };
+      }
+      const { state } = await ctx.engine.exportState(ctx.origins);
+      ctx.exported();
+      return { state };
     } finally {
       ctx.saving = false;
     }

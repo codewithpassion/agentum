@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import type { DriverScope } from "@repo/browser-engine";
+import type { BrowserStateStore } from "@repo/services/browser/browser-state";
 import {
   createVmCore,
   INSTALL_ENV,
@@ -75,9 +77,10 @@ const createFakeContainer = () => {
       return Promise.resolve({
         exitCode: Promise.resolve(container.answer(command)),
         stderr: null,
-        stdout: null,
+        stdout: container.output(command),
       });
     },
+    output: (_command: string[]) => null as ReadableStream<Uint8Array> | null,
     get running() {
       return running;
     },
@@ -151,29 +154,39 @@ const createFakeStorage = () => {
   return { map, storage };
 };
 
-const setup = (withNetwork = true) => {
+const setup = (withNetwork = true, browserStates?: () => BrowserStateStore) => {
   const clock = { now: 1_000_000 };
   const container = createFakeContainer();
   const network = createFakeNetwork();
   const { map, storage } = createFakeStorage();
   const backups = createFakeBackups();
-  const core = createVmCore({
-    backups: backups.backups,
+  const restart = () =>
+    createVmCore({
+      backups: backups.backups,
+      browserStates,
+      container,
+      deleteAlarm: () => Promise.resolve(),
+      files: createFakeFiles(),
+      idleMs: IDLE_MS,
+      label: LABEL,
+      ...(withNetwork ? { network: network.network } : {}),
+      now: () => clock.now,
+      setAlarm: () => Promise.resolve(),
+      sleep: (ms) => {
+        clock.now += ms;
+        return Promise.resolve();
+      },
+      storage,
+    });
+  return {
+    backups: backups.hooks,
+    clock,
     container,
-    deleteAlarm: () => Promise.resolve(),
-    files: createFakeFiles(),
-    idleMs: IDLE_MS,
-    label: LABEL,
-    ...(withNetwork ? { network: network.network } : {}),
-    now: () => clock.now,
-    setAlarm: () => Promise.resolve(),
-    sleep: (ms) => {
-      clock.now += ms;
-      return Promise.resolve();
-    },
-    storage,
-  });
-  return { backups: backups.hooks, container, core, network, storage: map };
+    core: restart(),
+    network,
+    restart,
+    storage: map,
+  };
 };
 
 const input = (
@@ -483,17 +496,102 @@ describe("createVmCore: egress across sleep, wake and exec", () => {
     });
   });
 
-  test("an intercept that throws inside start does not fail exec, and warns with the message only", async () => {
+  test("an intercept that throws inside start fails closed", async () => {
     const env = setup();
     await env.core.setEgress(EGRESS);
     await env.core.sleepNow();
     env.network.hooks.fail = new Error("intercept is down");
-    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
-
-    const result = await env.core.exec(input("true"));
-
-    expect(result.exitCode).toBe(0);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]?.join(" ")).toContain("intercept is down");
+    await expect(env.core.exec(input("true"))).rejects.toThrow(
+      "intercept is down"
+    );
   });
+});
+
+const scope: DriverScope = {
+  ...RUN,
+  allowedOrigins: [],
+  backend: "vm",
+  conversationId: "conversation",
+  generation: 1,
+  grantEpoch: 0,
+  location: "vm",
+  machineId: null,
+  mode: "private",
+  profileId: null,
+  stateId: "state",
+};
+const browserEgress = { ...EGRESS, requireToken: true };
+const stdout = (body: unknown) =>
+  Response.json({ data: JSON.stringify(body) }).body;
+
+test("browser token rotates on eviction, preserves the shell token and is dropped on release", async () => {
+  const env = setup();
+  env.container.output = () => stdout({ restore: "fresh" });
+  await env.core.setEgress(browserEgress);
+  const action = { op: "capabilities", scope } as const;
+  await env.core.browser(action);
+  const registered = () => env.network.calls.at(-1)?.props.runs[0];
+  const first = registered()?.browser?.hash;
+  expect(first).toHaveLength(64);
+  await env.core.browser(action);
+  expect(registered()?.browser?.hash).toBe(first);
+  const after = env.restart();
+  await after.wake();
+  await after.browser(action);
+  expect(registered()?.browser?.hash).toHaveLength(64);
+  expect(registered()?.browser?.hash).not.toBe(first);
+  expect(registered()?.tokenHash).toBe(EGRESS.tokenHash);
+  await after.releaseEgress(RUN.runId);
+  expect(registered()).toBeUndefined();
+  await expect(after.browser(action)).rejects.toThrow();
+});
+
+test("switching away from the VM re-registers the existing hosts without token enforcement", async () => {
+  const env = setup();
+  await env.core.setEgress(browserEgress);
+  expect(env.network.calls.at(-1)?.props.requireToken).toBe(true);
+  await env.core.setEgress(EGRESS);
+  expect(env.network.calls.at(-1)?.props.requireToken).toBeFalsy();
+  await expect(env.core.browser({ op: "open", scope })).rejects.toThrow();
+});
+
+test("browser exports do not reset the idle timer and all contexts save before sleep", async () => {
+  const save = mock(() => Promise.resolve({ saved: true, version: 1 }));
+  const store = {
+    current: () => Promise.resolve({ generation: 1, id: "state" }),
+    load: () => Promise.resolve({ kind: "none" }),
+    origins: () => Promise.resolve([]),
+    save,
+  } as unknown as BrowserStateStore;
+  const env = setup(true, () => store);
+  const other = { ...scope, conversationId: "other" };
+  env.container.output = () => stdout({ opened: { resumed: false } });
+  await env.core.setEgress(browserEgress);
+  await env.core.browser({ op: "open", scope });
+  await env.core.browser({ op: "open", scope: other });
+  env.container.output = () => stdout({ state: { format: 1 } });
+  env.clock.now += IDLE_MS - 1;
+  await env.core.alarm();
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(env.container.running).toBe(true);
+  env.clock.now += 1;
+  await env.core.alarm();
+  expect(save).toHaveBeenCalledTimes(4);
+  expect(env.container.destroyed).toEqual(["idle"]);
+  const calls = await Promise.all(
+    env.container.calls
+      .filter((c) => c.options?.stdin)
+      .map(
+        (c) => new Response(c.options?.stdin).json() as Promise<{ op: string }>
+      )
+  );
+  expect(calls.map((c) => c.op)).toEqual([
+    "open",
+    "open",
+    "save",
+    "save",
+    "save",
+    "save",
+    "sleep",
+  ]);
 });

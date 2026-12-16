@@ -44,6 +44,24 @@ export function scopedTransport(
   const documents = new Map<string, DocumentInfo>();
   const requests = new Map<string, DocumentInfo>();
   const pages = new Set<string>();
+  let dirty = true;
+  let lastExport = 0;
+  let cookies = "";
+  // DOMStorage reports localStorage changes. Cookie writes (including
+  // document.cookie) are sampled, and IndexedDB gets a full periodic export.
+  async function needsExport() {
+    if (dirty || Date.now() - lastExport >= 120_000) {
+      return true;
+    }
+    const snapshot = await browser.send("Storage.getCookies", {
+      browserContextId,
+    });
+    return cookies !== JSON.stringify(snapshot.cookies);
+  }
+  function exported() {
+    lastExport = Date.now();
+    dirty = false;
+  }
   let claim: Claim | undefined;
   let approved: string | undefined;
   let nav: Navigation | undefined;
@@ -71,9 +89,13 @@ export function scopedTransport(
     } else if (p.redirectedRequestId || nav.url !== url.href) {
       return false;
     }
+    if (new URL(nav.url).origin !== url.origin) {
+      nav = undefined;
+      return false;
+    }
     nav.previous = String(p.requestId);
     nav.network = String(p.networkId);
-    return new URL(nav.url).host === url.host;
+    return true;
   }
   function paused(event: CdpEvent, session: string) {
     const p = event.params;
@@ -114,6 +136,13 @@ export function scopedTransport(
   }
   const continuations = new Map<string, ReturnType<typeof authorizeHeaders>>();
   function track(method: string, p: Json, session: string) {
+    if (
+      method.startsWith("DOMStorage.") ||
+      method === "Page.frameNavigated" ||
+      method === "Page.navigatedWithinDocument"
+    ) {
+      dirty = true;
+    }
     if (method === "Page.frameNavigated") {
       const frame = p.frame as Json;
       documents.set(String(frame.id), {
@@ -245,7 +274,14 @@ export function scopedTransport(
         return {};
       }
       if (contextMethods.has(method)) {
-        return await browser.send(method, { ...params, browserContextId });
+        const answer = await browser.send(method, {
+          ...params,
+          browserContextId,
+        });
+        if (method === "Storage.getCookies") {
+          cookies = JSON.stringify(answer.cookies);
+        }
+        return answer;
       }
       if (session && !sessions.has(session)) {
         throw new Error("Detached session");
@@ -255,6 +291,7 @@ export function scopedTransport(
         method === "Runtime.runIfWaitingForDebugger" &&
         pages.has(session)
       ) {
+        await browser.send("DOMStorage.enable", {}, session);
         await browser.send(
           "Network.setBypassServiceWorker",
           { bypass: true },
@@ -299,6 +336,8 @@ export function scopedTransport(
       approved = url;
       nav = undefined;
     },
+    exported,
+    needsExport,
     off,
     transport,
   };

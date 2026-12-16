@@ -22,6 +22,8 @@ export interface Reply {
 export type RequestBody =
   | (BrowserCall & {
       claim?: Claim;
+      periodic?: boolean;
+      resumeOnly?: boolean;
       state?: SavedBrowserState;
       origins?: string[];
     })

@@ -8,6 +8,7 @@ import type { Database } from "@repo/db";
 import type { Atomic, Statement } from "@repo/db/atomic";
 import type { BrowserStateKey, BrowserStateRow } from "@repo/db/browser";
 import {
+  findBrowserState,
   findBrowserStateVersion,
   nextBrowserStateVersion,
 } from "@repo/db/browser";
@@ -100,8 +101,12 @@ export interface SweepCounts {
 export interface BrowserStateStore {
   /** Adds origins first visited to `origins_enc`, bounded to MAX_SAVED_ORIGINS. */
   addOrigins: (stateId: string, origins: readonly string[]) => Promise<void>;
+  /** Background host checkpoints must never extend TTL or recreate forgotten rows. */
+  current: (key: BrowserStateKey) => Promise<BrowserStateRow | null>;
+  /** The host crashed or failed before it could hand the store an export. */
+  degrade: (row: BrowserStateRow) => Promise<void>;
   /** Bumps the generation and deletes every version and object at once. */
-  forget: (key: BrowserStateKey) => Promise<void>;
+  forget: (key: BrowserStateKey, generation?: number) => Promise<void>;
   /** Tries current, then previous; never reads pending or revoked versions. Refuses an expired row. */
   load: (row: BrowserStateRow) => Promise<LoadStateResult>;
   /** The row for a key, created on the first call with location and mode pinned. Extends `expires_at`. */
@@ -422,25 +427,28 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
     return saved;
   };
 
+  const degrade = async (row: BrowserStateRow) => {
+    // A slow failure must not undo a newer successful checkpoint.
+    await db
+      .update(states)
+      .set({ durabilityDegradedAt: now() })
+      .where(
+        and(
+          live(row, now()),
+          row.currentVersion === null
+            ? isNull(states.currentVersion)
+            : eq(states.currentVersion, row.currentVersion)
+        )
+      )
+      .catch(() => undefined);
+  };
   const save: BrowserStateStore["save"] = async (snapshot, state) => {
     let row: BrowserStateRow | undefined;
     const failed = async (
       reason: "failed" | "too_large"
     ): Promise<SaveStateResult> => {
       if (row) {
-        // A slow failure must not undo a newer successful checkpoint.
-        await db
-          .update(states)
-          .set({ durabilityDegradedAt: now() })
-          .where(
-            and(
-              live(row, now()),
-              row.currentVersion === null
-                ? isNull(states.currentVersion)
-                : eq(states.currentVersion, row.currentVersion)
-            )
-          )
-          .catch(() => undefined);
+        await degrade(row);
       }
       return { reason, saved: false };
     };
@@ -546,9 +554,11 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
 
   return {
     addOrigins,
-    forget: async (key) => {
+    current: (key) => findBrowserState(db, key, now()),
+    degrade,
+    forget: async (key, generation) => {
       const [row] = await db.select().from(states).where(matches(key));
-      if (row) {
+      if (row && (generation === undefined || generation === row.generation)) {
         await remove(row);
       }
     },

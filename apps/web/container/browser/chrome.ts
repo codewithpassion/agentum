@@ -14,7 +14,8 @@ const home = "/home/agentum-browser";
 const user = "agentum-browser";
 const env = { HOME: home, PATH: "/usr/local/bin:/usr/bin:/bin" };
 const identity = {
-  env: env as NodeJS.ProcessEnv,
+  // Worker type generation augments ProcessEnv. The VM never inherits Worker bindings.
+  env: env as unknown as NodeJS.ProcessEnv,
   gid: Number(execFileSync("/usr/bin/id", ["-g", user])),
   uid: Number(execFileSync("/usr/bin/id", ["-u", user])),
 };
