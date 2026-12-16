@@ -12,6 +12,8 @@ executor: codex
 
 Spec: `docs/v4/browser-control.md`, sections "One service, one engine, four hosts" (items 2, 3, 6, 7), "Tool contract" (Refs, Dialogs, Events and media, Result caps, Legacy names), "Destination policy" ("Every host"), and "Saved browser state" (Format, Export and restore). It wins over anything else, except the overrides below.
 
+- Probe override (BC.0, `docs/reviews/browser-probes.md`): on Browser Run (Chrome 159) a popup's first request leaves before a `Fetch` enabled on the popup's own session applies. Enable `Fetch` with the policy patterns on the browser-wide connection so it pauses requests of every target, and keep per-target handling for everything else. Verify on the pinned local Chromium too.
+
 ## Scope
 Fill `packages/browser-engine` (skeleton from BC.1). It imports only `@repo/protocol` and its own files; no Playwright library at runtime.
 

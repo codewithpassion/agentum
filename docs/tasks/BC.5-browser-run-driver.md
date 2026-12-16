@@ -15,6 +15,8 @@ Spec: `docs/v4/browser-control.md`, sections "One service, one engine, four host
 - Live View uses `mode: "full"`, not `tab`.
 - During a takeover the new-destination rule and the Fetch policy for top-level navigations are suspended for the member's own hops (SSO), while the allowlist and private-address checks stay live. Visited origins from the takeover are added on hand back. sessionStorage is lost on hand back; say so in `browser_capabilities`.
 
+Probe findings (BC.0): a Live View link gives full control while it lives, not a view-only stream; show it only to the claiming member and close the session on hand back. The Durable Object hold across 10 minutes is unverified until deployed.
+
 ## Scope
 - The Durable Object class from BC.1 hosting the engine over `env.BROWSER.connectSession`, acquire with `keepAlive` 20 minutes and Guardrails from the conversation's allowlist, persisted `sessionId`, generation, dirty flag, last call and checkpoint times, the save schedule, quota errors as `busy`.
 - The browser service: checks (rule 5), session keys and generation fencing (rule 6), run boundaries on both `runs.onEvent` and `events.onAppend` (rule 7), peers (rule 8), audit rows without `currentUrl`, the driver registry choosing Browser Run, VM or machine by `browserLocation` (VM and machine drivers answer `offline` until BC.6 and BC.7 land). Replaces the old `browser-run.ts` path for the MCP tools; artifact testing and PDF export keep their own browsers.

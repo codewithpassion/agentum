@@ -3,7 +3,7 @@ id: BC.0
 title: "Browser control B1: probes that settle the fallback table"
 milestone: BC
 size: M
-status: in_progress
+status: done
 depends_on: []
 branch: task/BC.0-browser-probes
 lane: probes
@@ -26,3 +26,4 @@ Every probe script runs or prints a clear `unverified: <reason>`. `docs/reviews/
 
 ## Log
 - 16 Dec 2026: dispatched (Opus)
+- 16 Dec 2026: merged 083982d9. 13 pass, 1 fail (popup Fetch on Browser Run), 4 unverified.
