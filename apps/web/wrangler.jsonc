@@ -4,6 +4,11 @@
   "compatibility_date": "2026-08-19",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "main": "src/server.ts",
+  // Per invocation, for every Worker and Durable Object in this script.
+  // Browser Run encodes a GIF in the BrowserRunConversation object: 30
+  // RGB332 frames at 800x600 measured 313 ms CPU locally. The cap is the
+  // paid-plan default, stated so a later raise is a visible decision.
+  "limits": { "cpu_ms": 30000 },
   "observability": { "enabled": true },
   "durable_objects": {
     "bindings": [

@@ -23,6 +23,12 @@ popup says so.
   debugging bar, when the tab closes or is replaced, and when Agentum ends it.
 - `new_tab` and `close_tab` answer `unsupported`. A popup the page opens
   stays yours and is never attached.
+- Approved library uploads use `DOM.setFileInputFiles`. The daemon keeps
+  the staged file until the document changes or the grant ends so Chrome
+  can read it when the form is submitted.
+- `fill_secret` requires an approved, in-scope env secret and an HTTPS page
+  on its allowed host list. Screenshots and recordings of that document
+  are blocked once filling begins.
 - Downloads are blocked in two places. Responses that would download, such as
   `content-disposition: attachment` or a type Chrome cannot show, fail at the
   Response stage. A click or Enter on an `a[download]` link is refused, and

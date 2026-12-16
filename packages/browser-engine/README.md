@@ -22,7 +22,8 @@ Worker, a sidecar or a browser extension.
 | `state-format.ts` | `SavedBrowserState`, the format each driver exports and restores | BC.1, final |
 | `engine.ts` | `createEngine(transport, deps)`. Command queue, deadlines and dialogs | BC.2, with BC.9 for the remaining tools |
 | `controller.ts`, `tab.ts` | Recursive auto-attach, document lifetimes, browser-wide interception | BC.2 |
-| `actions.ts`, `references.ts`, `feeds.ts` | Input dispatch, AX, console and network | BC.2 |
+| `actions.ts`, `interactions.ts`, `references.ts`, `feeds.ts` | Input dispatch, AX, evaluation, waits and diagnostics | BC.2, BC.9 |
+| `gif.ts`, `redact.ts` | Viewport recording and text redaction | BC.9 |
 | `storage.ts`, `world.ts`, `codec.ts` | Storage caps, origin visits and isolated-world serialization | BC.2 |
 | `api.ts`, `index.ts`, `index.d.ts` | Shared contracts, runtime entry and DOM-free type entry for hosts | BC.2 |
 
@@ -45,13 +46,26 @@ alarm before exporting. The next command reports any idle dismissal. Call
 `close()` to detach. After `onUncontrolled`, discard the connection and
 restore into a fresh browser. Never retry an uncertain mutation automatically.
 
+### Uploads and sensitive documents
+
+A host with a file system supplies `files.stage` and `files.remove`. Chromium
+reads the file when a form submits. The engine therefore keeps it until a
+new document commits, the target closes, or the engine loses control.
+Remote uploads send 256 KiB chunks to an isolated world. Both paths check
+the digest before touching the target.
+
+The engine remembers secret values for text redaction across runs. A fill
+marks the loader sensitive and invalidates any recording before the CDP
+call carries the value. This survives a lost reply, hash navigation, and
+history restoring that loader. Close the session on evaluation timeout.
+
 ## Checks
 
 `bun test` and `bun run typecheck` in this folder. Turbo runs both from the
 root.
 
 
-The local conformance test needs Linux Chrome for Testing revision 1248
+The local conformance test needs OpenSSL for a disposable HTTPS fixture and Linux Chrome for Testing revision 1248
 (`bunx playwright install chromium` in `apps/web`), or set `CHROMIUM_PATH`
 to the executable. The test skips when the executable is absent. Only the
 local test launcher disables the sandbox. It uses disposable profiles and

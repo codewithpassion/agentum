@@ -16,7 +16,7 @@ import {
   listBrowserStatesClaimedBy,
   listConversationBrowserStates,
 } from "@repo/db/browser";
-import { browserStates } from "@repo/db/schema/browser";
+import { browserIntents, browserStates } from "@repo/db/schema/browser";
 import { runRequests } from "@repo/db/schema/requests";
 import { runs } from "@repo/db/schema/runs";
 import { sessions } from "@repo/db/schema/sessions";
@@ -58,8 +58,13 @@ import {
   type DriverRegistry,
 } from "./drivers/registry.ts";
 import type { BrowserGate } from "./gate.ts";
+import { allowlistOrigins } from "./grants.ts";
 import { type BrowserIntents, browserIntentDigest } from "./intents.ts";
-import { unsupported } from "./not-implemented.ts";
+import {
+  type BrowserMaterialDeps,
+  MaterialDenied,
+  material,
+} from "./material.ts";
 import type {
   BrowserConversationKey,
   BrowserHosts,
@@ -67,7 +72,7 @@ import type {
 } from "./ports.ts";
 import { type BrowserSettings, browserSettingsOf } from "./settings.ts";
 
-export interface BrowserSessionsDeps {
+export interface BrowserSessionsDeps extends BrowserMaterialDeps {
   atomic: Atomic;
   captures: BrowserCaptures;
   clock: Pick<Clock, "now">;
@@ -706,7 +711,7 @@ export const createBrowserSessions = (
       limits: {
         maxGifMs: BROWSER_LIMITS.maxGifMs,
         maxScreenshotBytes: BROWSER_LIMITS.maxScreenshotBytes,
-        maxTabs: BROWSER_LIMITS.maxTabs,
+        maxTabs: backend === "shared_tab" ? 1 : BROWSER_LIMITS.maxTabs,
         maxUploadBytes: BROWSER_LIMITS.maxUploadBytes,
       },
       location: settings.location,
@@ -757,7 +762,7 @@ export const createBrowserSessions = (
     { backend, run }: Checked,
     tool: BrowserToolName,
     input: unknown
-  ): Promise<(() => Promise<void>) | null> => {
+  ): Promise<((command: EngineCommand) => Promise<string>) | null> => {
     const toolKey = browserToolKey(tool);
     let grantEpoch: number | null = null;
     if (backend === "shared_tab") {
@@ -769,25 +774,41 @@ export const createBrowserSessions = (
       });
       grantEpoch = row?.grantEpoch ? row.grantEpoch : null;
     }
+    const { binding } = await material(deps, run, tool, input);
     const query = {
       grantEpoch,
-      input,
+      input: binding,
       runId: run.id,
       toolKey,
       workspaceId: run.workspaceId,
     };
     // Atomic and single-use: a call that lost the intent to another fails closed.
-    const consume = async () => {
-      if (!(await intents.consume(query))) {
+    const consume = async (command: EngineCommand) => {
+      if (backend === "shared_tab" && grantEpoch !== command.scope.grantEpoch) {
         throw new Refused(DENIED_NO_INTENT, "no_intent");
       }
+      const current = await material(deps, run, tool, input, true);
+      if (JSON.stringify(binding) !== JSON.stringify(current.binding)) {
+        throw new Refused(DENIED_NO_INTENT, "no_intent");
+      }
+      if (current.secret) {
+        command.secret = current.secret;
+      }
+      if (current.upload) {
+        command.upload = current.upload;
+      }
+      const consumed = await intents.consume(query);
+      if (!consumed) {
+        throw new Refused(DENIED_NO_INTENT, "no_intent");
+      }
+      return consumed.intentId;
     };
     if (await intents.hasLive(query)) {
       return consume;
     }
     // A retry while a person is asked waits on the same request, so one
     // approval never stages intents for several calls.
-    const waiting = await pendingStaged(run, toolKey, input, grantEpoch);
+    const waiting = await pendingStaged(run, toolKey, binding, grantEpoch);
     if (waiting) {
       throw new Refused(
         refusal("approval_required", APPROVAL_MESSAGE, {
@@ -976,7 +997,7 @@ export const createBrowserSessions = (
     checked: Checked,
     tool: Exclude<BrowserToolName, "browser_capabilities">,
     input: unknown
-  ): Promise<(() => Promise<void>) | null> => {
+  ): Promise<((command: EngineCommand) => Promise<string>) | null> => {
     const spec = browserToolSpec(tool);
     if (
       !spec.inputRules &&
@@ -992,8 +1013,8 @@ export const createBrowserSessions = (
     const target = isNavigation(tool)
       ? originOf((input as { url?: unknown }).url)
       : null;
-    return async () => {
-      await consume();
+    return async (command) => {
+      const intentId = await consume(command);
       if (target) {
         await intents.consumeOrigin({
           origin: target,
@@ -1001,6 +1022,7 @@ export const createBrowserSessions = (
           workspaceId: checked.run.workspaceId,
         });
       }
+      return intentId;
     };
   };
 
@@ -1067,10 +1089,6 @@ export const createBrowserSessions = (
         "unsupported"
       );
     }
-    // BC.9 resolves secrets and library files; until then they can't run.
-    if (tool === "browser_fill_secret" || tool === "browser_upload") {
-      throw new Refused(unsupported("BC.9"), "unsupported");
-    }
     const consumeIntent = await authorizeInput(principal, checked, tool, input);
     // The gate authorized this top-level navigation.
     const navigationAuthorized = consumeIntent !== null && isNavigation(tool);
@@ -1084,9 +1102,12 @@ export const createBrowserSessions = (
     });
     const row = await claim(opened, run.id, settings.machineId);
     const allowedOrigins =
-      backend === "browser_run"
-        ? (browserRunAllowedHosts(agentId, config) ?? [])
-        : [];
+      backend === "shared_tab"
+        ? allowlistOrigins(settings.allowedHosts)
+        : (browserRunAllowedHosts(agentId, config) ?? []);
+    if (settings.allowedHosts.length && !allowedOrigins.length) {
+      throw new Refused(DENIED_AGENT, "browser_off");
+    }
     const scope = scopeOf(row, run.id, allowedOrigins);
     const command = {
       deadlineMs: clock.now().getTime() + deadlineOf(tool),
@@ -1102,13 +1123,37 @@ export const createBrowserSessions = (
       },
       tool,
     } as EngineCommand;
+    let consumedId: string | undefined;
     const result = await execute(backend, scope, command, async () => {
       const fresh = await check(principal);
       if (JSON.stringify(fresh.settings) !== JSON.stringify(settings)) {
         throw new Refused(DENIED_AGENT, "browser_off");
       }
-      await consumeIntent?.();
+      consumedId = await consumeIntent?.(command);
     });
+    if (tool === "browser_fill_secret" && result.outcome.ok && consumedId) {
+      const [approval] = await db
+        .select({ user: runRequests.answeredBy })
+        .from(browserIntents)
+        .innerJoin(runRequests, eq(browserIntents.requestId, runRequests.id))
+        .where(
+          and(
+            eq(browserIntents.id, consumedId),
+            eq(browserIntents.workspaceId, run.workspaceId)
+          )
+        )
+        .limit(1);
+      await db
+        .update(browserStates)
+        .set({ loginUserId: approval?.user ?? run.onBehalfOfUserId })
+        .where(
+          and(
+            eq(browserStates.id, row.id),
+            eq(browserStates.generation, row.generation),
+            eq(browserStates.claimRunId, run.id)
+          )
+        );
+    }
     return finish(principal, checked, row, result);
   };
 
@@ -1183,7 +1228,11 @@ export const createBrowserSessions = (
       if (!(error instanceof Refused || checked)) {
         throw error;
       }
-      answer = settle(error);
+      answer = settle(
+        error instanceof MaterialDenied
+          ? new Refused(refusal("denied", error.message), "gate_denied")
+          : error
+      );
       if (answer.reason && !checked && principal.kind === "run") {
         // Refused after the run loaded but before the settings did.
         const run = await loadRun(db, principal.runId, principal.workspaceId);

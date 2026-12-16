@@ -77,6 +77,7 @@ export interface HostOptions {
   epoch: number;
   onEnded: (reason: GrantEndReason) => void;
   origins: ReadonlySet<string>;
+  removeUpload: (path: string) => void;
   tabId: number;
 }
 
@@ -84,6 +85,7 @@ export class SharedTabHost {
   private readonly engine: Engine;
   private readonly transport: DebuggerTransport;
   private readonly epoch: number;
+  private readonly removeUpload: HostOptions["removeUpload"];
   private readonly uploads = new WeakMap<Uint8Array, string>();
   private acting = 0;
 
@@ -115,15 +117,21 @@ export class SharedTabHost {
   private constructor(transport: DebuggerTransport, options: HostOptions) {
     this.transport = transport;
     this.epoch = options.epoch;
+    this.removeUpload = options.removeUpload;
     this.engine = createEngine(transport, {
       clock: { now: () => Date.now() },
       destination: (origin, kind) =>
         destinationVerdict(origin, kind, options.origins, this.acting > 0),
       files: {
         // The daemon stages the file; the command carries its path.
-        remove: () => Promise.resolve(),
+        remove: (path) => {
+          this.removeUpload(path);
+          return Promise.resolve();
+        },
         stage: (bytes) => {
           const path = this.uploads.get(bytes);
+          // Once staged, the engine owns cleanup on failure or navigation.
+          this.uploads.delete(bytes);
           return path
             ? Promise.resolve(path)
             : Promise.reject(new Error("no staged upload for this command"));
@@ -180,9 +188,16 @@ export class SharedTabHost {
     let result: EngineResult;
     try {
       this.transport.takeRefusal();
-      result = await this.engine.execute(engineCommand);
+      result = await this.engine.execute(
+        engineCommand,
+        command.navigationPolicy
+      );
     } finally {
       this.acting -= 1;
+      // A stale ref or rejected command may never reach files.stage.
+      if (command.upload && upload && this.uploads.delete(upload.bytes)) {
+        this.removeUpload(command.upload.path);
+      }
     }
     const refusal = this.transport.takeRefusal();
     if (refusal && !result.outcome.ok) {

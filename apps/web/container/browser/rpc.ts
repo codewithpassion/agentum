@@ -5,16 +5,18 @@ import type {
   DriverScope,
   EngineCommand,
   EngineResult,
+  NavigationPolicy,
   SavedBrowserState,
 } from "@repo/browser-engine";
 import type { BrowserError } from "@repo/protocol/browser";
 import type { Claim } from "./policy.ts";
 export type BrowserCall = { scope: DriverScope } & (
   | { op: "open" | "release" | "save" | "end" | "capabilities" }
-  | { op: "execute"; command: EngineCommand }
+  | { op: "execute"; command: EngineCommand; policy?: NavigationPolicy }
 );
 export interface Reply {
   opened?: DriverOpened | BrowserError;
+  recording?: boolean;
   restore?: DriverCapabilities["restore"];
   result?: EngineResult;
   saved?: DriverSaveOutcome;

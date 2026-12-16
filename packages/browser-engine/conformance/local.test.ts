@@ -94,6 +94,14 @@ function launch() {
       await done;
       await globalThis.Bun.$`rm -rf ${profile}`.quiet();
     },
+    files: {
+      remove: (path: string) => globalThis.Bun.file(path).delete(),
+      async stage(bytes: Uint8Array) {
+        const path = `${globalThis.Bun.env.TMPDIR ?? "/tmp"}/${crypto.randomUUID()}.txt`;
+        await globalThis.Bun.write(path, bytes);
+        return path;
+      },
+    },
     transport,
   };
 }

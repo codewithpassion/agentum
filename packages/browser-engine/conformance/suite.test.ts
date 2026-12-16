@@ -1,4 +1,5 @@
 // biome-ignore-all lint/suspicious/noMisplacedAssertion: shared test body invoked by each host test
+
 import { expect } from "bun:test";
 import { browserResultSchemas } from "@repo/protocol/browser";
 import type { SavedBrowserState } from "../src/index.ts";
@@ -7,6 +8,7 @@ import {
   createEngine,
   type EngineToolCall,
 } from "../src/index.ts";
+import { type Call, fixture, tools } from "./tools.test.ts";
 
 const login = (restoring: boolean) => `<script>
 (async()=>{
@@ -33,16 +35,53 @@ const form = `<title>Form</title><input aria-label="Account"><button onclick="do
 <script>console.log("ready")</script>`;
 
 type Launch = () => Promise<{
+  files?: import("../src/index.ts").EngineDeps["files"];
   transport: CdpTransport;
   dispose: () => Promise<void>;
 }>;
 export async function runConformance(launch: Launch) {
+  let digest = "";
+  const cert = globalThis.Bun.spawnSync([
+    "openssl",
+    "req",
+    "-x509",
+    "-newkey",
+    "rsa:2048",
+    "-nodes",
+    "-subj",
+    "/CN=127.0.0.1",
+    "-keyout",
+    "/dev/stdout",
+    "-out",
+    "/dev/stdout",
+  ]);
+  const pem = cert.stdout.toString();
+  const tls = globalThis.Bun.serve({
+    fetch: () =>
+      new Response(fixture, { headers: { "Content-Type": "text/html" } }),
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { cert: pem, key: pem },
+  });
   let restoring = false;
   const hits: string[] = [];
   const server = globalThis.Bun.serve({
     async fetch(request): Promise<Response> {
       const path = new URL(request.url).pathname;
       hits.push(path);
+      if (path === "/submit" && request.method === "POST") {
+        const file = (await request.formData()).get("file");
+        if (file instanceof Blob) {
+          digest = new globalThis.Bun.CryptoHasher("sha256")
+            .update(await file.arrayBuffer())
+            .digest("hex");
+        }
+      }
+      if (path === "/download") {
+        return new Response("file", {
+          headers: { "Content-Disposition": "attachment" },
+        });
+      }
       if (path === "/redirect") {
         return Response.redirect(`${other}/blocked`);
       }
@@ -57,6 +96,7 @@ export async function runConformance(launch: Launch) {
         "/login": login(restoring),
         "/popup": `<button onclick="window.open('${other}/blocked')">Open</button>`,
         "/script-redirect": `<img src="/slow"><script>location.replace("/after")</script>`,
+        "/tools": fixture,
       };
       return new Response(pages[path] ?? form, {
         headers: { "Content-Type": "text/html" },
@@ -79,6 +119,9 @@ export async function runConformance(launch: Launch) {
   ];
   const configured = async () => {
     const browser = await launch();
+    await browser.transport.send("Security.setIgnoreCertificateErrors", {
+      ignore: true,
+    });
     const commands: string[] = [];
     const sent = new Map<string, string[]>();
     const sessions = new Map<string, string>();
@@ -120,10 +163,11 @@ export async function runConformance(launch: Launch) {
           decisions.push(kind);
           return deny && origin === other ? "approval" : "allow";
         },
+        files: browser.files,
         id: () => crypto.randomUUID(),
       }
     );
-    const call = (command: EngineToolCall, runId = "run", ms = 10_000) =>
+    const call = (command: Parameters<Call>[0], runId = "run", ms = 10_000) =>
       engine.execute({
         ...command,
         deadlineMs: Date.now() + ms,
@@ -356,6 +400,76 @@ export async function runConformance(launch: Launch) {
         })
       ).toMatchObject({ ok: true });
       expect(engine.controlled()).toBe(true);
+      await tools(call, base, `https://127.0.0.1:${tls.port}/`, () => digest);
+      // An approved new origin covers the whole navigation, including a
+      // redirect within that origin, and nothing after the command.
+      const hop = globalThis.Bun.serve({
+        fetch: (request) =>
+          new URL(request.url).pathname === "/hop"
+            ? Response.redirect("/landed")
+            : new Response(form, { headers: { "Content-Type": "text/html" } }),
+        hostname: "127.0.0.1",
+        port: 0,
+      });
+      try {
+        const approvedOrigin = `http://127.0.0.1:${hop.port}`;
+        const policy = {
+          approvedOrigins: [approvedOrigin],
+          newDestinations: true,
+          visitedOrigins: [base],
+        };
+        const run = (url: string, approvedOrigins: string[]) =>
+          engine.execute(
+            {
+              deadlineMs: Date.now() + 10_000,
+              input: { url },
+              operationId: crypto.randomUUID(),
+              scope: {
+                backend: "browser_run",
+                conversationId: "test",
+                generation: 1,
+                grantEpoch: 0,
+                runId: "run",
+              },
+              tool: "browser_navigate",
+            },
+            { ...policy, approvedOrigins }
+          );
+        expect(
+          (await run(`${approvedOrigin}/hop`, [approvedOrigin])).outcome
+        ).toMatchObject({
+          ok: true,
+          origin: approvedOrigin,
+        });
+        expect((await run(`${base}/tools`, [])).outcome.ok).toBe(true);
+        const lateOrigin = `http://localhost:${hop.port}`;
+        expect((await run(`${lateOrigin}/hop`, [])).outcome).toMatchObject({
+          code: "approval_required",
+          origin: lateOrigin,
+        });
+        expect(
+          (
+            await engine.execute(
+              {
+                deadlineMs: Date.now() + 10_000,
+                input: {},
+                operationId: crypto.randomUUID(),
+                scope: {
+                  backend: "browser_run",
+                  conversationId: "test",
+                  generation: 1,
+                  grantEpoch: 0,
+                  runId: "run",
+                },
+                tool: "browser_tabs",
+              },
+              { ...policy, approvedOrigins: [], newDestinations: false }
+            )
+          ).outcome.ok
+        ).toBe(true);
+      } finally {
+        hop.stop(true);
+      }
       await navigate("/frame");
       const resume = commands.indexOf("iframe:Runtime.runIfWaitingForDebugger");
       expect(commands.slice(0, resume)).toContain(
@@ -367,6 +481,15 @@ export async function runConformance(launch: Launch) {
       expect(decisions).toContain("subresource");
       expect(early).toEqual([]);
       deny = true;
+      await navigate("/tools");
+      const jump = await call({
+        input: { expression: `location.href="${other}/blocked"` },
+        tool: "browser_evaluate",
+      });
+      expect(jump.outcome).toMatchObject({
+        code: "approval_required",
+        origin: other,
+      });
       await navigate("/popup");
       const popup = await call({
         input: { selector: "button" },
@@ -414,7 +537,8 @@ export async function runConformance(launch: Launch) {
         (await call({ input: {}, tool: "browser_new_tab" })).outcome
       ).toMatchObject({ code: "busy" });
       expect((await tabs()).tabs).toHaveLength(8);
-      expect((await engine.exportState([base])).state.origins).toHaveLength(1);
+      // One more since the approved redirect origin above was visited.
+      expect((await engine.exportState([base])).state.origins).toHaveLength(3);
     } finally {
       await first.close();
     }
@@ -430,10 +554,49 @@ export async function runConformance(launch: Launch) {
           (t) => t.current && t.title === "42/7/yes/login=yes"
         )
       );
+      const { call, engine } = fresh;
+      await fresh.ok({ input: { url: base }, tool: "browser_new_tab" });
+      // The timer fires with no operation in progress, before the next run arrives.
+      expect(
+        (
+          await call({
+            input: { expression: "setTimeout(()=>alert('between runs'),300)" },
+            tool: "browser_evaluate",
+          })
+        ).outcome.ok
+      ).toBe(true);
+      await eventually(async () => {
+        const { outcome } = await call(
+          { input: { action: "inspect" }, tool: "browser_dialog" },
+          "next"
+        );
+        return outcome.ok && "pending" in outcome && !!outcome.pending;
+      });
+      const inspect = await call(
+        { input: { action: "inspect" }, tool: "browser_dialog" },
+        "next"
+      );
+      expect(inspect.outcome).toMatchObject({
+        pending: { message: "between runs" },
+      });
+      await engine.dismissIdleDialogs();
+      expect(
+        (await call({ input: {}, tool: "browser_tabs" }, "next")).outcome
+      ).toMatchObject({ code: "dismissed_dialog" });
+      const timeout = await call(
+        {
+          input: { expression: "new Promise(()=>{})" },
+          tool: "browser_evaluate",
+        },
+        "next"
+      );
+      expect(timeout.outcome).toMatchObject({ code: "timeout" });
+      expect(engine.controlled()).toBe(false);
     } finally {
       await fresh.close();
     }
   } finally {
+    tls.stop(true);
     server.stop(true);
   }
 }

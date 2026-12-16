@@ -142,6 +142,14 @@ test("a shared tab refuses new and closed tabs, and pages outside its origins", 
   expect(calls).toEqual(["execute:p"]);
 });
 
+test("a shared host without file input support never receives uploads", async () => {
+  const { calls, driver, scope } = await setup();
+  expect(
+    (await driver.execute(scope, command("browser_upload"))).outcome
+  ).toMatchObject({ code: "unsupported" });
+  expect(calls).toEqual([]);
+});
+
 test("capabilities report shared enforcement, unattached popups and no tab tools", async () => {
   const { driver, scope } = await setup();
   expect(await driver.capabilities(scope)).toEqual({

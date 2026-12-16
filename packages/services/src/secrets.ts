@@ -786,6 +786,54 @@ export const createSecretsService = ({
     return granted.length === 0 ? null : maskerOf(granted);
   };
 
+  /** Browser approvals pin both the grant and the exact secret revision.
+   * Only dispatch requests decryption, and only of this one scoped env row. */
+  const browserGrantFor = async (
+    workspaceId: string,
+    agentId: string,
+    runId: string,
+    name: string,
+    readValue: boolean
+  ) => {
+    const scope = await effectiveRunScope(db, workspaceId, runId);
+    const [match] = await db
+      .select({ grantedAt: agentSecrets.createdAt, row: secrets })
+      .from(agentSecrets)
+      .innerJoin(secrets, eq(secrets.id, agentSecrets.secretId))
+      .where(
+        and(
+          eq(agentSecrets.agentId, agentId),
+          eq(agentSecrets.workspaceId, workspaceId),
+          eq(secrets.workspaceId, workspaceId),
+          eq(secrets.mode, "env"),
+          eq(secrets.name, name)
+        )
+      )
+      .limit(1);
+    if (!(match && scopeAllows(scope, "secrets", match.row.id))) {
+      return null;
+    }
+    const { row, grantedAt } = match;
+    const allowedHosts = allowedHostsOf(row);
+    if (!allowedHosts.length) {
+      return null;
+    }
+    return {
+      allowedHosts,
+      name,
+      revision: await hashToken(
+        JSON.stringify([row.id, row.version, grantedAt])
+      ),
+      value: readValue
+        ? await decryptSecret(
+            await cryptoKey(),
+            binding(workspaceId, row.id),
+            row.valueEnc
+          )
+        : undefined,
+    };
+  };
+
   /** The granted secrets of one mode, as stored rows with no value read, within the run's scope. */
   const grantedRowsOf = async (
     mode: SecretMode,
@@ -995,6 +1043,7 @@ export const createSecretsService = ({
   return {
     announceDelivery,
     announceInjection,
+    browserGrantFor,
     create,
     describe,
     envGrantsFor,

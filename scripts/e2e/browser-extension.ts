@@ -10,7 +10,7 @@
 // It downloads nothing. It uses the Playwright-pinned Chrome for Testing
 // already in ~/.cache/ms-playwright (`bunx playwright install chromium` in
 // apps/web if it is missing), builds apps/browser-extension and
-// apps/agentum (cargo, debug) in place, and needs Xvfb. Everything it writes
+// apps/agentum (cargo, debug) in place, and needs OpenSSL and Xvfb. Everything it writes
 // goes under --work (default below): a throwaway Chrome profile, the
 // unpacked extension, the instance's config and state dirs, and logs. It
 // never touches your own Chrome profile or ~/.config/agentum, because it
@@ -19,9 +19,17 @@
 //
 // Run from the repo root:
 //   bun scripts/e2e/browser-extension.ts [--work <dir>]
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { createHash, X509Certificate } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { ClientOpRequestSchema } from "@repo/protocol/computer";
 import {
   file,
   type ServerWebSocket,
@@ -30,6 +38,12 @@ import {
   sleep,
   spawn,
 } from "bun";
+import {
+  type Call,
+  tools,
+  fixture as toolsPage,
+} from "../../packages/browser-engine/conformance/tools.test.ts";
+import type { EngineResult } from "../../packages/browser-engine/src/index.ts";
 import {
   Cdp,
   openWebSocket,
@@ -98,13 +112,63 @@ async function waitFor<T>(
 }
 
 // ---- Fixture site: the person's signed-in site, and a second origin ----
+// fill_secret requires HTTPS. Trust only this temporary key in the test profile.
+const pem = globalThis.Bun.spawnSync([
+  "openssl",
+  "req",
+  "-x509",
+  "-newkey",
+  "rsa:2048",
+  "-nodes",
+  "-subj",
+  "/CN=127.0.0.1",
+  "-keyout",
+  "/dev/stdout",
+  "-out",
+  "/dev/stdout",
+]).stdout.toString();
+const pin = createHash("sha256")
+  .update(
+    new X509Certificate(pem).publicKey.export({ format: "der", type: "spki" })
+  )
+  .digest("base64");
+let submittedDigest = "";
+let destinationHits = 0;
+const destination = serve({
+  fetch() {
+    destinationHits += 1;
+    return new Response("destination");
+  },
+  hostname: "127.0.0.1",
+  port: 0,
+});
+const DESTINATION = `http://127.0.0.1:${destination.port}`;
 const fixture = serve({
-  fetch(request) {
+  async fetch(request) {
     const url = new URL(request.url);
     const html = (body: string, headers: Record<string, string> = {}) =>
       new Response(`<!doctype html>${body}`, {
         headers: { "content-type": "text/html", ...headers },
       });
+    if (url.pathname === "/redirect") {
+      return Response.redirect(DESTINATION);
+    }
+    if (url.pathname === "/tools") {
+      return html(toolsPage);
+    }
+    if (url.pathname === "/download") {
+      return new Response("file", {
+        headers: { "Content-Disposition": "attachment" },
+      });
+    }
+    if (url.pathname === "/submit" && request.method === "POST") {
+      const part = (await request.formData()).get("file");
+      if (part instanceof Blob) {
+        submittedDigest = createHash("sha256")
+          .update(new Uint8Array(await part.arrayBuffer()))
+          .digest("hex");
+      }
+    }
     if (url.pathname === "/login") {
       return new Response(null, {
         headers: {
@@ -125,9 +189,10 @@ const fixture = serve({
   },
   hostname: "127.0.0.1",
   port: 0,
+  tls: { cert: pem, key: pem },
 });
-const SITE = `http://127.0.0.1:${fixture.port}`;
-const OTHER_SITE = `http://localhost:${fixture.port}`;
+const SITE = `https://127.0.0.1:${fixture.port}`;
+const OTHER_SITE = `https://localhost:${fixture.port}`;
 
 // ---- Fake Agentum server: enrolment and the computer relay socket ----
 const fromDaemon: Json[] = [];
@@ -188,6 +253,7 @@ async function op(
   name: string,
   epoch: number,
   payload: Json,
+  operationId?: string,
   ms = 30_000
 ): Promise<Json> {
   const socket = await waitFor("relay socket", () => relaySocket);
@@ -197,20 +263,18 @@ async function op(
     replies.set(id, resolveReply);
     setTimeout(() => reject(new Error(`${name} got no reply`)), ms + 5000);
   });
-  socket.send(
-    JSON.stringify({
-      conversation_id: CONVERSATION,
-      deadline_ms: Date.now() + ms,
-      generation: 1,
-      grant_epoch: epoch,
-      id,
-      op: name,
-      operation_id: `op-${requestCount}`,
-      payload,
-      profile_id: PROFILE_ID,
-      run_id: RUN,
-    })
-  );
+  const frame = ClientOpRequestSchema.parse({
+    conversation_id: CONVERSATION,
+    deadline_ms: Date.now() + ms,
+    generation: 1,
+    grant_epoch: epoch,
+    op: name,
+    operation_id: operationId ?? `op-${requestCount}`,
+    payload,
+    profile_id: PROFILE_ID,
+    run_id: RUN,
+  });
+  socket.send(JSON.stringify({ ...frame, id }));
   return await answer;
 }
 function offer(epoch: number, requestId: string, code: string, ready: boolean) {
@@ -373,6 +437,8 @@ async function main() {
       "shared-tab",
       "--browser-origin",
       SITE,
+      "--browser-origin",
+      DESTINATION,
     ],
     {
       cwd: WORK,
@@ -417,6 +483,7 @@ async function main() {
       "--no-first-run",
       "--no-default-browser-check",
       "--password-store=basic",
+      `--ignore-certificate-errors-spki-list=${pin}`,
       "--no-sandbox",
       "--remote-debugging-port=0",
       "--window-size=1200,900",
@@ -496,6 +563,7 @@ async function main() {
 
   await scenario2(popup);
   await scenario1();
+  await scenarioTools();
   await scenario5();
   await scenario3(popup);
   await scenario4(popup, tab);
@@ -588,6 +656,109 @@ async function scenario1() {
     );
   } catch (error) {
     record(name, "FAIL", String(error));
+  }
+}
+
+// Run the same tool assertions as the CDP pipe and Browser Run hosts.
+const extensionCall: Call = async ({ input, tool, secret, upload }) => {
+  const operationId = crypto.randomUUID();
+  const payload: Json = { input, intent_id: null, secret, tool };
+  if (upload) {
+    const { bytes, ...metadata } = upload;
+    const blob_id = crypto.randomUUID();
+    const staged = await op(
+      "browser_blob",
+      1,
+      {
+        blob_id,
+        data_b64: Buffer.from(bytes).toString("base64"),
+        final: true,
+        seq: 0,
+        sha256: metadata.sha256,
+      },
+      operationId
+    );
+    // The daemon rejects a digest mismatch before the engine gets a command.
+    if ((staged.error as Json | undefined)?.code === "bad_request") {
+      return {
+        newOrigins: [],
+        outcome: {
+          code: "denied",
+          message: "Upload rejected by daemon",
+          ok: false,
+        },
+      };
+    }
+    check((staged.result as Json | undefined)?.accepted, "blob not accepted");
+    payload.upload = { ...metadata, blob_id };
+  }
+  const reply = await op("browser_command", 1, payload, operationId);
+  const outcome = outcomeOf(reply);
+  const result = reply.result as Json;
+  const capture = result.capture as { bytes: string } | undefined;
+  return {
+    capture: capture && {
+      ...capture,
+      bytes: Buffer.from(capture.bytes, "base64"),
+    },
+    newOrigins: result.new_origins,
+    outcome,
+  } as EngineResult;
+};
+
+async function scenarioTools() {
+  const name = "shared tab engine tools";
+  try {
+    await tools(extensionCall, SITE, `${SITE}/tools`, () => submittedDigest);
+    const bytes = Buffer.from("unused");
+    const missing = await extensionCall({
+      input: { path: "/library/unused.txt", ref: "missing" },
+      tool: "browser_upload",
+      upload: {
+        bytes,
+        fileName: "unused.txt",
+        mimeType: "text/plain",
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      },
+    });
+    check(
+      !missing.outcome.ok && missing.outcome.code === "stale_ref",
+      "missing file target accepted"
+    );
+    // Both the submitted file and the rejected file should be gone before Stop.
+    const root = join(dirs.state, INSTANCE, "browser");
+    check(
+      !readdirSync(root).some((dir) => existsSync(join(root, dir, "upload"))),
+      "upload left behind after navigation or refusal"
+    );
+    const late = outcomeOf(
+      await op("browser_command", 1, {
+        input: { url: `${SITE}/redirect` },
+        intent_id: null,
+        navigation_policy: {
+          approvedOrigins: [],
+          newDestinations: true,
+          visitedOrigins: [SITE],
+        },
+        tool: "browser_navigate",
+      })
+    );
+    check(
+      late.code === "approval_required" &&
+        late.origin === DESTINATION &&
+        destinationHits === 0,
+      `redirect: ${JSON.stringify(late)}`
+    );
+    record(
+      name,
+      "PASS",
+      "input, history, diagnostics, uploads, evaluation, GIF, secret filling and late discovery"
+    );
+  } catch (error) {
+    record(name, "FAIL", String(error));
+    console.error(error);
+  } finally {
+    await command(1, "browser_navigate", { url: `${SITE}/` });
   }
 }
 
@@ -698,13 +869,19 @@ async function stopAll() {
       }
     }
   }
+  destination.stop(true);
   fixture.stop(true);
   relay.stop(true);
   // Anything still holding our work dir is an orphan this run left behind.
   const left = spawn(["pgrep", "-af", WORK], { stdout: "pipe" });
   const orphans = (await new Response(left.stdout).text())
     .split("\n")
-    .filter((line) => line.trim() && !line.includes("pgrep"));
+    .filter(
+      (line) =>
+        line.trim() &&
+        !line.startsWith(`${process.pid} `) &&
+        !line.includes("pgrep")
+    );
   say(
     orphans.length ? `ORPHANS:\n${orphans.join("\n")}` : "no orphan processes"
   );

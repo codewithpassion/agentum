@@ -6,10 +6,12 @@ import {
   BROWSER_LIMITS as limits,
 } from "@repo/protocol/browser";
 import { act, textSnapshot } from "./actions.ts";
-import type { Engine, EngineDeps } from "./api.ts";
+import type { Engine, EngineDeps, NavigationPolicy } from "./api.ts";
 import type { EngineCommand, EngineResult } from "./commands.ts";
 import { Fault, fail, failure, scopeKey } from "./common.ts";
 import { Controller } from "./controller.ts";
+import { evaluate, history, wait } from "./interactions.ts";
+import { redact } from "./redact.ts";
 import { exportState, restoreState } from "./storage.ts";
 import type { Tab } from "./tab.ts";
 import type { CdpTransport } from "./transport.ts";
@@ -19,6 +21,31 @@ const result = (outcome: Outcome): EngineResult => ({
   newOrigins: [],
   outcome,
 });
+
+async function screenshot(tab: Tab): Promise<EngineResult> {
+  const { tabId } = tab;
+  if (tab.sensitive) {
+    fail("sensitive");
+  }
+  const { data } = await tab.send<{ data: string }>("Page.captureScreenshot", {
+    captureBeyondViewport: false,
+    format: "png",
+  });
+  if (tab.sensitive) {
+    fail("sensitive");
+  }
+  if (data.length > Math.ceil(limits.maxScreenshotBytes / 3) * 4) {
+    fail("too_large");
+  }
+  const bytes = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
+  if (bytes.length > limits.maxScreenshotBytes) {
+    fail("too_large");
+  }
+  return {
+    ...result({ ok: true, tabId }),
+    capture: { bytes, kind: "screenshot", mimeType: "image/png" },
+  };
+}
 
 async function dispatch(
   c: Controller,
@@ -88,27 +115,31 @@ async function dispatch(
       const { nodes } = await tab.refs.page(tab, {}, cmd.input);
       return result({ nodes, ok: true, tabId });
     }
+    case "browser_gif":
+      return c.recorder.command(tab, cmd.input);
+    case "browser_evaluate":
+      return result(await evaluate(tab, cmd.input.expression));
+    case "browser_wait":
+      return result(await wait(tab, cmd.input, cmd.deadlineMs));
+    case "browser_history":
+      return result(await history(tab, cmd.input.direction));
+    case "browser_fill_secret":
+    case "browser_upload":
+    case "browser_scroll":
+    case "browser_hover":
+    case "browser_press":
     case "browser_type":
     case "browser_fill":
     case "browser_click":
-      return result(await act(tab, cmd));
-    case "browser_screenshot": {
-      const { data } = await tab.send<{ data: string }>(
-        "Page.captureScreenshot",
-        { captureBeyondViewport: false, format: "png" }
+      return result(
+        await act(tab, cmd, (value) => {
+          c.secrets.add(value);
+          tab.markSensitive();
+          c.recorder.invalidate(tab);
+        })
       );
-      if (data.length > Math.ceil(limits.maxScreenshotBytes / 3) * 4) {
-        fail("too_large");
-      }
-      const bytes = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
-      if (bytes.length > limits.maxScreenshotBytes) {
-        fail("too_large");
-      }
-      return {
-        ...result({ ok: true, tabId }),
-        capture: { bytes, kind: "screenshot", mimeType: "image/png" },
-      };
-    }
+    case "browser_screenshot":
+      return screenshot(tab);
     case "browser_network": {
       const { cursor, limit, method } = cmd.input;
       return result(
@@ -154,6 +185,7 @@ export function createEngine(
   function bind(cmd: EngineCommand) {
     const key = scopeKey(cmd.scope);
     if (scope !== key) {
+      c.recorder.clear();
       for (const tab of c.visible) {
         tab.reset();
       }
@@ -163,7 +195,7 @@ export function createEngine(
   function finish(answer: EngineResult) {
     answer.newOrigins = Array.from(c.origins);
     c.origins.clear();
-    return answer;
+    return redact(answer, c.secrets);
   }
   async function decide(tab: Tab, accept: boolean, promptText?: string) {
     const previous = tab.dialog;
@@ -232,9 +264,19 @@ export function createEngine(
       return;
     }
     const navigation =
-      cmd.tool === "browser_navigate" || cmd.tool === "browser_new_tab";
-    const cap = navigation ? limits.maxNavigationMs : limits.maxActionMs;
-    const ms = Math.min(cmd.deadlineMs - deps.clock.now(), cap);
+      cmd.tool === "browser_navigate" ||
+      cmd.tool === "browser_new_tab" ||
+      cmd.tool === "browser_history";
+    const normalCap = navigation ? limits.maxNavigationMs : limits.maxActionMs;
+    const cap =
+      cmd.tool === "browser_evaluate" ? limits.evaluateDeadlineMs : normalCap;
+    const requested =
+      cmd.tool === "browser_wait" ? cmd.input.timeoutMs : undefined;
+    const ms = Math.min(
+      cmd.deadlineMs - deps.clock.now(),
+      cap,
+      requested ?? cap
+    );
     if (ms <= 0) {
       reply(result(failure("timeout")));
       return;
@@ -245,7 +287,18 @@ export function createEngine(
       stop.resolve(result(failure(read ? "session_lost" : "outcome_unknown")))
     );
     const expire = () => {
-      stop.resolve(result(failure(read ? "timeout" : "outcome_unknown")));
+      stop.resolve(
+        result(
+          failure(
+            read || cmd.tool === "browser_evaluate"
+              ? "timeout"
+              : "outcome_unknown"
+          )
+        )
+      );
+      if (cmd.tool === "browser_wait") {
+        return;
+      }
       c.lose();
     };
     let timer = setTimeout(expire, ms);
@@ -292,7 +345,10 @@ export function createEngine(
       held = undefined;
     }
   }
-  function enqueue(cmd: EngineCommand): Promise<EngineResult> {
+  function enqueue(
+    cmd: EngineCommand,
+    policy?: NavigationPolicy
+  ): Promise<EngineResult> {
     if (queue.size >= limits.maxQueuedOperations) {
       return Promise.resolve(result(failure("busy")));
     }
@@ -301,9 +357,15 @@ export function createEngine(
       queue.delete(start);
       clearTimeout(timer);
       running = true;
+      if (policy) {
+        c.policy = { ...policy, approvedOrigins: [...policy.approvedOrigins] };
+      }
       run(cmd, reply.resolve)
         .catch(() => reply.resolve(result(failure("outcome_unknown"))))
         .finally(() => {
+          if (c.policy) {
+            c.policy.approvedOrigins = [];
+          }
           running = false;
           queue.values().next().value?.();
         });
@@ -322,7 +384,10 @@ export function createEngine(
     }
     return reply.promise;
   }
-  function execute(cmd: EngineCommand): Promise<EngineResult> {
+  function execute(
+    cmd: EngineCommand,
+    policy?: NavigationPolicy
+  ): Promise<EngineResult> {
     const reject = (code: Parameters<typeof failure>[0]) =>
       Promise.resolve(result(failure(code)));
     if (!c.controlled || cmd.scope.generation < generation) {
@@ -363,7 +428,7 @@ export function createEngine(
         )
       );
     }
-    return enqueue(cmd);
+    return enqueue(cmd, policy);
   }
   return {
     close: () => c.close(),
@@ -382,6 +447,7 @@ export function createEngine(
     },
     execute,
     exportState: (origins) => exportState(c, origins),
+    recording: () => c.recorder.active,
     restoreState: (state) => restoreState(c, state),
     start: () => c.start(),
   };

@@ -9,6 +9,30 @@ type Dialog = NonNullable<
   Extract<BrowserToolResult<"browser_dialog">, { action: "inspect" }>["pending"]
 >;
 export class Tab {
+  readonly sensitiveLoaders = new Set<string>();
+  /** Both loaders, so a navigation that has not committed yet can't clear it. */
+  markSensitive() {
+    this.sensitiveLoaders.add(this.loader);
+    this.sensitiveLoaders.add(this.committedLoader);
+  }
+  get sensitive() {
+    return (
+      this.sensitiveLoaders.has(this.loader) ||
+      this.sensitiveLoaders.has(this.committedLoader)
+    );
+  }
+  readonly staged = new Set<string>();
+  async cleanup() {
+    const paths = [...this.staged];
+    this.staged.clear();
+    await Promise.allSettled(
+      paths.map((path) => this.deps.files?.remove(path))
+    );
+  }
+  private committedLoader = "";
+  get networkIdle() {
+    return this.feeds.idle(this.deps.clock.now(), this.loader);
+  }
   readonly refs = new References();
   readonly feeds = new Feeds();
   readonly tabId: string;
@@ -96,6 +120,10 @@ export class Tab {
     this.refs.clear();
   }
   commit(frame: Json) {
+    if (this.committedLoader !== frame.loaderId) {
+      this.committedLoader = String(frame.loaderId);
+      this.cleanup().catch(() => undefined);
+    }
     this.frame = String(frame.id);
     this.url = String(frame.url) + (frame.urlFragment ?? "");
     this.loader = String(frame.loaderId);
@@ -107,6 +135,7 @@ export class Tab {
       this.invalidate();
       this.loader = loader;
     }
+
     if (p.name === "load") {
       this.loaded.add(loader);
       if (this.loaded.size > 8) {

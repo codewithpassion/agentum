@@ -139,7 +139,7 @@ export function relayHost(
         payload: { reason },
       });
     },
-    async execute(scope, command) {
+    async execute(scope, command, policy) {
       try {
         const fields = envelope(scope, command.operationId, command.deadlineMs);
         const upload = await sendUpload(env, scope, command, fields);
@@ -150,6 +150,7 @@ export function relayHost(
             payload: {
               input: command.input,
               intent_id: null,
+              navigation_policy: policy,
               secret: command.secret,
               tool: command.tool,
               upload,

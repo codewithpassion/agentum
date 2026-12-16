@@ -81,6 +81,12 @@ export interface ExportOutcome {
   state: SavedBrowserState;
 }
 
+/** Top-level policy issued by the service. Host address restrictions still take precedence. */
+export interface NavigationPolicy {
+  approvedOrigins: string[];
+  newDestinations: boolean;
+  visitedOrigins: string[];
+}
 export interface Engine {
   /** Detaches without closing the browser. */
   close: () => Promise<void>;
@@ -88,9 +94,13 @@ export interface Engine {
   controlled: () => boolean;
   /** Idle alarm hook, before saving. */
   dismissIdleDialogs: () => Promise<void>;
-  execute: (command: EngineCommand) => Promise<EngineResult>;
+  execute: (
+    command: EngineCommand,
+    policy?: NavigationPolicy
+  ) => Promise<EngineResult>;
   /** Exports cookies, localStorage, IndexedDB and tabs under the caps. Fails if cookies alone pass the cap. */
   exportState: (visitedOrigins: readonly string[]) => Promise<ExportOutcome>;
+  recording?: () => boolean;
   /** Restores every origin before reopening any real tab. */
   restoreState: (state: SavedBrowserState) => Promise<{ trimmed: number }>;
   /** Takes control: auto-attach with waitForDebuggerOnStart on the browser and every child session. */

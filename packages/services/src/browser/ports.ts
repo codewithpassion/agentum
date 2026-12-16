@@ -11,6 +11,7 @@ import type {
   DriverScope,
   EngineCommand,
   EngineResult,
+  NavigationPolicy,
 } from "@repo/browser-engine";
 import type { BrowserError } from "@repo/protocol/browser";
 
@@ -32,7 +33,13 @@ export interface BrowserObjectStore {
  * (BC.7, BC.8). A host takes the same calls a driver does; the driver adds the
  * server-side rules around them.
  */
-export type BrowserHost = Omit<Driver, "backend">;
+export type BrowserHost = Omit<Driver, "backend" | "execute"> & {
+  execute: (
+    scope: DriverScope,
+    command: EngineCommand,
+    policy?: NavigationPolicy
+  ) => Promise<EngineResult>;
+};
 
 /** Names one conversation's Browser Run browser: its Durable Object. */
 export interface BrowserConversationKey {

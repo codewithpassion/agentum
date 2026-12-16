@@ -826,6 +826,7 @@ const composeBrowser = ({
     clock: infra.clock,
     db,
     intents: browserIntents,
+    library,
     requests,
     secrets,
     states: browserStates,
@@ -839,7 +840,9 @@ const composeBrowser = ({
     gate: browserGate,
     hosts: infra.browserHosts ?? {},
     intents: browserIntents,
+    library,
     objects,
+    secrets,
     states: browserStates,
   });
   const browserGrants = createBrowserGrants({

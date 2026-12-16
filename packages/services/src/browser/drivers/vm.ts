@@ -1,5 +1,6 @@
 import type { Driver } from "@repo/browser-engine";
 import type { BrowserError } from "@repo/protocol/browser";
+import { browserRunPolicy } from "./browser-run.ts";
 import type { DriverContext } from "./context.ts";
 
 const offline: BrowserError = {
@@ -7,7 +8,8 @@ const offline: BrowserError = {
   message: "The VM browser is offline.",
   ok: false,
 };
-export function createVmDriver({ host, states }: DriverContext): Driver {
+export function createVmDriver(context: DriverContext): Driver {
+  const { host, states } = context;
   const end: Driver["end"] = async (scope, reason) => {
     try {
       await states.forget(scope, scope.generation);
@@ -16,7 +18,18 @@ export function createVmDriver({ host, states }: DriverContext): Driver {
     }
   };
   if (host) {
-    return { backend: "vm", ...host, end };
+    return {
+      backend: "vm",
+      ...host,
+      end,
+      async execute(scope, command) {
+        return host.execute(
+          scope,
+          command,
+          await browserRunPolicy(context, scope, command)
+        );
+      },
+    };
   }
   return {
     backend: "vm",

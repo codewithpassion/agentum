@@ -46,6 +46,7 @@ interface Context {
   saving: boolean;
   scope: DriverScope;
 }
+const safeExtension = /\.[a-z0-9]{1,12}$/i;
 const contexts = new Map<string, Context>();
 async function create(scope: DriverScope) {
   const permit = (url: URL) => allowed(url, scope.allowedOrigins);
@@ -65,8 +66,9 @@ async function create(scope: DriverScope) {
     destination: (origin) => (permit(new URL(origin)) ? "allow" : "deny"),
     files: {
       remove: (path) => rm(path, { force: true }),
-      async stage(bytes) {
-        const path = `${work}/${randomUUID()}`;
+      async stage(bytes, fileName) {
+        const extension = safeExtension.exec(fileName)?.[0] ?? "";
+        const path = `${work}/${randomUUID()}${extension}`;
         await writeFile(path, bytes, { flag: "wx", mode: 0o644 });
         return path;
       },
@@ -175,7 +177,7 @@ async function dispatch(input: Action): Promise<Body> {
     return {};
   }
   if (input.op === "capabilities") {
-    return { restore: ctx.restore };
+    return { recording: ctx.engine.recording?.(), restore: ctx.restore };
   }
   if (ctx.active || ctx.saving) {
     return {
@@ -210,7 +212,10 @@ async function dispatch(input: Action): Promise<Body> {
   ctx.active = true;
   ctx.bind(input.claim, navigation(cmd));
   try {
-    const result = await ctx.engine.execute(cmd);
+    const result = await ctx.engine.execute(cmd, input.policy);
+    if (!ctx.engine.controlled()) {
+      await ctx.close();
+    }
     return { result };
   } finally {
     ctx.bind();

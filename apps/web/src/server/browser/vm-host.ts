@@ -8,12 +8,12 @@ export function vmHost(env: Env): BrowserHost {
     durableVm(env.LINUX_VM, input.scope.agentId).browser(input);
   return {
     async capabilities(scope) {
-      const { restore } = await send({ op: "capabilities", scope });
+      const { restore, recording } = await send({ op: "capabilities", scope });
       return {
         enforcement: "advisory",
         operations: [...BROWSER_TOOL_NAMES],
         popupsAttached: true,
-        recording: "idle",
+        recording: recording ? "recording" : "idle",
         restore: restore ?? "failed",
         takeover: false,
       };
@@ -21,10 +21,10 @@ export function vmHost(env: Env): BrowserHost {
     async end(scope) {
       await send({ op: "end", scope });
     },
-    async execute(scope, command) {
+    async execute(scope, command, policy) {
       try {
         return (
-          (await send({ command, op: "execute", scope })).result ?? {
+          (await send({ command, op: "execute", policy, scope })).result ?? {
             newOrigins: [],
             outcome: lost,
           }

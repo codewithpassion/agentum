@@ -406,3 +406,100 @@ test("AX pages stay within 200 nodes and 24 KiB and retain at most 2,000 refs", 
   expect((await click(refs[0])).outcome).toMatchObject({ code: "stale_ref" });
   expect((await click(refs.at(-1))).outcome).toMatchObject({ ok: true });
 });
+
+test("a lost isolated fill reply still blocks captures, including in the next run", async () => {
+  const nodes = [
+    {
+      backendDOMNodeId: 9,
+      ignored: false,
+      name: { value: "Password" },
+      nodeId: "9",
+      role: { value: "textbox" },
+    },
+  ];
+  const cdp = fake((method) => {
+    switch (method) {
+      case "Page.getFrameTree":
+        return {
+          frameTree: {
+            frame: { id: "t", loaderId: "l", url: "https://login.example/" },
+          },
+        };
+      case "Accessibility.getFullAXTree":
+      case "Accessibility.getPartialAXTree":
+        return { nodes };
+      case "Page.createIsolatedWorld":
+        return { executionContextId: 4 };
+      case "DOM.resolveNode":
+        return { object: { objectId: "input" } };
+      case "Runtime.callFunctionOn":
+        throw new Error("Reply lost after dispatch");
+      default:
+        return;
+    }
+  });
+  const engine = createEngine(cdp.transport, deps);
+  await engine.start();
+  cdp.emit({
+    method: "Target.attachedToTarget",
+    params: { sessionId: "s", targetInfo: { targetId: "t", type: "page" } },
+  });
+  const { outcome } = await engine.execute({
+    ...command,
+    input: { role: "textbox" },
+    tool: "browser_find",
+  });
+  if (!(outcome.ok && "nodes" in outcome && outcome.nodes[0])) {
+    throw new Error("Missing target");
+  }
+  await engine.execute({
+    ...command,
+    input: { ref: outcome.nodes[0].ref, secret: "LOGIN" },
+    secret: {
+      allowedHosts: ["login.example"],
+      name: "LOGIN",
+      value: "private value",
+    },
+    tool: "browser_fill_secret",
+  });
+  expect(
+    cdp.sent.filter((method) => method === "Runtime.callFunctionOn")
+  ).toHaveLength(1);
+  expect(cdp.sent).not.toContain("Input.insertText");
+  const capture = await engine.execute({
+    ...command,
+    input: {},
+    scope: { ...command.scope, runId: "next" },
+    tool: "browser_screenshot",
+  });
+  expect(capture.outcome).toMatchObject({ code: "sensitive" });
+  expect(cdp.sent).not.toContain("Page.captureScreenshot");
+  await engine.close();
+});
+
+test("late origin approval permits one top-level request", async () => {
+  const cdp = fake(() => undefined);
+  const engine = createEngine(cdp.transport, deps);
+  await engine.start();
+  const origin = "https://new.example";
+  const pause = (id: string) =>
+    cdp.emit({
+      method: "Fetch.requestPaused",
+      params: { frameId: "t", request: { url: origin }, requestId: id },
+    });
+  const action = engine.execute(
+    { ...command, input: {}, tool: "browser_tabs" },
+    { approvedOrigins: [origin], newDestinations: true, visitedOrigins: [] }
+  );
+  pause("1");
+  pause("2");
+  expect((await action).outcome).toMatchObject({
+    code: "approval_required",
+    origin,
+  });
+  expect(cdp.sent.slice(-2)).toEqual([
+    "Fetch.continueRequest",
+    "Fetch.failRequest",
+  ]);
+  await engine.close();
+});

@@ -4,7 +4,8 @@
 // Run driver"). The logic is in `browser-run-core.ts`; this class wires the
 // native binding, storage, the alarm and the services into it.
 import { DurableObject } from "cloudflare:workers";
-import { createEngine } from "@repo/browser-engine";
+import { createEngine, type EngineUpload } from "@repo/browser-engine";
+import { BROWSER_LIMITS } from "@repo/protocol/browser";
 import type { BrowserRunHost } from "@repo/services/browser/ports";
 import { compose } from "../compose.ts";
 import { createBrowserRunCore } from "./browser-run-core.ts";
@@ -84,6 +85,43 @@ export class BrowserRunConversation extends DurableObject<Env> {
 
   execute(...args: Args<"execute">) {
     return this.#core.execute(...args);
+  }
+
+  // Keep file bytes out of the serialized command. RPC carries a byte
+  // stream and the engine rechecks its digest before touching the input.
+  async upload(
+    scope: Args<"execute">[0],
+    policy: Args<"execute">[1],
+    command: Extract<Args<"execute">[2], { tool: "browser_upload" }>,
+    { size, ...metadata }: Omit<EngineUpload, "bytes"> & { size: number },
+    body: ReadableStream<Uint8Array>
+  ) {
+    if (size > BROWSER_LIMITS.maxUploadBytes) {
+      throw new Error("Upload too large");
+    }
+    const bytes = new Uint8Array(size);
+    const reader = body.getReader();
+    let offset = 0;
+    try {
+      for (;;) {
+        // biome-ignore lint/performance/noAwaitInLoops: ordered byte stream
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        bytes.set(value, offset);
+        offset += value.length;
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (offset !== size) {
+      throw new Error("Incomplete upload");
+    }
+    return this.#core.execute(scope, policy, {
+      ...command,
+      upload: { ...metadata, bytes },
+    });
   }
 
   handBack(...args: Args<"handBack">) {
