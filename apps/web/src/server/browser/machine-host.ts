@@ -5,6 +5,7 @@ import type {
 } from "@repo/browser-engine";
 import {
   BROWSER_TOOL_NAMES,
+  type BrowserError,
   browserErrorSchema,
   browserResultSchemas,
 } from "@repo/protocol/browser";
@@ -16,13 +17,13 @@ import type { QueueTombstone } from "@repo/services/browser/browser-state";
 import type { BrowserHost } from "@repo/services/browser/ports";
 import { z } from "zod";
 
-const relay = (env: Env, machineId: string | null) => {
+export const relay = (env: Env, machineId: string | null) => {
   if (!machineId) {
     throw new Error("Missing machine");
   }
   return env.MACHINE_RELAY.get(env.MACHINE_RELAY.idFromName(machineId));
 };
-function envelope(
+export function envelope(
   scope: Pick<
     DriverScope,
     "conversationId" | "profileId" | "generation" | "grantEpoch" | "runId"
@@ -40,10 +41,30 @@ function envelope(
     run_id: scope.runId,
   };
 }
-const send = async (env: Env, machineId: string | null, message: unknown) => {
+/** The machine refused an operation. `code` is the daemon's fault code, or null for the relay's own refusal. */
+export class RelayFault extends Error {
+  readonly code: string | null;
+  constructor(code: string | null) {
+    super("Browser relay unavailable");
+    this.code = code;
+  }
+}
+/** The machine has no grant at that epoch any more: the shared tab ended without the server hearing of it. */
+const grantLost = (error: unknown): boolean =>
+  error instanceof RelayFault && error.code === "grant_missing";
+const GRANT_LOST: BrowserError = {
+  code: "session_lost",
+  message: "The shared tab grant ended. The next call asks for a new one.",
+  ok: false,
+};
+export const send = async (
+  env: Env,
+  machineId: string | null,
+  message: unknown
+) => {
   const response = await relay(env, machineId).browserRequest(message);
   if (!response.ok) {
-    throw new Error("Browser relay unavailable");
+    throw new RelayFault(response.code);
   }
   return JSON.parse(response.resultJson) as unknown;
 };
@@ -102,22 +123,15 @@ async function sendUpload(
     return upload;
   }
 }
-export function machineHost(env: Env): BrowserHost {
+/** The two backends a machine serves over the relay: its own Chromium, or a tab in the person's Chrome. */
+export type RelayBackend = "machine" | "shared_tab";
+export function relayHost(
+  env: Env,
+  backend: RelayBackend,
+  capabilities: BrowserHost["capabilities"]
+): BrowserHost {
   return {
-    async capabilities(scope) {
-      const status = await relay(env, scope.machineId).computerStatus();
-      const cap = status.capabilities?.browser;
-      const restore = scope.profileId ? "restored" : "fresh";
-      const online = status.connected && cap?.private === true;
-      return {
-        enforcement: cap?.separate_uid ? "enforced" : "advisory",
-        operations: online ? [...BROWSER_TOOL_NAMES] : [],
-        popupsAttached: online,
-        recording: "idle",
-        restore: online ? restore : "failed",
-        takeover: online,
-      };
-    },
+    capabilities,
     async end(scope, reason) {
       await send(env, scope.machineId, {
         ...envelope(scope),
@@ -172,7 +186,10 @@ export function machineHost(env: Env): BrowserHost {
           newOrigins: result.new_origins,
           outcome: check(),
         } as EngineResult;
-      } catch {
+      } catch (error) {
+        if (grantLost(error)) {
+          return { newOrigins: [], outcome: GRANT_LOST };
+        }
         return {
           newOrigins: [],
           outcome: {
@@ -191,14 +208,20 @@ export function machineHost(env: Env): BrowserHost {
             op: "browser_open",
             payload: {
               allowed_origins: scope.allowedOrigins,
-              backend: "machine",
+              backend,
             },
           })
         );
-      } catch {
+      } catch (error) {
+        if (grantLost(error)) {
+          return GRANT_LOST;
+        }
         return {
           code: "offline",
-          message: "Private Chromium could not start.",
+          message:
+            backend === "machine"
+              ? "Private Chromium could not start."
+              : "The shared Chrome tab is not reachable.",
           ok: false,
         };
       }
@@ -207,9 +230,24 @@ export function machineHost(env: Env): BrowserHost {
       await send(env, scope.machineId, {
         ...envelope(scope),
         op: "browser_open",
-        payload: { allowed_origins: [], backend: "machine", release: true },
+        payload: { allowed_origins: [], backend, release: true },
       }).catch(() => undefined);
     },
     save: () => Promise.resolve({ reason: "unchanged", saved: false }),
   };
 }
+export const machineHost = (env: Env): BrowserHost =>
+  relayHost(env, "machine", async (scope) => {
+    const status = await relay(env, scope.machineId).computerStatus();
+    const cap = status.capabilities?.browser;
+    const restore = scope.profileId ? "restored" : "fresh";
+    const online = status.connected && cap?.private === true;
+    return {
+      enforcement: cap?.separate_uid ? "enforced" : "advisory",
+      operations: online ? [...BROWSER_TOOL_NAMES] : [],
+      popupsAttached: online,
+      recording: "idle",
+      restore: online ? restore : "failed",
+      takeover: online,
+    };
+  });

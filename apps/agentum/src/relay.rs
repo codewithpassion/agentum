@@ -65,6 +65,8 @@ pub trait Role: Send + Sync + 'static {
     }
     /// Reserve ids on the read loop before dispatching work, so a cancel cannot overtake exec.
     fn on_frame(&self, frame: Value, reply: Reply) -> Result<()>;
+    /// The new socket's Reply, for frames the role sends unasked.
+    fn on_connect(&self, _reply: Reply) {}
     /// AgentHost aborts runs on replacement; Computer keeps commands alive until Stopped/Revoked.
     async fn shutdown(&self, reason: Shutdown);
 }
@@ -289,6 +291,7 @@ async fn session(
     ) {
         return end;
     }
+    role.on_connect(reply.clone());
     if role.kind() == SocketRole::Computer {
         // Computer v1 has no registration acknowledgement: the authenticated
         // WebSocket upgrade is the server's acceptance of this connection.

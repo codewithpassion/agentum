@@ -93,6 +93,12 @@ export function browserRelay({
     const lease = await storage.get<Hold>(leaseKey(profile));
     return ready() && lease?.userId === userId && lease.expiresAt > now();
   };
+  // Who holds the display, read from storage so it answers with the machine
+  // offline. A lease being released or past its expiry has no holder.
+  const holder = async (profile: string) => {
+    const lease = await storage.get<Hold>(leaseKey(profile));
+    return lease?.userId && lease.expiresAt > now() ? lease.userId : null;
+  };
   async function release(profile: string) {
     const key = leaseKey(profile);
     if (!(await storage.get(key))) {
@@ -189,5 +195,5 @@ export function browserRelay({
       }
       return dispatch({ ...message, browser_profile: profile });
     });
-  return { display, held, lease, replay, request };
+  return { display, held, holder, lease, replay, request };
 }

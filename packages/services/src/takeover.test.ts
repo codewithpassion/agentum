@@ -1,7 +1,9 @@
 import { beforeEach, expect, test } from "bun:test";
 import { sqliteAtomic } from "@repo/db/atomic";
 import { agents as agentRows } from "@repo/db/schema/agents";
+import { browserStates } from "@repo/db/schema/browser";
 import { machines } from "@repo/db/schema/machines";
+import { runRequests } from "@repo/db/schema/requests";
 import { runs as runRows } from "@repo/db/schema/runs";
 import { sessions } from "@repo/db/schema/sessions";
 import { workspaces } from "@repo/db/schema/workspaces";
@@ -17,7 +19,7 @@ import { eq, sql } from "drizzle-orm";
 import { createAgentsService } from "./agents.ts";
 
 import { createEventsService } from "./events.ts";
-import type { TakeoverLease } from "./machines/lease.ts";
+import { type TakeoverLease, takeoverHolder } from "./machines/lease.ts";
 import type { RequestRecord } from "./requests.ts";
 import { createRequestsService } from "./requests.ts";
 import type { RuntimeAdapter } from "./runs/types.ts";
@@ -485,6 +487,138 @@ test("an expired question does not release the lease", async () => {
   await requests.expireDue(system);
   expect(opened).toContain("request.expired");
   expect(calls).toEqual([]);
+});
+
+test("only the member holding a machine browser takeover can hand it back or cancel it", async () => {
+  await db
+    .update(agentRows)
+    .set({
+      runtimeConfig: sql`json_set(${agentRows.runtimeConfig}, '$.browser', json('true'), '$.browserLocation', 'machine')`,
+    })
+    .where(eq(agentRows.id, agentId));
+  // A shared session, so a second member can see the request.
+  const run = await runs.startRun(user, {
+    agentId,
+    input: { text: "go" },
+    session: { origin: "mcp" },
+  });
+  await runs.claimRun(system, run.runId);
+  const holders = new Map<string, string>();
+  const guarded = createRequestsService({
+    atomic: sqliteAtomic(db),
+    clock: { now: () => new Date(now), sleep: () => Promise.resolve() },
+    db,
+    events,
+    runs,
+    secrets: { maskerFor: () => Promise.resolve(createMasker({})) },
+    takeoverHolder: (target) =>
+      Promise.resolve(holders.get(machineOf(target)) ?? null),
+  });
+  const request = await guarded.open(system, {
+    kind: "takeover",
+    reason: "Log in",
+    runId: run.runId,
+    target: "browser",
+    toolUseId: "takeover",
+  });
+  expect(request.display).toMatchObject({
+    target: {
+      backend: "machine",
+      conversationId: run.sessionId,
+      kind: "browser",
+    },
+  });
+  const released: string[] = [];
+  const takeover = createTakeoverService({
+    db,
+    events,
+    lease: {
+      release: (target) => {
+        released.push(machineOf(target));
+        holders.delete(machineOf(target));
+        return Promise.resolve();
+      },
+      take: (target, userId) => {
+        holders.set(machineOf(target), userId);
+        return Promise.resolve();
+      },
+    },
+    requests: guarded,
+  });
+  await takeover.take(user, request.id);
+  const bob = { ...user, userId: "u2" };
+  await expect(takeover.handBack(bob, request.id)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await expect(takeover.cancel(bob, request.id)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await expect(
+    guarded.answer(bob, { answer: {}, requestId: request.id, via: "web" })
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(guarded.cancel(bob, request.id)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  const [pending] = await db
+    .select({ status: runRequests.status })
+    .from(runRequests)
+    .where(eq(runRequests.id, request.id));
+  expect(pending?.status).toBe("pending");
+  expect(released).toEqual([]);
+  expect(holders.get(run.sessionId)).toBe("u1");
+  holders.clear(); // The display lease expired while the request is still pending.
+  await expect(takeover.handBack(bob, request.id)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await expect(takeover.take(bob, request.id)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  await takeover.handBack(user, request.id, "done");
+  expect(released).toEqual([run.sessionId]);
+  expect(resumed.at(-1)?.outcome).toEqual({
+    answer: { note: "done" },
+    status: "answered",
+  });
+});
+
+test("takeoverHolder asks the machine that runs the conversation's browser", async () => {
+  await attachComputer();
+  const runId = await start();
+  const [row] = await db.select().from(runRows).where(eq(runRows.id, runId));
+  const conversationId = row?.sessionId ?? "";
+  const asked: string[][] = [];
+  const holder = takeoverHolder(db, (machineId, profileId) => {
+    asked.push([machineId, profileId]);
+    return Promise.resolve("u1");
+  });
+  const browser = {
+    backend: "machine",
+    conversationId,
+    kind: "browser",
+  } as const;
+  expect(await holder(browser)).toBeNull();
+  const iso = new Date(now).toISOString();
+  await db.insert(browserStates).values({
+    agentId,
+    backend: "machine",
+    conversationId,
+    createdAt: iso,
+    expiresAt: new Date(now + 86_400_000).toISOString(),
+    id: "state",
+    lastCallAt: iso,
+    location: "machine",
+    machineId: "computer",
+    mode: "private",
+    profileId: "profile",
+    updatedAt: iso,
+    workspaceId: "w1",
+  });
+  expect(await holder(browser)).toBe("u1");
+  expect(await holder({ kind: "computer", machineId: "computer" })).toBeNull();
+  expect(
+    await holder({ backend: "browser_run", conversationId, kind: "browser" })
+  ).toBeNull();
+  expect(asked).toEqual([["computer", "profile"]]);
 });
 
 /** A browser takeover fake: one claim per browser, as the host keeps it. */

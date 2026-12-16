@@ -74,16 +74,22 @@ export class MachineRelay extends DurableObject<Env> {
   #core: MachineRelayCore<WebSocket> | undefined;
 
   #relay(): MachineRelayCore<WebSocket> {
-    this.#core ??= createMachineRelayCore<WebSocket>({
+    if (this.#core) {
+      return this.#core;
+    }
+    const { services } = compose(
+      this.env,
+      import.meta.env.DEV,
+      (w) => this.ctx.waitUntil(w),
+      this.ctx.exports
+    );
+    this.#core = createMachineRelayCore<WebSocket>({
       background: (work) => this.ctx.waitUntil(work),
+      browserEvent: services.browserGrants.onMachineEvent,
+      browserOffline: services.browserGrants.machineOffline,
       heartbeatAt: (socket) =>
         this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? null,
-      machines: compose(
-        this.env,
-        import.meta.env.DEV,
-        (w) => this.ctx.waitUntil(w),
-        this.ctx.exports
-      ).services.machines,
+      machines: services.machines,
       now: Date.now,
       sockets: () => this.ctx.getWebSockets(),
       storage: this.ctx.storage,
@@ -224,6 +230,9 @@ export class MachineRelay extends DurableObject<Env> {
   }
   browserLease(profile: string, userId: string | null, expiresAt: number) {
     return this.#relay().computer.browser.lease(profile, userId, expiresAt);
+  }
+  browserHolder(profile: string) {
+    return this.#relay().computer.browser.holder(profile);
   }
   browserHeld(profile: string, userId: string) {
     return this.#relay().computer.browser.held(profile, userId);

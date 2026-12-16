@@ -64,6 +64,7 @@ export const answerInputSchema = z.strictObject({
     questionAnswerSchema,
     takeoverAnswerSchema,
     decisionsAnswerSchema,
+    browserGrantAnswerSchema,
   ]),
   requestId: id,
   via: z.enum(ANSWER_SURFACES),

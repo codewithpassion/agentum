@@ -368,3 +368,38 @@ fn installed_checks_the_unit_file_without_querying_systemd() {
     assert_eq!(output.status.code(), Some(5));
     assert!(String::from_utf8_lossy(&output.stderr).contains("Cannot check unit file"));
 }
+
+#[test]
+fn native_host_copies_frames_between_stdio_and_the_socket() {
+    use std::io::{Read, Write};
+    let temp = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = temp.path().join("state/box/browser");
+    std::fs::create_dir_all(&dir).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(dir.join("shared.sock")).unwrap();
+    let mut host = command(&temp)
+        .args([
+            "native-host",
+            "--instance",
+            "box",
+            "chrome-extension://gjioimfkmckplcahlbjoapdpjjehbllb/",
+            "--parent-window=0",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let frame = |body: &[u8]| [&(body.len() as u32).to_le_bytes()[..], body].concat();
+    let mut stdin = host.stdin.take().unwrap();
+    stdin.write_all(&frame(b"{\"type\":\"hello\"}")).unwrap();
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut got = vec![0; 20];
+    socket.read_exact(&mut got).unwrap();
+    assert_eq!(got, frame(b"{\"type\":\"hello\"}"));
+    socket
+        .write_all(&frame(b"{\"type\":\"challenge\"}"))
+        .unwrap();
+    drop(socket);
+    let output = host.wait_with_output().unwrap();
+    assert_eq!(output.stdout, frame(b"{\"type\":\"challenge\"}"));
+    drop(stdin);
+}

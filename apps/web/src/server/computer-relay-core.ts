@@ -10,6 +10,7 @@
 // commands in flight with `MAX_QUEUE_DEPTH` waiting behind them, where agentum
 // ran one at a time.
 import {
+  type BrowserEvent,
   CLOSE_BAD_HELLO,
   CLOSE_REPLACED,
   CLOSE_REVOKED,
@@ -313,6 +314,11 @@ interface SocketAttachment {
   readonly generation: number;
 }
 
+/** The machine offers a browser, its own Chromium or a tab in the person's Chrome. */
+const hasBrowser = (next: HelloMessage | null): boolean =>
+  next?.capabilities.browser?.private === true ||
+  next?.capabilities.browser?.shared_tab === true;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -365,6 +371,10 @@ export const systemScheduler: Scheduler = {
 export interface ComputerRelayDeps<S extends RelaySocket = RelaySocket> {
   /** Keeps the object alive for work nobody awaits, as `ctx.waitUntil` does. */
   background: (work: Promise<unknown>) => void;
+  /** A shared-tab grant started or ended in the machine's Chrome. */
+  browserEvent?: (who: MachinePrincipal, event: BrowserEvent) => Promise<void>;
+  /** The machine's last connection closed: its shared-tab grants end. */
+  browserOffline?: (who: MachinePrincipal) => Promise<void>;
   /** When the platform last answered a heartbeat for the socket, in epoch milliseconds. */
   heartbeatAt: (socket: S) => number | null;
   machines: Pick<MachinesService, "markComputerOffline" | "markComputerOnline">;
@@ -392,6 +402,8 @@ const logFailure = (what: string, error: unknown) => {
 
 export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
   background,
+  browserEvent,
+  browserOffline,
   heartbeatAt,
   machines,
   newId = () => crypto.randomUUID(),
@@ -700,7 +712,7 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
       return (
         isSocketAttachment(attachment) &&
         attachment.browserReady === true &&
-        hello?.capabilities.browser?.private === true
+        hasBrowser(hello)
       );
     },
     storage,
@@ -989,7 +1001,7 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
       // The socket is the live thing and the row a projection of it. The alarm writes it again.
       logFailure("marking the computer online", error);
     }
-    if (next.capabilities.browser?.private && socket === currentSocket()) {
+    if (hasBrowser(next) && socket === currentSocket()) {
       const attachment = socket.deserializeAttachment();
       if (isSocketAttachment(attachment)) {
         socket.serializeAttachment({ ...attachment, browserReady: true });
@@ -998,6 +1010,38 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     }
     // A clear that failed while the machine was away is sent again as soon as it is back.
     currentLease(at);
+  };
+
+  /**
+   * Browser events run one at a time, in the order they arrived. Each waits
+   * on D1, and the object takes the next message meanwhile, so without this a
+   * Stop pressed right after Grant could be applied before the grant.
+   */
+  let browserEvents: Promise<void> = Promise.resolve();
+  const onBrowserEvent = (socket: S, event: BrowserEvent): Promise<void> => {
+    const next = browserEvents.then(() => applyBrowserEvent(socket, event));
+    browserEvents = next.catch(() => undefined);
+    return next;
+  };
+  /** Only the current connection speaks for the machine's Chrome. */
+  const applyBrowserEvent = async (socket: S, event: BrowserEvent) => {
+    await load();
+    const attachment = socket.deserializeAttachment();
+    if (
+      !(browserEvent && isSocketAttachment(attachment)) ||
+      attachment.generation !== generation
+    ) {
+      return;
+    }
+    const who = await identity();
+    if (!who) {
+      return;
+    }
+    try {
+      await browserEvent(who, event);
+    } catch (error) {
+      logFailure("handling a shared-tab event", error);
+    }
   };
 
   const onMessage = async (
@@ -1030,6 +1074,10 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
       if (who) {
         await onHello(socket, who, frame.hello);
       }
+      return;
+    }
+    if (frame.kind === "browser_event") {
+      await onBrowserEvent(socket, frame.event);
       return;
     }
     if (frame.kind !== "reply") {
@@ -1070,6 +1118,11 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     // It was alive until this moment, so "last seen" is now.
     await noteSeen(now());
     await markOffline(who);
+    try {
+      await browserOffline?.(who);
+    } catch (error) {
+      logFailure("ending the shared-tab grants", error);
+    }
   };
 
   /**

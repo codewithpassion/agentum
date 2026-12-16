@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "Agentum shared tab",
+  "description": "Lets an Agentum agent use one Chrome tab you grant, until you stop it.",
+  "version": "0.1.0",
+  "minimum_chrome_version": "125",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuPHNLQ9G5tR3dQLJQf917zwpu0eOymT6ZWy2dPxRJlF80UTKY1lh5iSKQ1t43+9jR5s4C8xHqhzD6PrQBaxZ0PkwhrBdwGCvIHoWVxlKV6ucVAryFI/RFA1QgkiYycddAjs31JVt06JS1xkVqXCJRuowWT4ipd/YHnH9OBKPPcZ9tL414odmgd3M33+w63ulmRQQpwg/4ZJ1A6kz8JAdgRM5a2GU1tGhpEwUihgSoY3W8TmhwdmFnvRCfd3qAL3H4UCd/sKb/U/FpXdCXPLgdEm5aElxMrp2tge/q1H32ADYeyAK6zZlJXzVPG2nxB7KwO/jw0HSyrpIOBOZBBkaVwIDAQAB",
+  "permissions": ["debugger", "nativeMessaging", "storage", "tabs"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Agentum shared tab"
+  }
+}

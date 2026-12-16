@@ -254,6 +254,7 @@ export function NeedsYouBody({
           view={request}
         />
       );
+    case "browser_grant":
     case "decisions":
     case "question":
     case "takeover":

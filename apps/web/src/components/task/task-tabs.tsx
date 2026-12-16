@@ -132,7 +132,13 @@ export function RequestBanner({
   selected,
   onReview,
 }: {
-  kind: "approval" | "decisions" | "question" | "takeover" | null;
+  kind:
+    | "approval"
+    | "browser_grant"
+    | "decisions"
+    | "question"
+    | "takeover"
+    | null;
   selected: TaskTab;
   onReview: () => void;
 }) {
@@ -145,6 +151,7 @@ export function RequestBanner({
   }
   const action = {
     approval: "Review approval",
+    browser_grant: "Review tab request",
     decisions: "Answer decisions",
     question: "Answer question",
     takeover: "Take over",

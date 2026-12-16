@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>Agentum shared tab</title>
+    <style>
+    body {
+      width: 340px;
+      padding: 12px;
+      margin: 0;
+      font:
+        13px / 1.4 system-ui,
+        sans-serif;
+      color: #1f2937;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 14px;
+    }
+    p {
+      margin: 6px 0;
+    }
+    .warning {
+      padding: 8px;
+      background: #fef3c7;
+      border: 1px solid #f59e0b;
+      border-radius: 6px;
+    }
+    .muted {
+      color: #6b7280;
+    }
+    .error {
+      color: #b91c1c;
+    }
+    .offer,
+    .grant,
+    .pairing {
+      padding: 8px;
+      margin: 8px 0;
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+    }
+    .code {
+      font:
+        600 16px ui-monospace,
+        monospace;
+      letter-spacing: 2px;
+    }
+    button {
+      padding: 4px 10px;
+      margin-top: 4px;
+      font: inherit;
+    }
+    input {
+      width: 120px;
+      padding: 4px;
+      font: inherit;
+      text-transform: uppercase;
+    }
+    </style>
+  </head>
+  <body>
+    <h1>Agentum shared tab</h1>
+    <p class="warning">
+      A shared tab carries the permissions of the account signed in to it. The
+      agent can do anything there that you can.
+    </p>
+    <p class="muted" id="status"></p>
+    <div class="pairing" hidden id="pairing">
+      <p>
+        Run <code>agentum browser-pair</code> on this computer and type the code
+        it prints.
+      </p>
+      <form id="pair-form">
+        <input autocomplete="off" id="pair-code" maxlength="16">
+        <button type="submit">Pair</button>
+      </form>
+    </div>
+    <div id="grant"></div>
+    <div id="offers"></div>
+    <p class="error" id="error"></p>
+    <script src="popup.js" type="module"></script>
+  </body>
+</html>

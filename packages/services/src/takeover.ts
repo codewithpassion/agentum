@@ -8,7 +8,7 @@ import {
   type TakeoverTarget,
   takeoverDisplaySchema,
 } from "@repo/protocol/requests";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { ForbiddenError } from "./authz.ts";
 import type {
   BrowserTakeovers,
@@ -17,6 +17,7 @@ import type {
 import { ServiceError } from "./errors.ts";
 import type { EventRecord, EventsService } from "./events.ts";
 import type { TakeoverLease } from "./machines/lease.ts";
+import { routedToMember } from "./requests/shared-tab-routing.ts";
 import type { RequestsService } from "./requests.ts";
 import type { Principal } from "./workspaces.ts";
 
@@ -66,6 +67,59 @@ export const createTakeoverService = ({
       : null;
   const claimantOf = async (target: BrowserTakeoverTarget) =>
     (await browser?.claimant(target)) ?? null;
+  const claimBrowser = async (
+    { row, user, display }: Awaited<ReturnType<typeof load>>,
+    browserTarget: BrowserTakeoverTarget
+  ) => {
+    // Reserve the pending request before opening control. A short-lived
+    // display lease may lapse, but that must never transfer the claim.
+    if (row.answeredBy === user.userId) {
+      return;
+    }
+    const claimant = await claimantOf(browserTarget);
+    if (claimant !== null && claimant !== user.userId) {
+      throw new ServiceError(
+        "conflict",
+        "Another member has taken over this browser"
+      );
+    }
+    const [claimed] = await db
+      .update(runRequests)
+      .set({ answeredBy: user.userId })
+      .where(
+        and(
+          eq(runRequests.id, row.id),
+          eq(runRequests.status, "pending"),
+          isNull(runRequests.answeredBy),
+          routedToMember(user.userId)
+        )
+      )
+      .returning({ id: runRequests.id });
+    if (!claimed) {
+      throw new ServiceError(
+        "conflict",
+        "Browser takeover already claimed or closed"
+      );
+    }
+    try {
+      if (!lease) {
+        throw new ServiceError("conflict", "Browser takeover unavailable");
+      }
+      await lease.take(display.target, user.userId);
+    } catch (error) {
+      await db
+        .update(runRequests)
+        .set({ answeredBy: null })
+        .where(
+          and(
+            eq(runRequests.id, row.id),
+            eq(runRequests.status, "pending"),
+            eq(runRequests.answeredBy, user.userId)
+          )
+        );
+      throw error;
+    }
+  };
   const take = async (principal: Principal, requestId: string) => {
     const { row, user, display } = await load(principal, requestId);
     if (row.status !== "pending") {
@@ -73,14 +127,7 @@ export const createTakeoverService = ({
     }
     const browserTarget = browserTargetOf(display.target);
     if (browserTarget) {
-      // One member holds a browser; the host's claim is the atomic check, this one answers early.
-      const claimant = await claimantOf(browserTarget);
-      if (claimant !== null && claimant !== user.userId) {
-        throw new ServiceError(
-          "conflict",
-          "Another member has taken over this browser"
-        );
-      }
+      return claimBrowser({ display, row, user }, browserTarget);
     }
     // A refused take throws here, so no computer.taken event is logged for it.
     await lease?.take(display.target, user.userId);
@@ -115,7 +162,7 @@ export const createTakeoverService = ({
         requestId,
         via: "web",
       },
-      claimantOf
+      async (target) => (await claimantOf(target)) ?? row.answeredBy
     );
     await lease?.release(display.target);
     if (display.target.kind !== "computer") {

@@ -812,3 +812,16 @@ test("a Browser Run takeover offers a Live View link; a computer or VM one does 
   expect(takeoverTitle(browserRun)).toBe("Take over the browser");
   expect(takeoverTitle(computer)).toBe("Take over the computer");
 });
+
+test.each([true, false])(
+  "a settled tab grant closes the pending card (%p)",
+  (granted) => {
+    const settled = settledFromEvent("request.answered", {
+      answeredBy: "u1",
+      granted,
+      kind: "browser_grant",
+      via: "web",
+    });
+    expect(settled).toMatchObject({ answer: { granted }, status: "answered" });
+  }
+);
