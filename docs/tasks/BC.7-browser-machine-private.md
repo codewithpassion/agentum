@@ -22,6 +22,8 @@ Probe findings (BC.0): always pass `--password-store=basic` (a locked keyring st
 - Display takeover: `browserProfile` viewer target on the desktop route, authorized only against an active browser takeover lease held by the signed-in member; server-only routing field; Rust dispatches screenshot, input and clipboard to that display; clipboard cleared on hand back.
 - The machine driver in the browser service registry (its stub file from BC.1, plus its line in `apps/web/src/server/browser/hosts.ts`).
 
+- From the BC.4 review: wire the machine tombstone queue port in compose and the browser tick job, and make the expiry sweep skip rows that keep failing so they cannot starve the rest.
+
 ## Check
 `cargo test` in `apps/agentum`: flags, profile paths, survival across run end, LRU cap, sweep, tombstones, uid classification, relay validation. Run private Chromium on this Linux host with the sidecar and the conformance suite; kill and relaunch restores a session cookie and two tabs. Unit test: reassigning the machine ends the old browser. `bun run check`, `bun run test`, `bun run build`.
 

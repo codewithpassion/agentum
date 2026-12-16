@@ -3,7 +3,7 @@ id: BC.4
 title: "Saved browser state store, captures and the browser tick jobs"
 milestone: BC
 size: M
-status: in_progress
+status: done
 depends_on: [BC.1]
 branch: task/BC.4-browser-state-store
 lane: services-browser-state
@@ -25,3 +25,4 @@ The unit tests the spec's "Tests" paragraph lists under "Unit" (round trip, tamp
 
 ## Log
 - 16 Dec 2026: dispatched
+- 17 Dec 2026: Opus review, 2 must-fix fixed (rotation blocking open, generation reset after Forget). Merged 6a44fa0d. Open nits: tombstone queue not wired in compose/tick (BC.7), sweep starvation, promote overwrites trimmed.
