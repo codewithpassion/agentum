@@ -1511,3 +1511,40 @@ test("concurrent both-role enrol has one winner with a shared hash and revoke en
   expect(await service.authenticate(authorization)).toBeNull();
   expect(await service.authenticate(authorization, "computer")).toBeNull();
 });
+
+test("revoking a computer clears every opt-in and ends the bound browsers", async () => {
+  seedMachine("computer", { computerStatus: "online" });
+  const cloud = await createAgent("cloud", "Browser agent");
+  await service.attachComputer(user, cloud.id, "computer");
+  db.update(agentRows)
+    .set({
+      runtimeConfig: JSON.stringify({
+        browserAllowedHosts: ["example.org"],
+        browserLocation: "machine",
+        browserMachineId: "computer",
+        browserMode: "private",
+      }),
+    })
+    .where(eq(agentRows.id, cloud.id))
+    .run();
+  const ended: string[][] = [];
+  const bound = createMachinesService({
+    atomic: sqliteAtomic(db),
+    clock,
+    db,
+    endMachineBrowsers: (...args) => {
+      ended.push(args);
+      return Promise.resolve();
+    },
+    events,
+    relay,
+  });
+  await bound.revoke(user, "computer");
+  expect(ended).toEqual([[cloud.id, WORKSPACE, "computer"]]);
+  expect(
+    JSON.parse(
+      db.select().from(agentRows).where(eq(agentRows.id, cloud.id)).get()
+        ?.runtimeConfig ?? ""
+    )
+  ).toEqual({ browserAllowedHosts: ["example.org"] });
+});

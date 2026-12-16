@@ -6,6 +6,7 @@
 
 import type { Database } from "@repo/db";
 import { agents } from "@repo/db/schema/agents";
+import { machines } from "@repo/db/schema/machines";
 import { sessions } from "@repo/db/schema/sessions";
 import {
   BROWSER_ALLOWED_HOSTS_KEY,
@@ -21,7 +22,7 @@ import {
   browserEnabled,
   browserRuntimeConfigSchema,
 } from "@repo/protocol/browser";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, exists, isNull, ne } from "drizzle-orm";
 import { z } from "zod";
 import { authorize } from "../authz.ts";
 import { cloudEnvironmentOf } from "../cloud/environment.ts";
@@ -338,7 +339,29 @@ export const createBrowserSettingsService = ({
           and(
             eq(agents.id, input.agentId),
             eq(agents.workspaceId, workspaceId),
-            eq(agents.runtimeConfig, agent.runtimeConfig)
+            eq(agents.runtimeConfig, agent.runtimeConfig),
+            after.machineId
+              ? and(
+                  eq(
+                    agent.runtime === "machine"
+                      ? agents.machineId
+                      : agents.computerMachineId,
+                    after.machineId
+                  ),
+                  exists(
+                    db
+                      .select({ id: machines.id })
+                      .from(machines)
+                      .where(
+                        and(
+                          eq(machines.id, after.machineId),
+                          eq(machines.workspaceId, workspaceId),
+                          ne(machines.status, "revoked")
+                        )
+                      )
+                  )
+                )
+              : undefined
           )
         )
         .returning({ id: agents.id });

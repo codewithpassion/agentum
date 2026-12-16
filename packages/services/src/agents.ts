@@ -630,6 +630,7 @@ const assertOwners = async (
 };
 
 export const createAgentsService = ({
+  endMachineBrowsers,
   atomic,
   db,
   dropVaults,
@@ -637,6 +638,11 @@ export const createAgentsService = ({
   members,
   onLimitRaised,
 }: {
+  endMachineBrowsers?: (
+    agentId: string,
+    workspaceId: string,
+    machineId: string
+  ) => Promise<void>;
   /** The multi-statement write port, for `changeRuntime`. Without it a runtime cannot change. */
   atomic?: Atomic;
   db: Database;
@@ -648,6 +654,29 @@ export const createAgentsService = ({
   /** Offers the agent's queued runs after its live run limit went up, so they start now and not at the next sweep. */
   onLimitRaised?: (agentId: string) => Promise<void>;
 }) => {
+  /** Ends the browsers on each machine the agent no longer runs on or drives. */
+  const endReassigned = async (
+    current: AgentRecord,
+    kept: readonly (string | null)[]
+  ) => {
+    const left = [current.machineId, current.computerMachineId].filter(
+      (machine): machine is string =>
+        machine !== null && !kept.includes(machine)
+    );
+    for (const machine of new Set(left)) {
+      // biome-ignore lint/performance/noAwaitInLoops: at most two machines
+      await endMachineBrowsers?.(current.id, current.workspaceId, machine);
+    }
+  };
+  /** A move to the machine runtime drops the computer as well. */
+  const endMoved = (
+    current: AgentRecord,
+    next: { machineId: string | null; runtime: AgentRuntime }
+  ) =>
+    endReassigned(current, [
+      next.machineId,
+      next.runtime === "machine" ? null : current.computerMachineId,
+    ]);
   const isSlugTaken = async (workspaceId: string, slug: string) => {
     const [row] = await db
       .select({ id: agents.id })
@@ -1162,6 +1191,7 @@ export const createAgentsService = ({
       throw unsavedAgent(runtimeConfig);
     }
 
+    await endReassigned(current, [machineId, current.computerMachineId]);
     await events.append({
       actor: { id: user.userId, kind: "user" },
       agentId: id,
@@ -1429,6 +1459,7 @@ export const createAgentsService = ({
           ]
         : []),
     ]);
+    await endMoved(current, next);
     if (dropVaults && vaults.length > 0) {
       try {
         await dropVaults(

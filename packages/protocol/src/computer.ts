@@ -488,6 +488,8 @@ export const BrowserOpenRequestSchema = z.object({
     /** Origins the owner allowed with `--browser-origin`, intersected with the agent's. */
     allowed_origins: z.array(z.string().min(1).max(2048)).max(50),
     backend: z.enum(["machine", "shared_tab"]),
+    /** Drop only this run's claim. A release never launches or closes Chromium. */
+    release: z.literal(true).optional(),
   }),
 });
 export type BrowserOpenRequest = z.infer<typeof BrowserOpenRequestSchema>;
@@ -501,9 +503,25 @@ export const BrowserCommandRequestSchema = z.object({
       input: z.record(z.string(), z.json()),
       /** The intent the gate minted for a call that needed one, consumed on the server already. */
       intent_id: z.string().min(1).max(96).nullable(),
+      // Resolved by the trusted host only. Upload bytes arrive in browser_blob frames.
+      secret: z
+        .object({
+          allowedHosts: z.array(z.string()),
+          name: z.string(),
+          value: z.string(),
+        })
+        .optional(),
       tool: z.enum(
         BROWSER_TOOL_NAMES as [BrowserToolName, ...BrowserToolName[]]
       ),
+      upload: z
+        .object({
+          blob_id: z.string().regex(/^[A-Za-z0-9_-]{1,96}$/),
+          fileName: z.string(),
+          mimeType: z.string(),
+          sha256: z.string().regex(/^[a-f0-9]{64}$/),
+        })
+        .optional(),
     })
     .superRefine((payload, context) => {
       const parsed = browserInputSchemas[payload.tool].safeParse(payload.input);

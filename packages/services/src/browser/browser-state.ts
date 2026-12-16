@@ -573,3 +573,20 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
     sweep,
   };
 };
+
+/** Called after a machine reassignment or revocation. A newer binding cannot be forgotten. */
+export const detachMachineBrowsers =
+  (db: Database, store: BrowserStateStore) =>
+  async (agentId: string, workspaceId: string, machineId: string) => {
+    const rows = await db
+      .select()
+      .from(states)
+      .where(
+        and(
+          eq(states.agentId, agentId),
+          eq(states.workspaceId, workspaceId),
+          eq(states.machineId, machineId)
+        )
+      );
+    await Promise.all(rows.map((row) => store.forget(row, row.generation)));
+  };

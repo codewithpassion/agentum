@@ -87,6 +87,7 @@ export const createMachineRelayCore = <S extends RelaySocket>({
   // and input as the person, so the desktop lease decides what they may do.
   const viewers = createViewerHub<S>(
     {
+      browserHeld: computer.browser.held,
       desktopInput: computer.desktopInput,
       desktopScreenshot: computer.desktopScreenshot,
       status: computer.status,
@@ -149,11 +150,18 @@ export const createMachineRelayCore = <S extends RelaySocket>({
       : Promise.resolve();
 
   /** A person's socket, accepted under `viewer`: remember who they are and start sending frames. */
-  const acceptViewer = (socket: S, userId: string, runId?: string): void => {
-    const attachment: ViewerAttachment =
-      runId === undefined
-        ? { kind: "viewer", userId }
-        : { kind: "viewer", runId, userId };
+  const acceptViewer = (
+    socket: S,
+    userId: string,
+    runId?: string,
+    browserProfile?: string
+  ): void => {
+    const attachment: ViewerAttachment = {
+      kind: "viewer",
+      userId,
+      ...(browserProfile ? { browserProfile } : {}),
+      ...(runId ? { runId } : {}),
+    };
     socket.serializeAttachment(attachment);
     viewers.open(socket);
   };

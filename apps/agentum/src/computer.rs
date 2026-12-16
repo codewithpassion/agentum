@@ -1,5 +1,6 @@
 //! Computer protocol v1: machine-local policy, bounded execution and transfers.
 mod audit;
+pub mod browser;
 pub mod files;
 mod policy;
 mod runner;
@@ -404,6 +405,7 @@ struct Computer {
     engine: OnceLock<Arc<Engine>>,
     capabilities: OnceLock<ComputerCapabilities>,
     worker: OnceLock<worker::Worker>,
+    browser: OnceLock<browser::Host>,
 }
 pub fn role(paths: &Paths, name: &str, config: &Config) -> Arc<dyn Role> {
     Arc::new(Computer {
@@ -421,6 +423,7 @@ pub fn role(paths: &Paths, name: &str, config: &Config) -> Arc<dyn Role> {
         engine: OnceLock::new(),
         capabilities: OnceLock::new(),
         worker: OnceLock::new(),
+        browser: OnceLock::new(),
     })
 }
 #[async_trait]
@@ -438,6 +441,19 @@ impl Role for Computer {
                 self.config.computer.allow_root,
                 &self.name,
             )?;
+        }
+        if cfg!(target_os = "linux")
+            && self.config.computer.allow_browser.as_deref() == Some("private")
+        {
+            match browser::Host::start(self) {
+                Ok(host) => {
+                    let _ = self.browser.set(host);
+                }
+                Err(fault) => tracing::warn!(
+                    reason = %fault.message,
+                    "Private browser disabled: no origin list, setup missing or Chromium sandbox self-test failed"
+                ),
+            }
         }
         if self.config.run_as == crate::instance::RunAs::AgentUser {
             let worker = worker::Worker::start(self)?;
@@ -514,7 +530,7 @@ impl Role for Computer {
                 desktop_unavailable_reason: None,
             });
         let capabilities = self.worker.get().map_or(capabilities, |w| w.capabilities());
-        serde_json::to_value(hello(
+        let mut value = serde_json::to_value(hello(
             &wire::hostname(),
             wire::os(),
             wire::arch(),
@@ -533,9 +549,25 @@ impl Role for Computer {
                 .to_string_lossy(),
             capabilities,
         ))
-        .expect("encode hello")
+        .expect("encode hello");
+        if let Some(host) = self.browser.get() {
+            value["capabilities"]["browser"] = host.capability.clone();
+        }
+        value
     }
     fn on_frame(&self, frame: Value, reply: Reply) -> Result<()> {
+        if frame["op"]
+            .as_str()
+            .is_some_and(|op| op.starts_with("browser_"))
+            || frame.get("browser_profile").is_some()
+        {
+            if let Some(host) = self.browser.get() {
+                host.frame(frame, reply)
+            } else {
+                browser::refuse(&frame, reply)
+            }
+            return Ok(());
+        }
         if let Some(worker) = self.worker.get() {
             return worker.frame(frame, reply);
         }
@@ -582,6 +614,9 @@ impl Role for Computer {
         Ok(())
     }
     async fn shutdown(&self, reason: Shutdown) {
+        if let Some(host) = self.browser.get() {
+            host.stop(reason).await;
+        }
         if let Some(worker) = self.worker.get() {
             worker.shutdown(reason);
         }

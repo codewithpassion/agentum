@@ -13,12 +13,14 @@ else
 fi
 for arch in x86_64 aarch64; do
   target="$arch-unknown-linux-musl"
+  case "$arch" in x86_64) name=x64 ;; aarch64) name=arm64 ;; esac
+  bun build --compile --target="bun-linux-$name" ../browser-sidecar/src/main.ts --outfile "target/sidecar-$name"
+  export AGENTUM_SIDECAR="$PWD/target/sidecar-$name"
   rustup target add "$target"
   if [ "$BUILDER" = zigbuild ]; then
     bash scripts/cargo.sh zigbuild --release --locked --target "$target"
   else
-    cross build --release --locked --target "$target"
+    CROSS_CONTAINER_OPTS="-e AGENTUM_SIDECAR=$AGENTUM_SIDECAR" cross build --release --locked --target "$target"
   fi
-  case "$arch" in x86_64) name=x64 ;; aarch64) name=arm64 ;; esac
   cp "target/$target/release/agentum" "dist/agentum-linux-$name"
 done

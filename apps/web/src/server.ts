@@ -15,6 +15,7 @@ import {
   viewerPorts,
   viewerStillAllowed,
 } from "./server/artifact-content/viewer-check.ts";
+import { queueBrowserTombstone } from "./server/browser/machine-host.ts";
 import { compose } from "./server/compose.ts";
 import { frameGuard } from "./server/frame-guard.ts";
 import { setInProcessDispatch } from "./server/in-process.ts";
@@ -227,7 +228,11 @@ const scheduled: ExportedHandlerScheduledHandler<Env> = async (
     (w) => ctx.waitUntil(w),
     ctx.exports
   );
-  const report = await runTick(tickJobs, { clock: systemClock, services });
+  const report = await runTick(tickJobs, {
+    clock: systemClock,
+    queueBrowserTombstone: queueBrowserTombstone(env),
+    services,
+  });
   console.log(JSON.stringify({ event: "tick", ...report }));
   for (const job of report.jobs) {
     if (!job.ok) {
