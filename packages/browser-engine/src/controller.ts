@@ -1,5 +1,5 @@
 import { BROWSER_LIMITS, type BrowserError } from "@repo/protocol/browser";
-import type { DestinationKind, EngineDeps } from "./api.ts";
+import type { DestinationKind, EngineDeps, NavigationPolicy } from "./api.ts";
 import { fail, failure, type Json, originOf, scrub } from "./common.ts";
 import { Recorder } from "./gif.ts";
 import { Tab } from "./tab.ts";
@@ -35,6 +35,25 @@ export class Controller {
   private status: "initial" | "live" | "stopped" = "initial";
   private readonly listeners = new Set<() => void>();
   blocked?: BrowserError;
+  policy?: NavigationPolicy;
+  private destination(origin: string, kind: DestinationKind) {
+    const verdict = this.deps.destination(origin, kind);
+    if (
+      verdict !== "allow" ||
+      kind === "subresource" ||
+      !this.policy?.newDestinations ||
+      this.visited.has(origin) ||
+      this.policy.visitedOrigins.includes(origin)
+    ) {
+      return verdict;
+    }
+    const index = this.policy.approvedOrigins.indexOf(origin);
+    if (index < 0) {
+      return "approval";
+    }
+    this.policy.approvedOrigins.splice(index, 1);
+    return "allow";
+  }
   onDialog?: (tab: Tab) => void;
   readonly transport: CdpTransport;
   readonly deps: EngineDeps;
@@ -279,7 +298,7 @@ export class Controller {
     }
     const verdict =
       origin && this.status !== "stopped" && !tab?.hidden
-        ? this.deps.destination(origin, kind)
+        ? this.destination(origin, kind)
         : "deny";
     if (verdict !== "allow") {
       // A blocked frame document does not undo the action that loaded it.

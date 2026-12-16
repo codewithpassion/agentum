@@ -642,11 +642,11 @@ describe("takeover", () => {
   });
 });
 
-test("capabilities leave out the tools the service can't run until BC.9", async () => {
+test("capabilities include targeted secrets and remote uploads", async () => {
   const { operations } = await setup().core.capabilities(scope);
   expect(operations).toContain("browser_navigate");
-  expect(operations).not.toContain("browser_fill_secret");
-  expect(operations).not.toContain("browser_upload");
+  expect(operations).toContain("browser_fill_secret");
+  expect(operations).toContain("browser_upload");
 });
 
 test("end closes the session and deletes storage", async () => {

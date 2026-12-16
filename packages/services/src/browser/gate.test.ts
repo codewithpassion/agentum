@@ -104,7 +104,19 @@ beforeEach(async () => {
     db,
     intents,
     requests,
-    secrets: { placeholdersFor: () => Promise.resolve(granted) },
+    secrets: {
+      browserGrantFor: () =>
+        Promise.resolve(
+          granted[0]
+            ? {
+                allowedHosts: granted[0].hosts,
+                name: granted[0].name,
+                revision: "r",
+                value: undefined,
+              }
+            : null
+        ),
+    },
     states: { origins: () => Promise.resolve(visited) },
   });
 });
@@ -464,7 +476,7 @@ test("fill_secret needs a granted env secret with hosts, always asks and can't b
   expect(
     await intents.consume({
       grantEpoch: null,
-      input: { ref: "r1", secret: "SITE_PASSWORD" },
+      input: { input: { ref: "r1", secret: "SITE_PASSWORD" }, revision: "r" },
       runId,
       toolKey: "harbourmaster/browser_fill_secret",
       workspaceId: "w1",

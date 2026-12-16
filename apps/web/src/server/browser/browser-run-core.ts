@@ -852,6 +852,15 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       return { newOrigins: [], outcome: lost };
     }
     const result = await runWithPolicy(current, command, next);
+    if (
+      command.tool === "browser_evaluate" &&
+      !result.outcome.ok &&
+      result.outcome.code === "timeout"
+    ) {
+      await closeLive(current.sessionId);
+      await persist();
+      return result;
+    }
     for (const origin of result.newOrigins) {
       visited.add(origin);
     }
@@ -1007,12 +1016,9 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       await load();
       return {
         enforcement: "enforced",
-        // The service answers these `unsupported` until BC.9.
-        operations: BROWSER_TOOL_NAMES.filter(
-          (name) => name !== "browser_fill_secret" && name !== "browser_upload"
-        ),
+        operations: [...BROWSER_TOOL_NAMES],
         popupsAttached: true,
-        recording: "idle",
+        recording: live?.engine.recording?.() ? "recording" : "idle",
         restore: state?.restore ?? "fresh",
         takeover: true,
       };

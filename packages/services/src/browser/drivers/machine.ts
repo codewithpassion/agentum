@@ -3,6 +3,7 @@ import { agents } from "@repo/db/schema/agents";
 import { browserStates } from "@repo/db/schema/browser";
 import type { BrowserError } from "@repo/protocol/browser";
 import { and, eq, exists, gt, isNull, or, sql } from "drizzle-orm";
+import { browserRunPolicy } from "./browser-run.ts";
 import type { DriverContext } from "./context.ts";
 
 const offline: BrowserError = {
@@ -17,7 +18,11 @@ export function createMachineDriver({
   clock,
   host,
   states,
-}: Pick<DriverContext, "db" | "clock" | "host" | "states">): Driver {
+  intents,
+}: Pick<
+  DriverContext,
+  "db" | "clock" | "host" | "states" | "intents"
+>): Driver {
   async function resolve(
     scope: DriverScope,
     opening = false
@@ -94,7 +99,11 @@ export function createMachineDriver({
       async execute(scope, command) {
         const bound = await resolve(scope);
         return bound
-          ? host.execute(bound, command)
+          ? host.execute(
+              bound,
+              command,
+              await browserRunPolicy({ db, intents, states }, bound, command)
+            )
           : { newOrigins: [], outcome: offline };
       },
       async open(scope) {

@@ -46,7 +46,6 @@ import { ServiceError } from "../errors.ts";
 import type { RequestsService } from "../requests.ts";
 import { loadRun } from "../runs/queries.ts";
 import type { Clock, RunRecord } from "../runs/types.ts";
-import type { SecretsService } from "../secrets.ts";
 import type { Principal } from "../workspaces.ts";
 import type { BrowserStateStore } from "./browser-state.ts";
 import {
@@ -56,8 +55,13 @@ import {
   LATE_ORIGIN_TOOL_KEY,
   type MintIntentInput,
 } from "./intents.ts";
+import {
+  type BrowserMaterialDeps,
+  MaterialDenied,
+  material,
+} from "./material.ts";
 
-export interface BrowserGateDeps {
+export interface BrowserGateDeps extends BrowserMaterialDeps {
   clock: Pick<Clock, "now">;
   db: Database;
   intents: BrowserIntents;
@@ -65,8 +69,6 @@ export interface BrowserGateDeps {
     RequestsService,
     "cancelForBrowserLoss" | "needsApproval" | "open"
   >;
-  /** The env secrets a run may use, for the `fill_secret` grant and scope check. */
-  secrets?: Pick<SecretsService, "placeholdersFor">;
   /**
    * The saved-state store, for the origins a conversation's browser has
    * visited. Until BC.4 fills it, it throws; a throw counts as "not visited",
@@ -231,20 +233,6 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
     }
   };
 
-  /** The `fill_secret` grant and scope check at the gate; dispatch checks again. */
-  const requireFillableSecret = async (run: RunRecord, name: string) => {
-    const granted = deps.secrets
-      ? await deps.secrets.placeholdersFor(run.workspaceId, run.agentId, run.id)
-      : [];
-    if (
-      !granted.some((secret) => secret.name === name && secret.hosts.length)
-    ) {
-      throw new GateDenied(
-        "That secret is not granted to this agent for this run, or has no allowed hosts, so it can't be filled in."
-      );
-    }
-  };
-
   /** Rule 3: the rules that depend on the call's input. */
   const inputRule = async (
     run: RunRecord,
@@ -254,7 +242,7 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
   ): Promise<InputRuleHit | null> => {
     if (tool === "browser_fill_secret") {
       const name = textOf(input.secret);
-      await requireFillableSecret(run, name);
+
       return {
         effect: { kind: "fill_secret" },
         summary: `Fill the secret ${name} into a page field`,
@@ -437,7 +425,7 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
         // Approvals bind to the live grant epoch through the digest (open
         // item 8). With no grant yet, the grant's answer binds them.
         grantEpoch: grantEpoch ? grantEpoch : null,
-        input: input ?? null,
+        input: input ? (await material(deps, run, tool, input)).binding : null,
         kind: "call" as const,
         runId: run.id,
         tabId: typeof input?.tabId === "string" ? input.tabId : null,
@@ -588,7 +576,7 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
     try {
       return await decide(principal, run, request);
     } catch (error) {
-      if (error instanceof GateDenied) {
+      if (error instanceof GateDenied || error instanceof MaterialDenied) {
         return { action: "deny", reason: error.message };
       }
       throw error;

@@ -28,7 +28,7 @@ const engine = createEngine(transport, {
     },
   },
   id: () => crypto.randomUUID(),
-  onUncontrolled: () => process.exit(1),
+  onUncontrolled: () => setTimeout(() => process.exit(1), 100),
 });
 async function dispatch(line: string) {
   const frame = JSON.parse(line);
@@ -75,7 +75,10 @@ async function dispatch(line: string) {
       bytes: Buffer.from(frame.bytes, "base64"),
     },
   } as EngineCommand;
-  const { capture, newOrigins, outcome } = await engine.execute(command);
+  const { capture, newOrigins, outcome } = await engine.execute(
+    command,
+    payload.navigation_policy
+  );
   return {
     capture: capture && {
       ...capture,

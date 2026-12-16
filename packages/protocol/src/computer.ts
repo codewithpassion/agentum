@@ -503,6 +503,13 @@ export const BrowserCommandRequestSchema = z.object({
       input: z.record(z.string(), z.json()),
       /** The intent the gate minted for a call that needed one, consumed on the server already. */
       intent_id: z.string().min(1).max(96).nullable(),
+      navigation_policy: z
+        .object({
+          approvedOrigins: z.array(z.string()),
+          newDestinations: z.boolean(),
+          visitedOrigins: z.array(z.string()),
+        })
+        .optional(),
       // Resolved by the trusted host only. Upload bytes arrive in browser_blob frames.
       secret: z
         .object({

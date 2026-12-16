@@ -4,6 +4,9 @@
   "compatibility_date": "2026-08-19",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "main": "src/server.ts",
+  // 30 RGB332 frames at 800x600 measured 313 ms CPU locally. Keep room
+  // for CDP, state checkpoints and other requests sharing this Worker.
+  "limits": { "cpu_ms": 30000 },
   "observability": { "enabled": true },
   "durable_objects": {
     "bindings": [

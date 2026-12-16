@@ -272,6 +272,9 @@ class Recording {
 }
 export class Recorder {
   private current?: Recording;
+  get active() {
+    return !!this.current;
+  }
   clear() {
     this.current?.cancel();
     this.current = undefined;

@@ -19,9 +19,12 @@ import { createAgentsService } from "../agents.ts";
 import { ForbiddenError } from "../authz.ts";
 import { ServiceError } from "../errors.ts";
 import { createEventsService } from "../events.ts";
+import { memoryLibraryBlobs } from "../library/memory.ts";
+import { createLibraryService } from "../library.ts";
 import { createRequestsService } from "../requests.ts";
 import type { RuntimeAdapter } from "../runs/types.ts";
 import { createRunsService } from "../runs.ts";
+import { createSecretsService } from "../secrets.ts";
 import type { Principal } from "../workspaces.ts";
 import { SYSTEM_PRINCIPAL as system } from "../workspaces.ts";
 import { createBrowserStateStore } from "./browser-state.ts";
@@ -129,6 +132,8 @@ let db: ReturnType<typeof migrated>;
 let now: number;
 let agentId: string;
 let runs: ReturnType<typeof createRunsService>;
+let secrets: ReturnType<typeof createSecretsService>;
+let library: ReturnType<typeof createLibraryService>;
 let requests: ReturnType<typeof createRequestsService>;
 let sessionsApi: ReturnType<typeof createBrowserSessions>;
 let events: ReturnType<typeof createEventsService>;
@@ -202,7 +207,29 @@ beforeEach(async () => {
     objects,
     secretsKey: SECRETS_KEY,
   });
-  const gate = createBrowserGate({ clock, db, intents, requests, states });
+  secrets = createSecretsService({
+    atomic,
+    clock,
+    db,
+    events,
+    secretsKey: SECRETS_KEY,
+  });
+  library = createLibraryService({
+    atomic,
+    blobs: memoryLibraryBlobs(),
+    clock,
+    db,
+    events,
+  });
+  const gate = createBrowserGate({
+    clock,
+    db,
+    intents,
+    library,
+    requests,
+    secrets,
+    states,
+  });
   fake = fakeHost();
   sessionsApi = createBrowserSessions({
     atomic,
@@ -219,7 +246,9 @@ beforeEach(async () => {
     gate,
     hosts: { browser_run: fake.host },
     intents,
+    library,
     objects,
+    secrets,
     states,
   });
   // Both listeners, as compose registers them.
@@ -880,8 +909,11 @@ test("a Guardrails change closes the session but keeps the conversation checkpoi
     workspaceId: "w1",
   });
   const [after] = await stateRows();
-  expect(after?.id).toBe(before?.id);
-  expect(after?.generation).not.toBe(before?.generation);
+  if (!(before && after)) {
+    throw new Error("Missing checkpoint");
+  }
+  expect(after.id).toBe(before.id);
+  expect(after.generation).not.toBe(before.generation);
   expect(callsOf("save")).toHaveLength(1);
   expect(callsOf("end")).toHaveLength(1);
 });
@@ -911,4 +943,128 @@ test("an appended interruption releases and audits the claim once across both li
   expect(
     (await audits()).map((row) => JSON.parse(row.payload ?? "{}").reason)
   ).toEqual(["dispatched", "run_ended"]);
+});
+
+async function approveBrowser(result: { outcome: unknown }) {
+  if ((result.outcome as { code?: string }).code !== "approval_required") {
+    throw new Error("Expected an approval");
+  }
+  const { requestId } = result.outcome as { requestId: string };
+  await requests.answer(member, {
+    answer: { decision: "allow_once" },
+    requestId,
+    via: "web",
+  });
+}
+test("fill pins the granted env revision and rechecks run access at dispatch", async () => {
+  const admin = { ...member, isAdmin: true };
+  const { principal, runId } = await start();
+  const name = "LOGIN_PASS";
+  const fill = () =>
+    sessionsApi.call(principal, {
+      input: { ref: "account", secret: name },
+      tool: "browser_fill_secret",
+    });
+  const secret = await secrets.create(admin, {
+    mode: "env",
+    name,
+    value: "fixture-123456789",
+  });
+  expect((await fill()).outcome).toMatchObject({ code: "denied" });
+  await secrets.grant(admin, agentId, secret.id);
+  expect((await fill()).outcome).toMatchObject({ code: "denied" });
+  await secrets.update(admin, secret.id, { allowedHosts: ["login.example"] });
+  await approveBrowser(await fill());
+  await secrets.update(admin, secret.id, { value: "rotated-123456789" });
+  await approveBrowser(await fill());
+  expect(callsOf("execute")).toHaveLength(0);
+  await db
+    .update(runRows)
+    .set({ accessScope: JSON.stringify({ secrets: [] }) })
+    .where(eq(runRows.id, runId));
+  expect((await fill()).outcome).toMatchObject({ code: "denied" });
+  await db
+    .update(runRows)
+    .set({ accessScope: null })
+    .where(eq(runRows.id, runId));
+  expect((await fill()).outcome.ok).toBe(true);
+  expect(callsOf("execute")[0]?.command?.secret).toEqual({
+    allowedHosts: ["login.example"],
+    name,
+    value: "rotated-123456789",
+  });
+  await secrets.update(admin, secret.id, {
+    mode: "proxy",
+    rules: [
+      {
+        header: "Authorization",
+        host: "login.example",
+        template: "Bearer {value}",
+      },
+    ],
+  });
+  expect((await fill()).outcome).toMatchObject({ code: "denied" });
+  expect(JSON.stringify(await audits())).not.toContain("rotated");
+});
+test("upload checks library visibility, etag, MIME and exact approved bytes", async () => {
+  const { principal } = await start();
+  const path = "agents/browser/fixture.txt";
+  const upload = (file = path, etag?: string) =>
+    sessionsApi.call(principal, {
+      input: {
+        path: `/library/${file}`,
+        ref: "file",
+        ...(etag ? { etag } : {}),
+      },
+      tool: "browser_upload",
+    });
+  const bytes = new TextEncoder().encode("file body");
+  await library.write(member, path, bytes);
+  await library.write(member, "agents/other/fixture.txt", bytes);
+  await library.write(member, "agents/browser/fixture.exe", bytes);
+  expect((await upload("agents/other/fixture.txt")).outcome).toMatchObject({
+    code: "denied",
+  });
+  expect((await upload("agents/browser/fixture.exe")).outcome).toMatchObject({
+    code: "denied",
+  });
+  expect((await upload(path, "stale")).outcome).toMatchObject({
+    code: "denied",
+  });
+  await approveBrowser(await upload());
+  const replacement = new TextEncoder().encode("updated file");
+  await library.write(member, path, replacement);
+  await approveBrowser(await upload());
+  expect(callsOf("execute")).toHaveLength(0);
+  expect((await upload()).outcome.ok).toBe(true);
+  expect(callsOf("execute")[0]?.command?.upload).toEqual({
+    bytes: replacement,
+    fileName: "fixture.txt",
+    mimeType: "text/plain",
+    sha256: (await library.versions(member, path))[0]?.sha256 ?? "",
+  });
+});
+test("a stopped recording returns a private GIF handle only", async () => {
+  const { principal } = await start();
+  const stop = () =>
+    sessionsApi.call(principal, {
+      input: { action: "stop", recordingId: "g" },
+      tool: "browser_gif",
+    });
+  fake.state.answer = () => ({
+    capture: {
+      bytes: new Uint8Array([71, 73, 70]),
+      kind: "gif",
+      mimeType: "image/gif",
+    },
+    newOrigins: [],
+    outcome: { action: "stop", ok: true },
+  });
+  await approveBrowser(await stop());
+  const result = await stop();
+  expect(result.image).toBeUndefined();
+  expect(result.outcome).toMatchObject({
+    capture: { byteSize: 3, mimeType: "image/gif" },
+    ok: true,
+  });
 });

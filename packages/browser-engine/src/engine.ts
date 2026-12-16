@@ -6,7 +6,7 @@ import {
   BROWSER_LIMITS as limits,
 } from "@repo/protocol/browser";
 import { act, textSnapshot } from "./actions.ts";
-import type { Engine, EngineDeps } from "./api.ts";
+import type { Engine, EngineDeps, NavigationPolicy } from "./api.ts";
 import type { EngineCommand, EngineResult } from "./commands.ts";
 import { Fault, fail, failure, scopeKey } from "./common.ts";
 import { Controller } from "./controller.ts";
@@ -329,7 +329,10 @@ export function createEngine(
       held = undefined;
     }
   }
-  function enqueue(cmd: EngineCommand): Promise<EngineResult> {
+  function enqueue(
+    cmd: EngineCommand,
+    policy?: NavigationPolicy
+  ): Promise<EngineResult> {
     if (queue.size >= limits.maxQueuedOperations) {
       return Promise.resolve(result(failure("busy")));
     }
@@ -338,9 +341,15 @@ export function createEngine(
       queue.delete(start);
       clearTimeout(timer);
       running = true;
+      if (policy) {
+        c.policy = { ...policy, approvedOrigins: [...policy.approvedOrigins] };
+      }
       run(cmd, reply.resolve)
         .catch(() => reply.resolve(result(failure("outcome_unknown"))))
         .finally(() => {
+          if (c.policy) {
+            c.policy.approvedOrigins = [];
+          }
           running = false;
           queue.values().next().value?.();
         });
@@ -359,7 +368,10 @@ export function createEngine(
     }
     return reply.promise;
   }
-  function execute(cmd: EngineCommand): Promise<EngineResult> {
+  function execute(
+    cmd: EngineCommand,
+    policy?: NavigationPolicy
+  ): Promise<EngineResult> {
     const reject = (code: Parameters<typeof failure>[0]) =>
       Promise.resolve(result(failure(code)));
     if (!c.controlled || cmd.scope.generation < generation) {
@@ -400,7 +412,7 @@ export function createEngine(
         )
       );
     }
-    return enqueue(cmd);
+    return enqueue(cmd, policy);
   }
   return {
     close: () => c.close(),
@@ -419,6 +431,7 @@ export function createEngine(
     },
     execute,
     exportState: (origins) => exportState(c, origins),
+    recording: () => c.recorder.active,
     restoreState: (state) => restoreState(c, state),
     start: () => c.start(),
   };
