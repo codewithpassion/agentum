@@ -122,18 +122,8 @@ export class VmSession extends DurableObject<Env> {
       setAlarm: (at) => ctx.storage.setAlarm(at),
       storage: ctx.storage,
     });
-    // A restarted object has lost the container's inactivity timeout, and the container would stop without a snapshot.
-    ctx.blockConcurrencyWhile(async () => {
-      try {
-        await this.#core.wake();
-      } catch (error) {
-        // A failure here would reset the object and drop the call in flight. The alarm sets the timeout again.
-        console.warn(
-          "VmSession: setting the inactivity timeout failed",
-          error instanceof Error ? error.message : String(error)
-        );
-      }
-    });
+    // No RPC may race the reinstall of the HTTPS intercepts on eviction.
+    ctx.blockConcurrencyWhile(() => this.#core.wake());
   }
 
   /** The platform calls this when an alarm set by the core comes due. */

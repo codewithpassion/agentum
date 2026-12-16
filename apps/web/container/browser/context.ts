@@ -75,15 +75,13 @@ export function scopedTransport(
       !nav ||
       nav.session !== session ||
       nav.target !== p.frameId ||
-      !p.networkId
+      !p.networkId ||
+      p.networkId !== nav.network
     ) {
       return false;
     }
     if (nav.previous) {
-      if (
-        p.redirectedRequestId !== nav.previous ||
-        nav.network !== p.networkId
-      ) {
+      if (p.redirectedRequestId !== nav.previous) {
         return false;
       }
     } else if (p.redirectedRequestId || nav.url !== url.href) {
@@ -94,7 +92,6 @@ export function scopedTransport(
       return false;
     }
     nav.previous = String(p.requestId);
-    nav.network = String(p.networkId);
     return true;
   }
   function paused(event: CdpEvent, session: string) {
@@ -135,6 +132,28 @@ export function scopedTransport(
     }
   }
   const continuations = new Map<string, ReturnType<typeof authorizeHeaders>>();
+  // A frame ID alone can also name a form target. Only arm the chain
+  // for a browser-initiated GET in the tab we just sent Page.navigate to.
+  function networkStart(p: Json, session: string) {
+    if (
+      !nav ||
+      nav.session !== session ||
+      nav.target !== p.frameId ||
+      nav.network ||
+      p.type !== "Document"
+    ) {
+      return;
+    }
+    const request = p.request as Json;
+    if (
+      request.method === "GET" &&
+      request.url === nav.url &&
+      (p.initiator as Json | undefined)?.type === "other" &&
+      p.loaderId === p.requestId
+    ) {
+      nav.network = String(p.requestId);
+    }
+  }
   function track(method: string, p: Json, session: string) {
     if (
       method.startsWith("DOMStorage.") ||
@@ -156,6 +175,7 @@ export function scopedTransport(
     ) {
       documents.delete(String(p.frameId));
     } else if (method === "Network.requestWillBeSent") {
+      networkStart(p, session);
       const doc = documents.get(String(p.frameId));
       if (
         doc &&

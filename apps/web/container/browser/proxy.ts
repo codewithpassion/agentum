@@ -91,13 +91,16 @@ export async function listenProxy(
         throw new Error("Expected HTTP");
       }
       const host = await resolve(url);
-      const headers: import("node:http").OutgoingHttpHeaders = {
-        ...req.headers,
+      const {
+        "proxy-authorization": _auth,
+        "proxy-connection": _connection,
+        ...forwarded
+      } = req.headers;
+      const headers = {
+        ...forwarded,
         connection: "close",
         host: url.host,
       };
-      headers["proxy-authorization"] = undefined;
-      headers["proxy-connection"] = undefined;
       const upstream = request(
         {
           agent: false,

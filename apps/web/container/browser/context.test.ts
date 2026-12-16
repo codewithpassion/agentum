@@ -77,8 +77,24 @@ function fixture() {
   return { ctx, event, pause };
 }
 test("one-use top navigation and redirects stay on the approved session, chain and origin", async () => {
-  const { ctx, pause } = fixture();
+  const { ctx, event, pause } = fixture();
   await ctx.transport.send("Page.navigate", { url: origin }, "s");
+  const first = {
+    frameId: "top",
+    loaderId: "chain",
+    request: { method: "GET", url: `${origin}/` },
+    requestId: "chain",
+    type: "Document",
+  };
+  event("Network.requestWillBeSent", {
+    ...first,
+    initiator: { type: "script" },
+  });
+  expect(pause("script", `${origin}/`)).toEqual([]);
+  event("Network.requestWillBeSent", {
+    ...first,
+    initiator: { type: "other" },
+  });
   expect(pause("foreign", `${origin}/`, {}, "foreign")).toBeUndefined();
   expect(pause("frame", `${origin}/`, { frameId: "child" })).toEqual([]);
   expect(pause("a", `${origin}/`)).toEqual(["real"]);

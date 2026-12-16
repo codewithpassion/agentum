@@ -204,7 +204,7 @@ export function vmBrowser(
     }
     return await rpc({ ...input, claim });
   }
-  async function checkpoint(sleep: boolean) {
+  async function checkpoint(sleep: boolean, requireClose = false) {
     if (!states) {
       return;
     }
@@ -217,7 +217,10 @@ export function vmBrowser(
       await save(scope, !sleep).catch(() => undefined);
     }
     if (sleep) {
-      await rpc({ op: "sleep" }).catch(() => undefined);
+      // At idle, container destruction also closes the browser. A location
+      // change keeps the VM up, so it must confirm shutdown first.
+      const close = rpc({ op: "sleep" });
+      await (requireClose ? close : close.catch(() => undefined));
       await storage.delete(key);
     }
   }

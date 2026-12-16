@@ -811,7 +811,7 @@ export const createVmCore = <TSnapshot extends VmSnapshot>({
           container.running
         ) {
           // Never allow an old VM page to inherit tokenless shell booking.
-          await browsers.checkpoint(true);
+          await browsers.checkpoint(true, true);
         }
         const registry = withRun(previous, egress);
         tokens.delete(egress.run.runId);

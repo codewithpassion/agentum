@@ -595,3 +595,22 @@ test("browser exports do not reset the idle timer and all contexts save before s
     "sleep",
   ]);
 });
+
+test("a container timeout degrades the live generation once without restarting the VM", async () => {
+  const degrade = mock(() => Promise.resolve());
+  const store = {
+    current: () => Promise.resolve({ generation: 1, id: "state" }),
+    degrade,
+    load: () => Promise.resolve({ kind: "none" }),
+    origins: () => Promise.resolve([]),
+  } as unknown as BrowserStateStore;
+  const env = setup(true, () => store);
+  env.container.output = () => stdout({ opened: { resumed: false } });
+  await env.core.setEgress(browserEgress);
+  await env.core.browser({ op: "open", scope });
+  await env.container.destroy("timeout");
+  await env.core.alarm();
+  await env.core.alarm();
+  expect(degrade).toHaveBeenCalledTimes(1);
+  expect(env.container.starts).toBe(1);
+});

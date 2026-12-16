@@ -8,6 +8,7 @@ import {
   type DriverScope,
   type Engine,
   type EngineCommand,
+  TRANSPORT_CLOSED,
 } from "@repo/browser-engine";
 import { launch, work } from "./chrome.ts";
 import { scopedTransport } from "./context.ts";
@@ -24,6 +25,15 @@ import {
 // 1.5 GiB of standard-4 for Chromium, leaving headroom for larger sites.
 const capacity = Math.floor((1536 - 245) / 144);
 const browser = await launch();
+let stopping = false;
+// A dead Chromium cannot accept a fresh context. Discard this daemon too,
+// so a later open can restore from the last durable checkpoint.
+browser.transport.on(({ method }) => {
+  if (method === TRANSPORT_CLOSED && !stopping) {
+    browser.stop();
+    process.exit(1);
+  }
+});
 interface Context {
   active: boolean;
   bind: ReturnType<typeof scopedTransport>["bind"];
@@ -229,6 +239,7 @@ async function reply(input: RequestBody): Promise<Chunk> {
     return chunk(data);
   }
   if (input.op === "sleep") {
+    stopping = true;
     await Promise.allSettled([...contexts.values()].map((ctx) => ctx.close()));
     browser.stop();
     server.close();
