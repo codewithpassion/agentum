@@ -3,9 +3,9 @@ id: BC.2
 title: "Browser engine core over raw CDP and the conformance suite"
 milestone: BC
 size: L
-status: todo
+status: in_progress
 depends_on: [BC.1]
-branch: null
+branch: task/BC.2-browser-engine-core
 lane: engine
 executor: codex
 ---
@@ -29,3 +29,4 @@ Fill `packages/browser-engine` (skeleton from BC.1). It imports only `@repo/prot
 `bun test` in `packages/browser-engine` passes, with unit tests for ref binding, selector refusal, queue limits, cap ordering, IndexedDB typed values round-trip, and the conformance suite on local Chromium: legacy flows, a popup paused before its first request, a two-tab form, a dialog during a click, an iframe child target controlled before it loads, export then restore of cookies, localStorage and an IndexedDB login into a fresh browser. `bun run check` passes.
 
 ## Log
+- 16 Dec 2026: dispatched

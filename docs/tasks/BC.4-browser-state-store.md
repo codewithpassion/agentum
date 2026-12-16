@@ -3,9 +3,9 @@ id: BC.4
 title: "Saved browser state store, captures and the browser tick jobs"
 milestone: BC
 size: M
-status: todo
+status: in_progress
 depends_on: [BC.1]
-branch: null
+branch: task/BC.4-browser-state-store
 lane: services-browser-state
 executor: codex
 ---
@@ -24,3 +24,4 @@ Fill the BC.1 stubs in `packages/services/src/browser/browser-state*.ts` and `ca
 The unit tests the spec's "Tests" paragraph lists under "Unit" (round trip, tampered ciphertext, wrong row, replayed version, wrong-version wrapped key, rewrap of current and previous and origins, 8 MiB cap handling at the store boundary, crash before and after promotion, Forget racing a save, previous-version fallback, transient error keeps the state, expiry on read with the cron off), plus capture expiry on read and Keep. `bun run check`, `bun run test`.
 
 ## Log
+- 16 Dec 2026: dispatched

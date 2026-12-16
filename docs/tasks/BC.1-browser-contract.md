@@ -3,7 +3,7 @@ id: BC.1
 title: "Browser control contract: schema, protocol, registry, engine and service skeletons, bindings"
 milestone: BC
 size: L
-status: in_progress
+status: done
 depends_on: []
 branch: task/BC.1-browser-contract
 lane: contract
@@ -27,3 +27,4 @@ This is the only BC task that changes `packages/db/src/schema`, migrations, `pac
 
 ## Log
 - 16 Dec 2026: dispatched (Opus)
+- 16 Dec 2026: merged e3a4bee5. Registry in apps/web/src/server/browser/hosts.ts; new config keys browserMachineId, browserAllowedHosts; R2 buckets must be created before deploy.

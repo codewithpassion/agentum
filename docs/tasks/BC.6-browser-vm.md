@@ -22,7 +22,7 @@ Probe findings (BC.0): Chromium's own background traffic rode a conversation's p
 - Typed browser RPC alongside exec in `durableVm`, `VmSession` and `vm-core`; `VmContainer.exec` passes stdin; a fixed helper over a private Unix socket; chunked replies.
 - Credentials: `requireToken` in `SecretsOutbound` when `browserLocation` is `vm`, re-registered on change; per-run browser token minted by `VmSession`; the engine's per-hop injection rules exactly as "When the engine adds it" says; setup failures fail instead of logging.
 - Sleep: exports through `container.exec` directly, all contexts before the idle snapshot, writes via the browser-state service.
-- The VM driver in the browser service registry (BC.5 owns the registry file; add the VM driver in its own file and a one-line registration).
+- The VM driver in its own file plus one line in `apps/web/src/server/browser/hosts.ts` (BC.1 made the registry and the stub file).
 
 ## Check
 Unit tests for the proxy address filter, the token injection rules (every B4 case in "Credentials from the browser" as a unit case), `requireToken`, re-mint after eviction. If docker is available, build the image and run Chromium in it with two concurrent conversations and the conformance suite; otherwise record that as not run. `bun run check`, `bun run test`, `bun run build`.

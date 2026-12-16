@@ -3,9 +3,9 @@ id: BC.3
 title: "Browser gate contract on all runtimes, intents, ask keys, settings procedure"
 milestone: BC
 size: L
-status: todo
+status: in_progress
 depends_on: [BC.1]
-branch: null
+branch: task/BC.3-browser-gate-settings
 lane: gate
 executor: claude
 ---
@@ -29,3 +29,4 @@ Spec: `docs/v4/browser-control.md`, sections "Approvals and requests", "Human ha
 Unit tests for: gate allow and wait, flagged and unflagged reply shapes, intents consumed once and two identical calls needing two intents, old client sending no input fails closed, late-discovery reuse, wait voided on session loss, rule-change refusal over OAuth and desk keys, `changeRuntime` not restoring settings, Always allow refused for `fill_secret`. `cargo test` in `apps/agentum` for the hook. `bun run check`, `bun run test`, `bun run build`.
 
 ## Log
+- 16 Dec 2026: dispatched
