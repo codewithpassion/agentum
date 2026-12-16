@@ -3,6 +3,7 @@
 // can act on; anything else goes through `guarded` as a tool error.
 import type { BrowserPort, PortFailure, PortResult } from "@repo/mcp/ports";
 import type { BrowserService } from "@repo/services/browser";
+import type { BrowserSessions } from "@repo/services/browser/session";
 import { isServiceError, type ServiceErrorCode } from "@repo/services/errors";
 import type { Principal } from "@repo/services/workspaces";
 import { bytesToBase64 } from "./base64.ts";
@@ -38,10 +39,11 @@ export const createBrowserPorts = ({
   services,
 }: {
   principal: Principal;
-  services: { browser: BrowserService };
+  services: { browser: BrowserService; browserSessions: BrowserSessions };
 }): BrowserPort => {
-  const { browser } = services;
+  const { browser, browserSessions } = services;
   return {
+    call: (call) => guarded(() => browserSessions.call(principal, call)),
     click: ({ selector }) =>
       settle(async () => ({
         snapshot: await browser.click(principal, selector),

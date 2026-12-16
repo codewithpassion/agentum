@@ -4,6 +4,7 @@ import { artifactSharesRouter } from "./artifact-shares-router.ts";
 import { artifactStorageRouter } from "./artifact-storage-router.ts";
 import { artifactsRouter } from "./artifacts-router.ts";
 import { automationRouter } from "./automation-router.ts";
+import { browserRouter } from "./browser-router.ts";
 import { catalogRouter } from "./catalog-router.ts";
 import { dreamRouter } from "./dream-router.ts";
 import { mergeRouters, router, workspaceProcedure } from "./init.ts";
@@ -40,6 +41,7 @@ export const appRouter = mergeRouters(
       artifactSharesRouter,
       artifactStorageRouter
     ),
+    browser: browserRouter,
     catalog: catalogRouter,
     dream: dreamRouter,
     jobs: jobsRouter,

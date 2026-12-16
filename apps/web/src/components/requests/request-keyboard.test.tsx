@@ -103,7 +103,10 @@ test("question starts empty, radio arrows choose, and Ctrl+Enter sends", async (
 test("takeover action lives on the request; holding control replaces it with cyan status", () => {
   const view: Extract<RequestView, { kind: "takeover" }> = {
     anchorId: null,
-    display: { machineId: "machine", reason: "Sign in" },
+    display: {
+      reason: "Sign in",
+      target: { kind: "computer", machineId: "machine" },
+    },
     expiresAt: "2030-01-01T00:00:00Z",
     id: "r",
     kind: "takeover",

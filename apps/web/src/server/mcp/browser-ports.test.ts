@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { ToolError } from "@repo/mcp/result";
 import { ForbiddenError } from "@repo/services/authz";
 import type { BrowserService } from "@repo/services/browser";
+import type { BrowserSessions } from "@repo/services/browser/session";
 import { ServiceError } from "@repo/services/errors";
 import type { Principal } from "@repo/services/workspaces";
 import { createBrowserPorts } from "./browser-ports.ts";
@@ -22,10 +23,16 @@ const snapshot = {
   url: "https://example.com/",
 };
 
-const portsOver = (browser: Record<string, unknown>) =>
+const portsOver = (
+  browser: Record<string, unknown>,
+  browserSessions: Record<string, unknown> = {}
+) =>
   createBrowserPorts({
     principal: run,
-    services: { browser } as unknown as { browser: BrowserService },
+    services: { browser, browserSessions } as unknown as {
+      browser: BrowserService;
+      browserSessions: BrowserSessions;
+    },
   });
 
 test("navigate returns the snapshot and passes the run principal and url", async () => {
@@ -127,4 +134,28 @@ test("fill returns the selector and the url", async () => {
     url: "https://example.com/",
   });
   expect(seen).toEqual([run, "#email", "a@example.net"]);
+});
+
+test("any other call goes to the browser sessions with the run principal", async () => {
+  const seen: unknown[] = [];
+  const ports = portsOver(
+    {},
+    {
+      call: (who: unknown, toolCall: unknown) => {
+        seen.push(who, toolCall);
+        return Promise.resolve({
+          code: "unsupported",
+          message: "Not yet.",
+          ok: false,
+        });
+      },
+    }
+  );
+  const tabs = { input: {}, tool: "browser_tabs" } as const;
+  expect(await ports.call(tabs)).toEqual({
+    code: "unsupported",
+    message: "Not yet.",
+    ok: false,
+  });
+  expect(seen).toEqual([run, tabs]);
 });

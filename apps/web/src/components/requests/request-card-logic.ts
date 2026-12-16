@@ -435,11 +435,7 @@ export const viewFromOpened = (
 export const viewFromRecord = (
   record: {
     answer?: unknown;
-    display:
-      | ApprovalDisplay
-      | QuestionDisplay
-      | TakeoverDisplay
-      | DecisionsDisplay;
+    display: unknown;
     expiresAt: string;
     id: string;
     kind: RequestKind;

@@ -19,6 +19,10 @@
       {
         "name": "LIVE_ARTIFACT_MAINTENANCE",
         "class_name": "LiveArtifactMaintenance"
+      },
+      {
+        "name": "BROWSER_RUN_CONVERSATION",
+        "class_name": "BrowserRunConversation"
       }
     ]
   },
@@ -76,7 +80,9 @@
       "type": "durable-object",
       "storage": "sqlite"
     },
-    "GuestRun": { "type": "durable-object", "storage": "sqlite" }
+    "GuestRun": { "type": "durable-object", "storage": "sqlite" },
+    // A conversation's Browser Run browser (docs/v4/browser-control.md).
+    "BrowserRunConversation": { "type": "durable-object", "storage": "sqlite" }
   },
   // The minute tick (src/server/tick). Crons are not per environment either:
   // only the production Worker runs them.
@@ -123,7 +129,11 @@
     }
   ],
   "routes": [{ "pattern": "agentumbot.io", "custom_domain": true }],
-  "r2_buckets": [{ "binding": "FILES", "bucket_name": "agentum-v2-files" }],
+  // BROWSER_STATE holds saved browser state and captures; create the bucket before the first deploy.
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "agentum-v2-files" },
+    { "binding": "BROWSER_STATE", "bucket_name": "agentum-v2-browser-state" }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
@@ -161,6 +171,10 @@
           {
             "name": "LIVE_ARTIFACT_MAINTENANCE",
             "class_name": "LiveArtifactMaintenance"
+          },
+          {
+            "name": "BROWSER_RUN_CONVERSATION",
+            "class_name": "BrowserRunConversation"
           }
         ]
       },
@@ -217,7 +231,11 @@
         }
       ],
       "r2_buckets": [
-        { "binding": "FILES", "bucket_name": "agentum-v2-staging-files" }
+        { "binding": "FILES", "bucket_name": "agentum-v2-staging-files" },
+        {
+          "binding": "BROWSER_STATE",
+          "bucket_name": "agentum-v2-staging-browser-state"
+        }
       ],
       "d1_databases": [
         {
@@ -252,6 +270,10 @@
             {
               "name": "LIVE_ARTIFACT_MAINTENANCE",
               "class_name": "LiveArtifactMaintenance"
+            },
+            {
+              "name": "BROWSER_RUN_CONVERSATION",
+              "class_name": "BrowserRunConversation"
             }
           ]
         },
@@ -300,7 +322,11 @@
         ],
         // Previews share the staging bucket; keys are per workspace.
         "r2_buckets": [
-          { "binding": "FILES", "bucket_name": "agentum-v2-staging-files" }
+          { "binding": "FILES", "bucket_name": "agentum-v2-staging-files" },
+          {
+            "binding": "BROWSER_STATE",
+            "bucket_name": "agentum-v2-staging-browser-state"
+          }
         ],
         "d1_databases": [
           {

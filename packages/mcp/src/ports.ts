@@ -1,4 +1,5 @@
 import type { QaAuthorKind, QaStatus, TriggerKind } from "@repo/db/shared";
+import type { BrowserOutcome, BrowserToolCall } from "@repo/protocol/browser";
 import type { DesktopActAction, DesktopAction } from "@repo/protocol/computer";
 import type { DeckCreationPort, DeckPort } from "./tools/deck";
 import type { LivePort } from "./tools/live";
@@ -678,6 +679,14 @@ export interface BrowserSnapshot {
 
 /** The adapter enforces public http(s) destinations, including redirects and DNS resolution. */
 export interface BrowserPort {
+  /**
+   * Any browser tool call that is not a legacy-shaped call of the five tools
+   * above. The browser service answers the tool's result or a stable error
+   * code; until BC.5 it answers `unsupported`.
+   */
+  call: (
+    call: BrowserToolCall
+  ) => Promise<BrowserOutcome<BrowserToolCall["tool"]>>;
   click: (input: {
     selector: string;
   }) => Promise<PortResult<{ snapshot: BrowserSnapshot }>>;

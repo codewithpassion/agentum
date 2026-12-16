@@ -1,0 +1,10 @@
+// The hosts that own a live browser, one per backend. Each task adds its own
+// line here and its own host file beside this one:
+//   browser_run  BC.5  browser-run-host.ts, over BrowserRunConversation
+//   vm           BC.6  vm-host.ts, over VmSession
+//   machine      BC.7  machine-host.ts, over the machine relay
+//   shared_tab   BC.8  shared-tab-host.ts, over the machine relay
+// A backend with no host answers `offline`.
+import type { BrowserHosts } from "@repo/services/browser/ports";
+
+export const browserHostsOf = (_env: Env): BrowserHosts => ({});

@@ -345,6 +345,7 @@ describe("computer and browser capabilities", () => {
     const ports: McpPorts = {
       ...fakePorts,
       browser: {
+        call: uncalled,
         click: uncalled,
         fill: uncalled,
         navigate: uncalled,
@@ -395,6 +396,7 @@ test("computer and browser calls work over MCP and writes respect dry run", asyn
   const ports: McpPorts = {
     ...fakePorts,
     browser: {
+      call: uncalled,
       click: uncalled,
       fill: uncalled,
       navigate: uncalled,

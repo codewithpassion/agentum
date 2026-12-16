@@ -865,7 +865,7 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     // Browser routing, tombstones and validation land in BC.7; until then a
     // client that never reported the capability is never sent a browser op.
     if (isBrowserOp(op) && hello?.capabilities.browser === undefined) {
-      return refusal("bad_request", "This computer does not run a browser.");
+      return refusal("client_error", "This computer does not run a browser.");
     }
   };
   const request = async (

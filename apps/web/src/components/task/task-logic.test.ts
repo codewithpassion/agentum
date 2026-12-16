@@ -170,7 +170,10 @@ test("the pending takeover is the run's open request of that kind", () => {
       id,
       {
         anchorId: null,
-        display: { machineId: "m1", reason: `Reason ${id}` },
+        display: {
+          reason: `Reason ${id}`,
+          target: { kind: "computer", machineId: "m1" },
+        },
         expiresAt: "",
         id,
         kind: "takeover",
