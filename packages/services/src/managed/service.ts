@@ -33,6 +33,7 @@ import {
   CHOICES_MAX,
   type EffortLevel,
   effortOf,
+  type RequestKind,
   runtimeConfigForRun,
   taskFolderPath,
 } from "@repo/db/shared";
@@ -40,6 +41,15 @@ import {
   computerInstructions,
   workspaceInstructions,
 } from "@repo/protocol/attachments";
+import {
+  BROWSER_HELD_TOOLS,
+  BROWSER_MODE_KEY,
+  BROWSER_TOOLS,
+  browserAllowsTakeover,
+  browserEnabled,
+  TAKEOVER_TARGET_KINDS,
+} from "@repo/protocol/browser";
+import type { GateDecision } from "@repo/protocol/browser-gate";
 import {
   base64Length,
   checkImage,
@@ -52,6 +62,7 @@ import {
   outcomeText,
   REQUEST_TAKEOVER_TOOL,
 } from "@repo/protocol/requests";
+import { PLATFORM_KEY } from "@repo/protocol/server-keys";
 import {
   and,
   asc,
@@ -66,6 +77,7 @@ import {
 import { alias } from "drizzle-orm/sqlite-core";
 import { agentPrompt } from "../agent-prompt.ts";
 import { type AgentRecord, findAgent } from "../agents.ts";
+import type { BrowserGate } from "../browser/gate.ts";
 import { mcpServerUrls } from "../connectors/mcp-servers.ts";
 import { hashToken } from "../crypto.ts";
 import { isServiceError } from "../errors.ts";
@@ -173,6 +185,8 @@ const DONE: ManagedStepResult = { next: null };
 
 export interface ManagedServiceOptions {
   atomic: Atomic;
+  /** The server's pre-call gate: decides a blocked call, and opens the approval, tab grant or takeover it needs. */
+  browserGate: Pick<BrowserGate, "evaluate">;
   clock: Clock;
   db: Database;
   /**
@@ -200,7 +214,7 @@ export interface ManagedServiceOptions {
   poller: ManagedPollerPort;
   /** `PUBLIC_BASE_URL`: where the Anthropic agent reaches `/mcp` and the proxy. */
   publicBaseUrl?: string;
-  /** Opens the approval or question a blocked call needs. */
+  /** Opens the question an `ask_user` call asks. */
   requests: Pick<RequestsService, "open">;
   /** What the runs service lends. Lazy where the two services depend on each other. */
   runs: Pick<
@@ -289,6 +303,20 @@ const computerFingerprint = (computer: AgentComputer | null) =>
   computer ? { computer } : {};
 
 /**
+ * The takeover tool's part of the fingerprint, for an agent that has it: its
+ * schema can change, and an agent with no computer gains it with the browser.
+ */
+const takeoverFingerprint = (
+  computer: AgentComputer | null,
+  takeover: boolean
+) =>
+  hasDesktop(computer) || takeover ? { takeover: REQUEST_TAKEOVER_TOOL } : {};
+
+/** A tab grant allows or denies the held call as an approval does; a takeover or a question is a custom tool's result. */
+const confirmsHeldCall = (kind: RequestKind): boolean =>
+  kind === "approval" || kind === "browser_grant";
+
+/**
  * The thinking level a run uses. A subagent keeps its own settings, so it gets
  * none from the agent. Managed Agents has no context-size setting (Anthropic
  * compacts a session itself), so the agent's `contextBudget` is not used here.
@@ -355,8 +383,15 @@ const systemOf = (
     .filter((part) => part !== "")
     .join("\n\n");
 
+/** The browser tools a managed session holds for the gate. */
+const heldBrowserTools = (runtimeConfig: Record<string, unknown>) =>
+  runtimeConfig[BROWSER_MODE_KEY] === "shared_tab"
+    ? BROWSER_TOOLS.map((tool) => tool.name)
+    : BROWSER_HELD_TOOLS;
+
 export const createManagedService = ({
   atomic,
+  browserGate,
   clock,
   db,
   desktopScreenshot,
@@ -495,9 +530,23 @@ export const createManagedService = ({
       },
     });
 
-  /** The tool keys the agent's rules ask about, sorted, with the platform tools a switch covers. */
+  /**
+   * The tool keys the agent's rules ask about, sorted, with the platform tools a switch covers.
+   * The browser tools that can need a person always ask while the browser is on, so the gate sees
+   * each call with its input ("Approvals and requests" rule 2). In shared mode every browser tool
+   * can need a person, because a call without a grant asks for one (rule 3).
+   */
   const runAskKeys = async (agent: AgentRecord, run: RunRecord) => {
-    const result = await askKeysOf(agent);
+    const result = browserEnabled(agent.runtimeConfig)
+      ? [
+          ...new Set([
+            ...(await askKeysOf(agent)),
+            ...heldBrowserTools(agent.runtimeConfig).map(
+              (tool) => `${PLATFORM_KEY}/${tool}`
+            ),
+          ]),
+        ].sort()
+      : await askKeysOf(agent);
     const [room] = await db
       .select({ origin: artifactSessions.origin })
       .from(artifactSessions)
@@ -552,6 +601,7 @@ export const createManagedService = ({
     servers,
     skills,
     system,
+    takeover,
   }: {
     agent: AgentRecord;
     askKeys: string[];
@@ -564,6 +614,7 @@ export const createManagedService = ({
     servers: McpServerRef[];
     skills: SkillRef[];
     system: string;
+    takeover: boolean;
   }): Promise<string> => {
     const input = {
       askKeys,
@@ -574,6 +625,7 @@ export const createManagedService = ({
       name: agent.name,
       skills,
       system,
+      takeover,
     };
     const [row] = await db
       .select()
@@ -1064,12 +1116,14 @@ export const createManagedService = ({
       context.multiPerson
     );
     const askKeys = await runAskKeys(agent, run);
+    const takeover = browserAllowsTakeover(agent.runtimeConfig);
     const fingerprint = await hashToken(
       JSON.stringify({
         // The rules and the custom tools every agent has are part of the registered agent.
         askKeys,
         askUser: ASK_USER_TOOL,
         viewImage: LIBRARY_VIEW_IMAGE_TOOL,
+        ...takeoverFingerprint(computer, takeover),
         ...effortFingerprint(effort),
         model,
         name: agent.name,
@@ -1119,6 +1173,7 @@ export const createManagedService = ({
         servers,
         skills: refs,
         system,
+        takeover,
       });
       await createSession({
         agent,
@@ -1135,6 +1190,7 @@ export const createManagedService = ({
           mcpServers: servers,
           skills: refs,
           system,
+          takeover,
           teamRoom: context.teamRoom,
         },
         relayHost: grants.relayHost,
@@ -1355,7 +1411,24 @@ export const createManagedService = ({
           outcome.message
         );
 
-  /** Opens the takeover a `request_human_takeover` call asks for, or answers the call when none can open. */
+  /**
+   * Whether a wait the gate names belongs to this call. The gate can hand back
+   * a request another call opened (the same tool and input, or the same new
+   * origin), and an answer reaches only the call the request was opened for.
+   */
+  const waitsOnOwnRequest = async (
+    decision: Extract<GateDecision, { action: "wait" }>,
+    toolUseId: string
+  ): Promise<boolean> => {
+    const [row] = await db
+      .select({ toolUseId: runRequests.toolUseId })
+      .from(runRequests)
+      .where(eq(runRequests.id, decision.requestId))
+      .limit(1);
+    return row?.toolUseId === toolUseId;
+  };
+
+  /** Asks the gate for the takeover a `request_human_takeover` call asks for, or answers the call when none opens. */
   const openTakeover = async (
     run: RunRecord,
     gateway: ManagedGateway,
@@ -1363,14 +1436,30 @@ export const createManagedService = ({
     tool: NonNullable<SessionEvent["tool"]>
   ): Promise<CallOutcome> => {
     const asked = tool.input.reason;
+    const target = TAKEOVER_TARGET_KINDS.find(
+      (kind) => kind === tool.input.target
+    );
+    const refuse = async (why: string): Promise<CallOutcome> => {
+      await gateway.sendCustomToolResult(
+        anthropicSessionId,
+        tool.id,
+        `No takeover was opened: ${why}. Go on without the computer or stop and say what you need.`
+      );
+      return "answered";
+    };
+    let decision: GateDecision;
     try {
-      await requests.open(SYSTEM_PRINCIPAL, {
-        kind: "takeover",
-        reason:
-          typeof asked === "string" && asked.trim() !== ""
-            ? asked
-            : "The agent asked for a takeover without a reason.",
+      decision = await browserGate.evaluate(SYSTEM_PRINCIPAL, {
+        input: {
+          reason:
+            typeof asked === "string" && asked.trim() !== ""
+              ? asked
+              : "The agent asked for a takeover without a reason.",
+          ...(target === undefined ? {} : { target }),
+        },
+        kind: "custom_tool",
         runId: run.id,
+        toolKey: REQUEST_TAKEOVER_TOOL.name,
         toolUseId: tool.id,
       });
     } catch (error) {
@@ -1378,10 +1467,61 @@ export const createManagedService = ({
         throw error;
       }
       // No computer, or a takeover already open: a result, not a failed run.
-      await gateway.sendCustomToolResult(
+      return await refuse(error.message);
+    }
+    // A takeover always needs a person, so an allow is refused all the same.
+    if (decision.action === "allow") {
+      return await refuse("the gate opened no request");
+    }
+    if (decision.action === "deny") {
+      return await refuse(decision.reason);
+    }
+    if (!(await waitsOnOwnRequest(decision, tool.id))) {
+      return await refuse("another takeover is already waiting");
+    }
+    return "opened";
+  };
+
+  /**
+   * Asks the gate about a call the session holds for confirmation: confirmed
+   * at once when nobody is needed, or held on the request the gate opened.
+   */
+  const gateToolCall = async (
+    run: RunRecord,
+    gateway: ManagedGateway,
+    anthropicSessionId: string,
+    tool: NonNullable<SessionEvent["tool"]>
+  ): Promise<CallOutcome> => {
+    const decision = await browserGate.evaluate(SYSTEM_PRINCIPAL, {
+      input: tool.input as Payload,
+      kind: "tool",
+      runId: run.id,
+      toolKey: canonicalToolKey({
+        name: tool.name,
+        runtime: "managed",
+        server: tool.server,
+      }),
+      toolUseId: tool.id,
+    });
+    if (decision.action === "allow") {
+      await gateway.confirmTool(anthropicSessionId, tool.id, "allow");
+      return "answered";
+    }
+    if (decision.action === "deny") {
+      await gateway.confirmTool(
         anthropicSessionId,
         tool.id,
-        `No takeover was opened: ${error.message}. Go on without the computer or stop and say what you need.`
+        "deny",
+        decision.reason
+      );
+      return "answered";
+    }
+    if (!(await waitsOnOwnRequest(decision, tool.id))) {
+      await gateway.confirmTool(
+        anthropicSessionId,
+        tool.id,
+        "deny",
+        "Another call waits on the same request. Try again once it is answered."
       );
       return "answered";
     }
@@ -1389,8 +1529,9 @@ export const createManagedService = ({
   };
 
   /**
-   * Handles the one blocked call: a picture is answered at once, anything
-   * else opens a request. "refused" is a call nobody can answer.
+   * Handles the one blocked call: a picture is answered at once, a question
+   * opens a request, and the gate decides a takeover and every held tool call.
+   * "refused" is a call nobody can answer.
    */
   const openRequest = async (
     run: RunRecord,
@@ -1436,19 +1577,7 @@ export const createManagedService = ({
       });
       return "opened";
     }
-    await requests.open(SYSTEM_PRINCIPAL, {
-      input: tool.input as Payload,
-      kind: "approval",
-      runId: run.id,
-      toolKey: canonicalToolKey({
-        name: tool.name,
-        runtime: "managed",
-        server: tool.server,
-      }),
-      toolName: tool.server ? `${tool.server}/${tool.name}` : tool.name,
-      toolUseId: tool.id,
-    });
-    return "opened";
+    return await gateToolCall(run, gateway, anthropicSessionId, tool);
   };
 
   /**
@@ -1544,7 +1673,7 @@ export const createManagedService = ({
       }
       try {
         const text = outcomeText(row.kind, result);
-        if (row.kind === "approval") {
+        if (confirmsHeldCall(row.kind)) {
           await gateway.confirmTool(
             anthropicSessionId,
             row.toolUseId,

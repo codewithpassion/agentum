@@ -12,7 +12,7 @@ import {
 import { migrated } from "@repo/db/test-db";
 import { createMasker } from "@repo/protocol/masker";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createAgentsService } from "./agents.ts";
 
 import { createEventsService } from "./events.ts";
@@ -144,6 +144,13 @@ const service = (lease?: TakeoverLease) =>
 
 test("takeover requires a computer, waits, scrubs reason, and refuses another pending request", async () => {
   const runId = await start();
+  // With the browser on and no computer the takeover would target the browser.
+  await db
+    .update(agentRows)
+    .set({
+      runtimeConfig: sql`json_set(${agentRows.runtimeConfig}, '$.browser', json('false'))`,
+    })
+    .where(eq(agentRows.id, agentId));
   await expect(open(runId)).rejects.toMatchObject({ code: "conflict" });
   await attachComputer();
   const request = await open(runId);

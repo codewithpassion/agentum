@@ -1,5 +1,6 @@
 import type { runRequests } from "@repo/db/schema/requests";
 import { ANSWER_SURFACES } from "@repo/db/shared";
+import { TAKEOVER_TARGET_KINDS } from "@repo/protocol/browser";
 import type { Masker } from "@repo/protocol/masker";
 import {
   type ApprovalAnswer,
@@ -30,7 +31,18 @@ export const openInputSchema = z.discriminatedUnion("kind", [
     ...base,
     input: payloadSchema,
     kind: z.literal("approval"),
+    /**
+     * A summary the server wrote itself (the browser gate). The row then keeps
+     * this summary and no input. No client route sets it.
+     */
+    summary: z.string().min(1).max(2000).optional(),
     toolKey: id.optional(),
+  }),
+  z.strictObject({
+    ...base,
+    kind: z.literal("browser_grant"),
+    machineId: id,
+    reason: takeoverReasonSchema,
   }),
   z.strictObject({
     ...base,
@@ -41,6 +53,8 @@ export const openInputSchema = z.discriminatedUnion("kind", [
     kind: z.literal("takeover"),
     reason: takeoverReasonSchema,
     runId: id,
+    /** What to hand over. Without it: the computer when the agent has one, else the browser. */
+    target: z.enum(TAKEOVER_TARGET_KINDS).optional(),
     toolUseId: id,
   }),
 ]);

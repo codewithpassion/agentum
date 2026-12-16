@@ -296,12 +296,20 @@ describe("gate contract", () => {
     expect(gateReplyFor({ action: "allow", intentId: "i1" }, false)).toEqual({
       required: false,
     });
-    expect(gateReplyFor({ action: "wait", requestId: "r1" }, false)).toEqual({
+    expect(
+      gateReplyFor(
+        { action: "wait", requestId: "r1", requestKind: "approval" },
+        false
+      )
+    ).toEqual({
       required: true,
     });
     expect(
       legacyGateReplySchema.safeParse(
-        gateReplyFor({ action: "wait", requestId: "r1" }, false)
+        gateReplyFor(
+          { action: "wait", requestId: "r1", requestKind: "approval" },
+          false
+        )
       ).success
     ).toBe(true);
   });
@@ -313,10 +321,34 @@ describe("gate contract", () => {
       action: "allow",
       required: false,
     });
-    const wait = gateReplyFor({ action: "wait", requestId: "r1" }, true);
-    expect(wait).toEqual({ action: "wait", requestId: "r1", required: true });
+    const wait = gateReplyFor(
+      { action: "wait", requestId: "r1", requestKind: "approval" },
+      true
+    );
+    expect(wait).toEqual({
+      action: "wait",
+      requestId: "r1",
+      requestKind: "approval",
+      required: true,
+    });
     expect(gateReplySchema.safeParse(allow).success).toBe(true);
     expect(gateReplySchema.safeParse(wait).success).toBe(true);
+  });
+
+  test("a deny carries its reason to a flagged client and asks an unflagged one", () => {
+    const deny = gateReplyFor(
+      { action: "deny", reason: "That secret is not granted." },
+      true
+    );
+    expect(deny).toEqual({
+      action: "deny",
+      reason: "That secret is not granted.",
+      required: true,
+    });
+    expect(gateReplySchema.safeParse(deny).success).toBe(true);
+    expect(gateReplyFor({ action: "deny", reason: "no" }, false)).toEqual({
+      required: true,
+    });
   });
 
   test("the request body takes the flag, the input, toolUseId and kind; today's body still parses", () => {

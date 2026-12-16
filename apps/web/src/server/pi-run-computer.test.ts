@@ -95,6 +95,26 @@ describe("computerExtension", () => {
     ]);
     expect(toolOf(extension, SCREENSHOT).replay).toBe("safe");
   });
+
+  test("brings only the takeover tool when the browser allows takeover and there is no desktop", () => {
+    for (const computer of [
+      undefined,
+      { desktop: false, machineId: "m1" },
+    ] as const) {
+      const extension = computerExtension(computer, depsOf(screenshot), true);
+
+      expect(extension?.name).toBe(COMPUTER_EXTENSION);
+      expect(extension?.tools?.map((tool) => tool.name)).toEqual([TAKEOVER]);
+    }
+  });
+
+  test("a desktop and a browser that allows takeover bring one takeover tool", () => {
+    expect(
+      computerExtension(DESKTOP, depsOf(screenshot), true)?.tools?.map(
+        (tool) => tool.name
+      )
+    ).toEqual([SCREENSHOT, TAKEOVER]);
+  });
 });
 
 describe("installComputer", () => {
@@ -112,6 +132,17 @@ describe("installComputer", () => {
     expect(names(registry)).toEqual([SCREENSHOT, TAKEOVER]);
 
     installComputer(registry, undefined, deps);
+    expect(names(registry)).toEqual([]);
+  });
+
+  test("a browser that stops allowing takeover takes the tool out", () => {
+    const registry = createRegistry();
+    const deps = depsOf(fakeScreenshots().screenshot);
+
+    installComputer(registry, undefined, deps, true);
+    expect(names(registry)).toEqual([TAKEOVER]);
+
+    installComputer(registry, undefined, deps, false);
     expect(names(registry)).toEqual([]);
   });
 
@@ -223,14 +254,28 @@ describe("with Pi Durable", () => {
   /** A requests service that keeps what the gate opened. */
   const fakeRequests = () => {
     const rows: { id: string; outcome: RequestOutcome | null }[] = [];
+    const opened = () => {
+      const [existing] = rows;
+      const row = existing ?? { id: "req1", outcome: null };
+      if (!existing) {
+        rows.push(row);
+      }
+      return row;
+    };
     const port: GateRequests = {
-      needsApproval: () => Promise.resolve(false),
+      // The gate opens the takeover; every other call runs at once.
+      evaluate: (request) =>
+        Promise.resolve(
+          request.kind === "custom_tool"
+            ? {
+                action: "wait",
+                requestId: opened().id,
+                requestKind: "takeover",
+              }
+            : { action: "allow" }
+        ),
       open: () => {
-        const [existing] = rows;
-        const row = existing ?? { id: "req1", outcome: null };
-        if (!existing) {
-          rows.push(row);
-        }
+        const row = opened();
         return Promise.resolve({ id: row.id, outcome: row.outcome });
       },
       outcome: (requestId) =>

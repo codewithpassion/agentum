@@ -139,6 +139,7 @@ import {
 import {
   type BrowserSettingsService,
   createBrowserSettingsService,
+  endAgentBrowsers,
 } from "@repo/services/browser/settings";
 import type { BrowserDriver } from "@repo/services/browser/types";
 import {
@@ -787,12 +788,14 @@ const composeBrowser = ({
   infra,
   library,
   requests,
+  secrets,
 }: {
   db: Database;
   events: EventsService;
   infra: Infra;
   library: LibraryService;
   requests: RequestsService;
+  secrets: SecretsService;
 }) => {
   const objects = infra.browserObjects ?? memoryBrowserObjects();
   const browserStates = createBrowserStateStore({
@@ -815,6 +818,17 @@ const composeBrowser = ({
     db,
     secretsKey: infra.secretsKey,
   });
+  const browserSessions = createBrowserSessions({
+    atomic: infra.atomic,
+    captures: browserCaptures,
+    clock: infra.clock,
+    db,
+    events,
+    hosts: infra.browserHosts ?? {},
+    intents: browserIntents,
+    objects,
+    states: browserStates,
+  });
   return {
     browser: createBrowserService({
       atomic: infra.atomic,
@@ -831,20 +845,19 @@ const composeBrowser = ({
       db,
       intents: browserIntents,
       requests,
-    }),
-    browserIntents,
-    browserSessions: createBrowserSessions({
-      atomic: infra.atomic,
-      captures: browserCaptures,
-      clock: infra.clock,
-      db,
-      events,
-      hosts: infra.browserHosts ?? {},
-      intents: browserIntents,
-      objects,
+      secrets,
       states: browserStates,
     }),
-    browserSettings: createBrowserSettingsService({ db }),
+    browserIntents,
+    browserSessions,
+    browserSettings: createBrowserSettingsService({
+      db,
+      endBrowsers: endAgentBrowsers({
+        db,
+        endConversation: browserSessions.endConversation,
+      }),
+      events,
+    }),
     browserStates,
   };
 };
@@ -1283,6 +1296,13 @@ export const composeWith = ({
   });
   const requests = createRequestsService({
     atomic: infra.atomic,
+    // Its own intents instance: it only turns staged intents live and voids them.
+    browserIntents: createBrowserIntents({
+      atomic: infra.atomic,
+      clock: infra.clock,
+      db,
+      secretsKey: infra.secretsKey,
+    }),
     clock: infra.clock,
     db,
     events,
@@ -1353,7 +1373,7 @@ export const composeWith = ({
     browserSessions,
     browserSettings,
     browserStates,
-  } = composeBrowser({ db, events, infra, library, requests });
+  } = composeBrowser({ db, events, infra, library, requests, secrets });
   // Run ends, agent archive and machine changes end or release a conversation's browser.
   runs.onEvent(browserSessions.onEvent);
   events.onAppend(browserSessions.onEvent);
@@ -1409,6 +1429,7 @@ export const composeWith = ({
   }
   const managed = createManagedService({
     atomic: infra.atomic,
+    browserGate,
     clock: infra.clock,
     db,
     desktopScreenshot: async (machineId, run) => {
@@ -1513,6 +1534,7 @@ export const composeWith = ({
   const map = createMapService({
     agents,
     atomic: infra.atomic,
+    browserSettings,
     clock: infra.clock,
     connectors,
     db,

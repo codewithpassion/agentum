@@ -25,6 +25,7 @@ import { sessionTools } from "./tools/sessions";
 import { skillReadTools } from "./tools/skills-read";
 import { skillWriteTools } from "./tools/skills-write";
 import { slackTools } from "./tools/slack";
+import { takeoverTools } from "./tools/takeover";
 import { teamTools } from "./tools/team";
 import { triggerTools } from "./tools/triggers";
 import { uploadTools } from "./tools/uploads";
@@ -58,6 +59,11 @@ export interface ServerOptions {
   /** False for a run that has a real shell of its own, which then gets no MCP `bash`. Default true. */
   shell?: boolean;
   subagents?: { start: boolean; message?: boolean };
+  /**
+   * A machine run whose browser allows takeover gets `request_human_takeover`.
+   * Its hook answers the call through the gate, so the tool here only refuses.
+   */
+  takeover?: boolean;
   /** The run was woken by its team room and its agent leads that team: it gets the team tools and only read tools and send_message besides. */
   teamRoom?: boolean;
 }
@@ -120,6 +126,26 @@ const skillTools = (ports: McpPorts, readOnly: boolean): ToolDefinition[] =>
         ...(ports.requestUpload ? uploadTools(ports.requestUpload) : []),
       ];
 
+/** The computer, browser and takeover tools a run opted into. A read-only caller gets none. */
+const deviceTools = (
+  ports: McpPorts,
+  {
+    browser,
+    computer,
+    readOnly,
+    takeover,
+  }: Pick<ServerOptions, "browser" | "computer" | "takeover"> & {
+    readOnly: boolean;
+  }
+): ToolDefinition[] =>
+  readOnly
+    ? []
+    : [
+        ...(computer && ports.computer ? computerTools(ports, computer) : []),
+        ...(browser && ports.browser ? browserTools(ports) : []),
+        ...(takeover ? takeoverTools() : []),
+      ];
+
 /** Every tool this server offers, bound to the ports it calls. */
 export const agentumTools = (
   ports: McpPorts,
@@ -134,13 +160,11 @@ export const agentumTools = (
     teamRoom = false,
     shell = true,
     libraryFiles = true,
+    takeover = false,
   }: ServerOptions = {}
 ): readonly ToolDefinition[] => {
   const tools = [
-    ...(computer && !readOnly && ports.computer
-      ? computerTools(ports, computer)
-      : []),
-    ...(browser && !readOnly && ports.browser ? browserTools(ports) : []),
+    ...deviceTools(ports, { browser, computer, readOnly, takeover }),
     ...agentTools(ports),
     ...(subagents && !readOnly
       ? subagentTools(ports, subagents.start, subagents.message)
@@ -208,7 +232,7 @@ export const agentumTools = (
 const unusedPort = (): Promise<never> =>
   Promise.reject(new Error("Only the tool names are read."));
 
-/** Default tool names in registration order; mail, Q&A, computer and browser groups require opt-in. */
+/** Default tool names in registration order; mail, Q&A, computer, browser and takeover groups require opt-in. */
 export const TOOL_NAMES = agentumTools({
   approveSkillVersion: unusedPort,
   artifacts: {

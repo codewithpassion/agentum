@@ -2,7 +2,9 @@
 // ports and not over MCP: `desktop_screenshot`, which returns the picture as an
 // image block, and `request_human_takeover`, which waits inside the call for a
 // person to hand the computer back (`pi-run-gate.ts` makes it). Only a computer
-// that reports a desktop gets them. Kept free of `cloudflare:workers` so bun can
+// that reports a desktop gets the screenshot. The takeover comes with a desktop,
+// or with a browser that allows takeover ("Human handoff" in
+// docs/v4/browser-control.md). Kept free of `cloudflare:workers` so bun can
 // test it; `pi-run.ts` stores the computer from `CloudStart` and installs it.
 import { Type } from "@earendil-works/pi-ai";
 import type {
@@ -80,20 +82,27 @@ const screenshotTool = (
   replay: "safe",
 });
 
-/** The extension for a computer, or nothing for one without a desktop. */
+/**
+ * The extension for a computer, or nothing when the run gets no tool from it:
+ * no desktop and a browser that does not allow takeover.
+ */
 export const computerExtension = (
   computer: StoredComputer | undefined,
-  deps: ComputerToolDeps
-): Extension | undefined =>
-  computer?.desktop
-    ? {
-        name: COMPUTER_EXTENSION,
-        tools: [
-          screenshotTool(computer.machineId, deps.screenshot),
-          deps.takeover,
-        ],
-      }
-    : undefined;
+  deps: ComputerToolDeps,
+  browserTakeover = false
+): Extension | undefined => {
+  const desktop = computer?.desktop ? computer : undefined;
+  if (!(desktop || browserTakeover)) {
+    return;
+  }
+  return {
+    name: COMPUTER_EXTENSION,
+    tools: [
+      ...(desktop ? [screenshotTool(desktop.machineId, deps.screenshot)] : []),
+      deps.takeover,
+    ],
+  };
+};
 
 /**
  * Gives the session the computer tools, or takes them out. An extension that
@@ -103,9 +112,10 @@ export const computerExtension = (
 export const installComputer = (
   registry: Pick<Registry, "install" | "uninstall">,
   computer: StoredComputer | undefined,
-  deps: ComputerToolDeps
+  deps: ComputerToolDeps,
+  browserTakeover = false
 ): void => {
-  const extension = computerExtension(computer, deps);
+  const extension = computerExtension(computer, deps, browserTakeover);
   if (extension) {
     registry.install(extension);
   } else {

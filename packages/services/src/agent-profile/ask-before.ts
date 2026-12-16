@@ -3,6 +3,12 @@
 // for a connector tool, with the server keys made in assignment order, and the
 // bare name for a built-in tool.
 import type { AskLevel } from "@repo/db/shared";
+import {
+  BROWSER_GATEABLE_TOOLS,
+  BROWSER_TOOLS,
+  browserToolKey,
+  browserToolSpec,
+} from "@repo/protocol/browser";
 import { connectorServerKeys, PLATFORM_KEY } from "@repo/protocol/server-keys";
 
 export interface BuiltinAction {
@@ -63,6 +69,46 @@ export const ASK_BY_DEFAULT: ReadonlySet<string> = new Set([
   `${PLATFORM_KEY}/desktop_act`,
   `${PLATFORM_KEY}/desktop_act_headed`,
 ]);
+
+/** The group the browser tools' switches sit under. */
+export const BROWSER_GROUP = "Browser";
+
+/**
+ * The browser tools a person can be asked about (browser-control
+ * "Approvals and requests" rule 6): those whose ask default is not "never".
+ */
+export const BROWSER_ACTIONS: readonly BuiltinAction[] =
+  BROWSER_GATEABLE_TOOLS.map((name) => ({
+    ...(name === "browser_fill_secret"
+      ? { covers: "Always asks: filling a secret can't be always allowed." }
+      : {}),
+    key: browserToolKey(name),
+    label: `Browser: ${browserToolSpec(name).title.toLowerCase()}`,
+  }));
+
+/**
+ * Browser tools whose ask default is "yes": they ask at every level until a
+ * rule says allow, on an agent whose browser is on (`browserAsksByDefault`).
+ * `fill_secret` takes no allow rule, so it always asks.
+ */
+export const BROWSER_ASK_BY_DEFAULT: ReadonlySet<string> = new Set(
+  BROWSER_TOOLS.filter((tool) => tool.askDefault === "yes").map((tool) =>
+    browserToolKey(tool.name)
+  )
+);
+
+/**
+ * What a person reads for the browser tools that never ask (reads such as
+ * snapshot and console). Kept apart from the gateable keys so the
+ * "everything" level does not ask about reads.
+ */
+export const BROWSER_READ_LABELS: Readonly<Record<string, string>> =
+  Object.fromEntries(
+    BROWSER_TOOLS.filter((tool) => tool.askDefault === "never").map((tool) => [
+      browserToolKey(tool.name),
+      tool.title.toLowerCase(),
+    ])
+  );
 
 /** What a person reads for a platform tool a switch covers, by rule key. */
 export const PLATFORM_TOOL_LABELS: Readonly<Record<string, string>> = {
@@ -142,6 +188,13 @@ export const gateableActions = (
       (action): GateableAction => ({
         ...action,
         group: BUILTIN_GROUP,
+        kind: "builtin",
+      })
+    ),
+    ...BROWSER_ACTIONS.map(
+      (action): GateableAction => ({
+        ...action,
+        group: BROWSER_GROUP,
         kind: "builtin",
       })
     ),

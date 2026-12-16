@@ -8,6 +8,7 @@ import {
   type EntryRecord,
   Harness,
 } from "@earendil-works/pi-durable";
+import { browserAllowsTakeover } from "@repo/protocol/browser";
 import type { Masker } from "@repo/protocol/masker";
 import { CLOUD_LEASE_MS } from "@repo/services/cloud/lease";
 import {
@@ -141,6 +142,8 @@ const VM_KEY = "linux-vm";
 const EGRESS_TOKEN_KEY = "vm-egress-token";
 /** The agent's computer as the newest run's `CloudStart` gave it, so the wake path installs the same computer tools and prompt paragraph. Absent means none. */
 const COMPUTER_KEY = "computer";
+/** Whether the newest run's browser allows a person to take it over, so the wake path installs `request_human_takeover` without a desktop. Absent means false. */
+const BROWSER_TAKEOVER_KEY = "browser-takeover";
 /** Whether the isolate's agent may reach the network, so the wake path installs the same `web_fetch` the run did. Absent means true. */
 const NETWORK_KEY = "network-access";
 /** Whether the session is a lead's run in its team room, which gets no file-writing, shell, web or script tool. Absent means false. */
@@ -276,7 +279,8 @@ export class PiRun extends DurableObject<Env> {
         (await this.ctx.storage.get<boolean>(ROOM_KEY)) ?? false
       );
       this.#installComputer(
-        await this.ctx.storage.get<StoredComputer>(COMPUTER_KEY)
+        await this.ctx.storage.get<StoredComputer>(COMPUTER_KEY),
+        (await this.ctx.storage.get<boolean>(BROWSER_TAKEOVER_KEY)) ?? false
       );
       this.#installTools(
         (await this.ctx.storage.get<ServerTools>(TOOLS_KEY)) ?? {}
@@ -327,8 +331,8 @@ export class PiRun extends DurableObject<Env> {
     recordSkip: (runId, skip) =>
       this.#services().runs.recordDryRunSkip(SYSTEM_PRINCIPAL, runId, skip),
     requests: {
-      needsApproval: (input) =>
-        this.#services().requests.needsApproval(SYSTEM_PRINCIPAL, input),
+      evaluate: (request) =>
+        this.#services().browserGate.evaluate(SYSTEM_PRINCIPAL, request),
       open: (input) => this.#services().requests.open(SYSTEM_PRINCIPAL, input),
       outcome: (requestId) =>
         this.#services().requests.outcome(SYSTEM_PRINCIPAL, requestId),
@@ -532,24 +536,33 @@ export class PiRun extends DurableObject<Env> {
   }
 
   /**
-   * Gives the session the computer tools when the agent's computer has a desktop,
-   * and takes them out otherwise. They go in right after the environment's tools,
-   * the same place on a start and on a wake, so Pi does not re-declare the tools.
+   * Gives the session the computer tools when the agent's computer has a desktop
+   * or its browser allows takeover, and takes them out otherwise. They go in right
+   * after the environment's tools, the same place on a start and on a wake, so Pi
+   * does not re-declare the tools.
    */
-  #installComputer(computer: StoredComputer | undefined) {
-    installComputer(this.registry, computer, {
-      screenshot: async (machineId) => {
-        const { agentId, runId } = await this.#storedRun(
-          DESKTOP_SCREENSHOT_TOOL
-        );
-        return takeDesktopScreenshot(this.#compose().relay, machineId, {
-          agentId,
-          kind: "agent",
-          runId,
-        });
+  #installComputer(
+    computer: StoredComputer | undefined,
+    browserTakeover: boolean
+  ) {
+    installComputer(
+      this.registry,
+      computer,
+      {
+        screenshot: async (machineId) => {
+          const { agentId, runId } = await this.#storedRun(
+            DESKTOP_SCREENSHOT_TOOL
+          );
+          return takeDesktopScreenshot(this.#compose().relay, machineId, {
+            agentId,
+            kind: "agent",
+            runId,
+          });
+        },
+        takeover: this.#gate.requestTakeover,
       },
-      takeover: this.#gate.requestTakeover,
-    });
+      browserTakeover
+    );
   }
 
   /**
@@ -1427,8 +1440,10 @@ export class PiRun extends DurableObject<Env> {
     } else {
       await this.ctx.storage.delete(COMPUTER_KEY);
     }
+    const browserTakeover = browserAllowsTakeover(input.agent.runtimeConfig);
+    await this.ctx.storage.put(BROWSER_TAKEOVER_KEY, browserTakeover);
     await this.#selectEnvironment(input);
-    this.#installComputer(input.computer);
+    this.#installComputer(input.computer, browserTakeover);
     try {
       await this.#vm?.setRun(runRefOf(input));
     } catch (error) {

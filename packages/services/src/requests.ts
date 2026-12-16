@@ -18,6 +18,17 @@ import {
   TOOL_RULE_MODES,
 } from "@repo/db/shared";
 import {
+  BROWSER_LOCATION_KEY,
+  BROWSER_MODE_KEY,
+  BROWSER_SETTINGS_DEFAULTS,
+  type BrowserLocation,
+  type BrowserMode,
+  browserAllowsTakeover,
+  browserBackendOf,
+  browserToolOfKey,
+  browserToolSpec,
+} from "@repo/protocol/browser";
+import {
   approvalAnswerSchema,
   approvalSummary,
   toolKey as canonicalToolKey,
@@ -26,6 +37,7 @@ import {
   decisionsDisplaySchema,
   questionAnswerSchema,
   questionDisplaySchema,
+  type TakeoverTarget,
   takeoverDisplaySchema,
 } from "@repo/protocol/requests";
 import {
@@ -40,8 +52,9 @@ import {
 } from "drizzle-orm";
 import { ulid } from "ulidx";
 import { z } from "zod";
-import { findAgent } from "./agents.ts";
+import { type AgentRecord, findAgent } from "./agents.ts";
 import { authorize, ForbiddenError } from "./authz.ts";
+import type { BrowserIntents } from "./browser/intents.ts";
 import { ERROR_REASON, ServiceError } from "./errors.ts";
 import { redactToolPayload } from "./events/scrub.ts";
 import type { EventInput, EventsService } from "./events.ts";
@@ -161,6 +174,7 @@ const refuseDecisions = (row: RequestRow) => {
 
 const TTL = {
   approval: APPROVAL_TTL_MS,
+  browser_grant: APPROVAL_TTL_MS,
   decisions: DECISIONS_TTL_MS,
   question: QUESTION_TTL_MS,
   takeover: TAKEOVER_TTL_MS,
@@ -190,8 +204,45 @@ const computerTakeoverOf = (row: {
     : null;
 };
 
+/** The browser an agent's settings select, for a takeover of its browser. */
+const browserBackendOfAgent = (agent: AgentRecord) => {
+  const config = agent.runtimeConfig as Record<string, unknown>;
+  return browserBackendOf(
+    (config[BROWSER_LOCATION_KEY] as BrowserLocation | undefined) ??
+      BROWSER_SETTINGS_DEFAULTS[BROWSER_LOCATION_KEY],
+    (config[BROWSER_MODE_KEY] as BrowserMode | undefined) ??
+      BROWSER_SETTINGS_DEFAULTS[BROWSER_MODE_KEY]
+  );
+};
+
+/**
+ * A persistent rule on a browser tool is written only by a member on a
+ * browser session (browser-control "Approvals and requests" rule 7): never an
+ * OAuth client, API key or desk key acting for them.
+ */
+const requireBrowserRuleSession = (principal: Principal, toolKey: string) => {
+  if (
+    browserToolOfKey(toolKey) &&
+    !(principal.kind === "user" && principal.via === "session")
+  ) {
+    throw new ForbiddenError("requests.browser_rule");
+  }
+};
+
+const FILL_SECRET_ALWAYS =
+  "Filling a secret can't be always allowed. Allow it once instead.";
+
+/** `fill_secret` is asked about every time (rule 6): no standing allow. */
+const refuseStandingAllow = (toolKey: string | null, mode: string) => {
+  const tool = toolKey ? browserToolOfKey(toolKey) : null;
+  if (tool && mode === "allow" && !browserToolSpec(tool).alwaysAllowable) {
+    throw new ServiceError("invalid", FILL_SECRET_ALWAYS);
+  }
+};
+
 export const createRequestsService = ({
   atomic,
+  browserIntents,
   clock,
   db,
   events,
@@ -200,6 +251,8 @@ export const createRequestsService = ({
   guestPresence,
   runTokenKey,
 }: {
+  /** Turns the intents the browser gate staged for a request live once a person allows it. */
+  browserIntents?: Pick<BrowserIntents, "activate" | "void">;
   runTokenKey?: string;
   guestPresence?: (scope: {
     artifactId: string;
@@ -401,6 +454,8 @@ export const createRequestsService = ({
     raw: z.input<typeof ruleSetInputSchema>
   ) => {
     const input = ruleSetInputSchema.parse(raw);
+    requireBrowserRuleSession(principal, input.toolKey);
+    refuseStandingAllow(input.toolKey, input.mode);
     const { agent, user } = await ruleAgent(principal, input.agentId);
     const row = {
       ...input,
@@ -467,6 +522,7 @@ export const createRequestsService = ({
     raw: z.input<typeof ruleKeyInputSchema>
   ) => {
     const input = ruleKeyInputSchema.parse(raw);
+    requireBrowserRuleSession(principal, input.toolKey);
     const { agent, user } = await ruleAgent(principal, input.agentId);
     requireAgentOwnerOrAdmin(user, agent, "requests.remove_rule");
     await db
@@ -617,18 +673,39 @@ export const createRequestsService = ({
       runtime: agent?.runtime ?? "machine",
     });
   };
-  const takeoverComputer = async (run: RunRecord) => {
-    const [agent] = await db
-      .select({ computerMachineId: agents.computerMachineId })
-      .from(agents)
-      .where(
-        and(eq(agents.id, run.agentId), eq(agents.workspaceId, run.workspaceId))
-      );
+  /**
+   * What a takeover hands over. A named target must exist; without one, the
+   * computer when the agent has one, else its browser when that allows
+   * takeover. A browser target is the run's conversation.
+   */
+  const takeoverTarget = async (
+    run: RunRecord,
+    asked: "computer" | "browser" | undefined
+  ): Promise<TakeoverTarget> => {
+    const agent = await findAgent(db, {
+      id: run.agentId,
+      workspaceId: run.workspaceId,
+    });
     const computerMachineId = agent?.computerMachineId ?? null;
-    if (!computerMachineId) {
-      throw new ServiceError("conflict", "Agent has no computer");
+    const browser =
+      agent !== null &&
+      browserAllowsTakeover(agent.runtimeConfig as Record<string, unknown>);
+    if (asked !== "browser" && computerMachineId) {
+      return { kind: "computer", machineId: computerMachineId };
     }
-    return computerMachineId;
+    if (asked !== "computer" && agent && browser) {
+      return {
+        backend: browserBackendOfAgent(agent),
+        conversationId: run.sessionId,
+        kind: "browser",
+      };
+    }
+    throw new ServiceError(
+      "conflict",
+      asked === "browser"
+        ? "Agent's browser can't be taken over"
+        : "Agent has no computer"
+    );
   };
   const effectBinding = async (
     run: RunRecord,
@@ -651,6 +728,58 @@ export const createRequestsService = ({
       .map((byte) => byte.toString(16).padStart(2, "0"))
       .join("");
   };
+  /**
+   * The display of a request the browser gate opened: a tab grant, or an
+   * approval with the gate's own summary. Null for any other request.
+   */
+  const browserDisplay = async (
+    run: RunRecord,
+    input: z.infer<typeof openInputSchema>,
+    masker: Awaited<ReturnType<typeof secrets.maskerFor>>,
+    toolKey: string
+  ): Promise<RequestRecord["display"] | null> => {
+    if (input.kind === "browser_grant") {
+      return {
+        allowedOrigins: [],
+        conversationId: run.sessionId,
+        machineId: input.machineId,
+        pairingCode: pairingCode(),
+        reason: scrubText(masker, input.reason),
+      };
+    }
+    if (input.kind !== "approval" || input.summary === undefined) {
+      return null;
+    }
+    // The browser gate wrote this summary from the full input it digested.
+    // The row keeps no raw input (browser-control "Approvals and requests"
+    // rule 1). The summary may name an origin: the request row is the one
+    // place outside an encrypted blob that may, so a person can see where the
+    // agent wants to go (open item 8).
+    return {
+      input: {},
+      ...((await peerRootsOf(db, run)).length > 0 ? { peerRun: true } : {}),
+      summary: scrubText(masker, input.summary),
+      toolKey,
+      toolName: input.toolName,
+    };
+  };
+  const takeoverDisplay = async (
+    run: RunRecord,
+    input: Extract<z.infer<typeof openInputSchema>, { kind: "takeover" }>,
+    masker: Awaited<ReturnType<typeof secrets.maskerFor>>
+  ) => {
+    // A message from outside has no business asking a person to take over a computer.
+    if ((await peerRootsOf(db, run)).length > 0) {
+      throw new ServiceError(
+        "conflict",
+        "A takeover can't be requested in work that started with a message from a peer"
+      );
+    }
+    return {
+      reason: scrubText(masker, input.reason),
+      target: await takeoverTarget(run, input.target),
+    };
+  };
   const prepareOpen = async (
     run: RunRecord,
     input: z.infer<typeof openInputSchema>
@@ -661,17 +790,11 @@ export const createRequestsService = ({
     const masker = await secrets.maskerFor(run.workspaceId, run.agentId);
     const toolKey = await approvalToolKey(run, input);
     if (input.kind === "takeover") {
-      // A message from outside has no business asking a person to take over a computer.
-      if ((await peerRootsOf(db, run)).length > 0) {
-        throw new ServiceError(
-          "conflict",
-          "A takeover can't be requested in work that started with a message from a peer"
-        );
-      }
-      return {
-        reason: scrubText(masker, input.reason),
-        target: { kind: "computer", machineId: await takeoverComputer(run) },
-      };
+      return await takeoverDisplay(run, input, masker);
+    }
+    const browser = await browserDisplay(run, input, masker, toolKey);
+    if (browser) {
+      return browser;
     }
     if (input.kind === "approval") {
       const clean = redactToolPayload(
@@ -687,6 +810,9 @@ export const createRequestsService = ({
         toolKey,
         toolName: input.toolName,
       };
+    }
+    if (input.kind !== "question") {
+      throw new ServiceError("invalid", "Unknown request kind");
     }
     return {
       questions: input.questions.map((question) => ({
@@ -833,7 +959,7 @@ export const createRequestsService = ({
       return requestRecord(winner);
     }
     await announce(row, "request.opened", {
-      display,
+      display: eventDisplay(row.kind, display),
       expiresAt: row.expiresAt,
       kind: row.kind,
       toolKey: row.toolKey,
@@ -1101,7 +1227,7 @@ export const createRequestsService = ({
       throw new ServiceError("conflict", "The decisions could not be raised");
     }
     await announce(row, "request.opened", {
-      display,
+      display: eventDisplay(row.kind, display),
       expiresAt: row.expiresAt,
       kind: row.kind,
       toolKey: row.toolKey,
@@ -1351,6 +1477,21 @@ export const createRequestsService = ({
       );
     }
   };
+  /** Who may turn an answer into a standing allow rule, and on what. */
+  const checkAlwaysAllow = async (principal: Principal, row: RequestRow) => {
+    refuseStandingAllow(row.toolKey, "allow");
+    if (row.toolKey) {
+      requireBrowserRuleSession(principal, row.toolKey);
+    }
+    await requireAlwaysAllowRight(principal, row.agentId);
+    const run = await loadRun(db, row.runId, row.workspaceId);
+    if (run && (await peerRootsOf(db, run)).length > 0) {
+      throw new ServiceError(
+        "invalid",
+        "Always allow can't be set from work that started with a message from a peer. Allow it once instead."
+      );
+    }
+  };
   const answer = async (
     principal: Principal,
     raw: z.input<typeof answerInputSchema>
@@ -1369,14 +1510,7 @@ export const createRequestsService = ({
     const parsed = answerSchemas[row.kind].parse(input.answer);
     await checkProposalAnswer(principal, row, parsed);
     if ("decision" in parsed && parsed.decision === "always_allow") {
-      await requireAlwaysAllowRight(principal, row.agentId);
-      const run = await loadRun(db, row.runId, row.workspaceId);
-      if (run && (await peerRootsOf(db, run)).length > 0) {
-        throw new ServiceError(
-          "invalid",
-          "Always allow can't be set from work that started with a message from a peer. Allow it once instead."
-        );
-      }
+      await checkAlwaysAllow(principal, row);
     }
     const masker = await secrets.maskerFor(row.workspaceId, row.agentId);
     // The row keeps what the person typed, which the runtime hands to the
@@ -1418,6 +1552,13 @@ export const createRequestsService = ({
       .returning();
     if (!closed) {
       throw new ServiceError("conflict", "Already answered");
+    }
+    if (browserIntents && allowsCall(parsed)) {
+      // A crash before this leaves the staged intents void: the call fails closed.
+      await browserIntents.activate({
+        requestId: closed.id,
+        workspaceId: closed.workspaceId,
+      });
     }
     if (
       "decision" in parsed &&
@@ -1592,6 +1733,41 @@ export const createRequestsService = ({
     }
     await announce(closed, "request.cancelled", {}, principal.userId);
     await resume(closed);
+  };
+  /**
+   * A wait whose browser control or session was lost (open item 2): its
+   * requests close as cancelled, the waiting runtime wakes and denies the
+   * call, and the intents staged for them are voided so a late answer allows
+   * nothing. The protocol has no `session_lost` outcome, so cancelled it is.
+   */
+  const cancelForBrowserLoss = async (input: {
+    requestIds: readonly string[];
+    workspaceId: string;
+  }) => {
+    if (input.requestIds.length === 0) {
+      return 0;
+    }
+    await browserIntents?.void({
+      requestIds: input.requestIds,
+      workspaceId: input.workspaceId,
+    });
+    const closed = await db
+      .update(runRequests)
+      .set({ questionKeys: null, status: "cancelled" })
+      .where(
+        and(
+          eq(runRequests.workspaceId, input.workspaceId),
+          inArray(runRequests.id, [...input.requestIds]),
+          eq(runRequests.status, "pending")
+        )
+      )
+      .returning();
+    for (const row of closed) {
+      // biome-ignore lint/performance/noAwaitInLoops: ordered cancellation events
+      await announce(row, "request.cancelled", { reason: "session_lost" });
+      await resume(row);
+    }
+    return closed.length;
   };
   const outcome = async (principal: Principal, requestId: string) =>
     outcomeOf((await requireRequest(principal, requestId)).row);
@@ -1860,6 +2036,7 @@ export const createRequestsService = ({
     answerDecisions,
     askLevel,
     cancel,
+    cancelForBrowserLoss,
     cancelForRun,
     defersQuestion,
     dismissDecisions,
@@ -1893,3 +2070,47 @@ const validEffectReceipt = (
   display: RequestRecord["display"],
   binding?: string
 ) => "effectBinding" in display && display.effectBinding === binding;
+
+/** Whether an answer lets the call it was asked about run. */
+/**
+ * Whether an answer approves the call its staged intents wait on. A tab grant
+ * does not: its intents bind to the epoch the extension reports when the
+ * grant completes, so that step activates them (`activate` with `grantEpoch`).
+ */
+const allowsCall = (answer: unknown): boolean =>
+  typeof answer === "object" &&
+  answer !== null &&
+  "decision" in answer &&
+  (answer.decision === "allow_once" || answer.decision === "always_allow");
+
+/**
+ * The display a `request.opened` event carries. A summary the browser gate
+ * wrote may name an origin, and a tab grant's reason and pairing code are for
+ * the request row only (open item 8), so the event leaves them out.
+ */
+const eventDisplay = (
+  kind: string,
+  display: RequestRecord["display"]
+): RequestRecord["display"] => {
+  if (kind === "browser_grant") {
+    const {
+      pairingCode: _code,
+      reason: _reason,
+      ...rest
+    } = display as Record<string, unknown>;
+    return rest as RequestRecord["display"];
+  }
+  if (typeof display === "object" && display !== null && "summary" in display) {
+    const { summary: _summary, ...rest } = display;
+    return rest as RequestRecord["display"];
+  }
+  return display;
+};
+
+const PAIRING_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/** The code a person matches in Needs you and in the extension popup. */
+const pairingCode = (): string =>
+  [...crypto.getRandomValues(new Uint8Array(6))]
+    .map((byte) => PAIRING_ALPHABET[byte % PAIRING_ALPHABET.length])
+    .join("");

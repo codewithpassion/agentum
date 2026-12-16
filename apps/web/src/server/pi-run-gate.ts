@@ -1,6 +1,10 @@
 // Asks a person before a ruled tool runs, and lets the agent ask a question.
 // Kept free of `cloudflare:workers` so bun can test it; `pi-run.ts` supplies the
-// requests service and installs the extension.
+// requests service and the browser gate, and installs the extension.
+//
+// Every call asks the server's gate (docs/v4/browser-control.md, "Approvals
+// and requests"), which decides and opens any approval, tab grant or takeover
+// itself. The hook only waits on the request the gate names.
 //
 // The gate is a `beforeTool` hook of Pi's tool task, not a wrapper around each
 // tool. A tool task runs the hook before it records its intent, so a task cut
@@ -15,7 +19,7 @@
 //
 // A dry run answers before any of that: a call that is not read-only is blocked
 // with a "Skipped in dry run" text and recorded as a `run.dry_run_skipped`
-// event, so no rule lookup and no request is ever made, and nobody is asked.
+// event, so the gate is never asked and no request is ever made, and nobody is asked.
 //
 // A wait ends in one of three ways: `answered(requestId)` (the RPC from the
 // platform after an answer, an expiry or a cancel), `checkOpen()` (the lease
@@ -32,6 +36,12 @@ import {
   type ToolRegistration,
   ToolTask,
 } from "@earendil-works/pi-durable";
+import { TAKEOVER_TARGET_KINDS } from "@repo/protocol/browser";
+import type {
+  GateDecision,
+  GateRequest,
+  GateRequestKind,
+} from "@repo/protocol/browser-gate";
 import type { Masker } from "@repo/protocol/masker";
 import {
   ASK_USER_TOOL,
@@ -56,47 +66,33 @@ import type { ToolOrigin } from "./pi-run-mcp.ts";
 /** The extension's name in the registry. */
 export const GATE_EXTENSION = "hm-request-gate";
 
-/** How long a rule lookup is trusted. An answer that sets a rule clears it at once. */
-export const RULE_CACHE_MS = 30_000;
-
-const takeoverArgsSchema = z.object({ reason: z.string().min(1) });
+const takeoverArgsSchema = z.object({
+  reason: z.string().min(1),
+  target: z.enum(TAKEOVER_TARGET_KINDS).optional(),
+});
 
 const ASK_USER_SECTION = "ask-user";
 const ASK_USER_PROMPT =
   "Use the ask_user tool when you cannot go on without a person's answer, such as a choice only they can make; it can wait for hours, so try everything else first and ask one clear question.";
 
-/** A request a run opens for a person. `toolUseId` is Pi's tool call id, so opening twice finds the first. */
-export type OpenRequest =
-  | {
-      input: Record<string, unknown>;
-      kind: "approval";
-      runId: string;
-      toolKey: string;
-      toolName: string;
-      toolUseId: string;
-    }
-  | {
-      kind: "question";
-      questions: Question[];
-      runId: string;
-      toolName: string;
-      toolUseId: string;
-    }
-  | {
-      kind: "takeover";
-      reason: string;
-      runId: string;
-      toolUseId: string;
-    };
+/** A question a run opens for a person. `toolUseId` is Pi's tool call id, so opening twice finds the first. */
+export interface OpenRequest {
+  kind: "question";
+  questions: Question[];
+  runId: string;
+  toolName: string;
+  toolUseId: string;
+}
 
-/** The requests service as the run itself uses it. `pi-run.ts` binds the system principal. */
+/** The requests service and the browser gate as the run itself uses them. `pi-run.ts` binds the system principal. */
 export interface GateRequests {
-  /** Whether the agent has an "ask" rule for the tool. */
-  needsApproval: (input: {
-    runId: string;
-    toolKey: string;
-  }) => Promise<boolean>;
-  /** Opens the request, or returns the one already open for the tool call. */
+  /**
+   * The server's pre-call gate: allows the call, or opens the approval, tab
+   * grant or takeover the call needs and names it. Opening again for the same
+   * tool call finds the first request.
+   */
+  evaluate: (request: GateRequest) => Promise<GateDecision>;
+  /** Opens the question, or returns the one already open for the tool call. */
   open: (
     input: OpenRequest
   ) => Promise<{ id: string; outcome: RequestOutcome | null }>;
@@ -109,7 +105,6 @@ export interface GateDeps {
   isDryRun: () => Promise<boolean>;
   /** The masker for the secrets of the run's agent, or null when it has none. */
   maskerOf: () => Promise<Masker | null>;
-  now?: () => number;
   /** The MCP server and tool a Pi tool name came from, or undefined for any other tool. */
   originOf: (piName: string) => ToolOrigin | undefined;
   /** Writes the `run.dry_run_skipped` event for a call a dry run did not make. */
@@ -165,7 +160,6 @@ const createWaiters = () => {
 export const createGate = ({
   isDryRun,
   maskerOf,
-  now = Date.now,
   originOf,
   recordSkip,
   requests,
@@ -173,8 +167,6 @@ export const createGate = ({
   serverKeys,
 }: GateDeps) => {
   const waiters = createWaiters();
-  /** Rule lookups by run and tool key, so a call with no rule costs no read after the first. */
-  const rules = new Map<string, { at: number; ruled: boolean }>();
 
   /** How the tool is named in rules. An MCP tool carries the server and name it was listed with. */
   const keyOf = (call: ToolHookCall): string => {
@@ -191,17 +183,6 @@ export const createGate = ({
       runtime: "cloud",
       serverKeys: serverKeys(),
     });
-  };
-
-  const isRuled = async (runId: string, key: string): Promise<boolean> => {
-    const id = `${runId}\u0000${key}`;
-    const known = rules.get(id);
-    if (known?.ruled && now() - known.at < RULE_CACHE_MS) {
-      return known.ruled;
-    }
-    const ruled = await requests.needsApproval({ runId, toolKey: key });
-    rules.set(id, { at: now(), ruled });
-    return ruled;
   };
 
   /** Waits until the request is closed. Rejects when the call is aborted. */
@@ -227,6 +208,16 @@ export const createGate = ({
       }
     }
   };
+
+  /** Waits on the request the gate opened, and the text the model reads, or null when the call may run. */
+  const waitedText = async (
+    wait: { requestId: string; requestKind: GateRequestKind },
+    context: Context
+  ): Promise<string | null> =>
+    outcomeText(
+      wait.requestKind,
+      await outcomeOf({ id: wait.requestId, outcome: null }, context)
+    );
 
   /** A dry run lets a read-only call through and blocks every other with the text of what it would have done. */
   const skipInDryRun = async (
@@ -267,18 +258,23 @@ export const createGate = ({
     if (dryRun) {
       return await skipInDryRun(call, runId, key);
     }
-    if (!(await isRuled(runId, key))) {
-      return;
-    }
-    const request = await requests.open({
-      input: call.arguments,
-      kind: "approval",
+    // Asked on every call, with no cache: a browser rule depends on the input,
+    // and a rule set or a guest who joined since must hold on the next call.
+    const decision = await requests.evaluate({
+      // Pi's arguments are parsed JSON, so they are JSON values.
+      input: call.arguments as GateRequest["input"],
+      kind: "tool",
       runId,
       toolKey: key,
-      toolName: key,
       toolUseId: call.id,
     });
-    const text = outcomeText("approval", await outcomeOf(request, context));
+    if (decision.action === "allow") {
+      return;
+    }
+    if (decision.action === "deny") {
+      return { block: decision.reason };
+    }
+    const text = await waitedText(decision, context);
     return text === null ? undefined : { block: text };
   };
 
@@ -309,19 +305,21 @@ export const createGate = ({
   };
 
   /**
-   * Replay safe, like `ask_user`: after an eviction it opens the same request again and waits again.
-   * The run waits inside the call, and the person's hand-back wakes it. Not part of `gateExtension`,
-   * because only an agent with a desktop computer has it (`pi-run-computer.ts`).
+   * Replay safe, like `ask_user`: after an eviction the gate finds the same request again and it waits again.
+   * The run waits inside the call, and the person's hand-back wakes it. The server opens the takeover
+   * through the gate. Not part of `gateExtension`, because only an agent with a desktop computer or a
+   * browser that allows takeover has it (`pi-run-computer.ts`).
    */
   const requestTakeover: ToolRegistration = {
     description: REQUEST_TAKEOVER_TOOL.description,
     execute: async (args, api, context) => {
-      const { reason } = takeoverArgsSchema.parse(args);
-      const request = await requests
-        .open({
-          kind: "takeover",
-          reason,
+      const { reason, target } = takeoverArgsSchema.parse(args);
+      const decision = await requests
+        .evaluate({
+          input: target === undefined ? { reason } : { reason, target },
+          kind: "custom_tool",
           runId: await runIdOf(),
+          toolKey: REQUEST_TAKEOVER_TOOL.name,
           toolUseId: api.callId,
         })
         .catch((error: unknown) => {
@@ -331,18 +329,28 @@ export const createGate = ({
           // No computer, a takeover already open, or work a peer started: a result, not a failed run.
           return error;
         });
-      if (isServiceError(request)) {
+      if (isServiceError(decision) || decision.action !== "wait") {
+        // A takeover always needs a person, so an allow is refused all the same.
+        let why = "the gate opened no request";
+        if (isServiceError(decision)) {
+          why = decision.message;
+        } else if (decision.action === "deny") {
+          why = decision.reason;
+        }
         return {
           isError: true,
           output: [
             {
-              text: `No takeover was opened: ${request.message}. Go on without the computer or stop and say what you need.`,
+              text: `No takeover was opened: ${why}. Go on without the computer or stop and say what you need.`,
               type: "text",
             },
           ],
         };
       }
-      const outcome = await outcomeOf(request, context);
+      const outcome = await outcomeOf(
+        { id: decision.requestId, outcome: null },
+        context
+      );
       return {
         isError: outcome.status !== "answered",
         output: [
@@ -356,17 +364,14 @@ export const createGate = ({
   };
 
   return {
-    /** A request was closed: wakes its waiter, and drops the rule lookups because an answer can set a rule. */
+    /** A request was closed: wakes its waiter. */
     answered: (requestId: string) => {
-      rules.clear();
       waiters.wake(requestId);
     },
     askUser,
     beforeTool,
-    /** Makes every waiting call read its request again, and drops the rule lookups. The lease beat calls it. */
+    /** Makes every waiting call read its request again. The lease beat calls it. */
     checkOpen: () => {
-      // An answer found here may have set a rule, and the map should not grow for ever.
-      rules.clear();
       waiters.wakeAll();
     },
     requestTakeover,

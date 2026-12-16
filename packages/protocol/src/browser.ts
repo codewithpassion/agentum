@@ -13,6 +13,7 @@ import {
   type BrowserMode,
 } from "@repo/db/shared";
 import { z } from "zod";
+import { PLATFORM_KEY } from "./server-keys.ts";
 
 // biome-ignore lint/performance/noBarrelFile: the column enums live in @repo/db/shared; the protocol is where drivers and the engine read them
 export {
@@ -682,6 +683,16 @@ export const BROWSER_GATEABLE_TOOLS: readonly BrowserToolName[] =
     (tool) => tool.name
   );
 
+/**
+ * The tools a runtime that cannot send the input on its own must hold for the
+ * gate: the gateable ones and those with input rules (`dialog` accept is
+ * "never" asked but still needs the gate).
+ */
+export const BROWSER_HELD_TOOLS: readonly BrowserToolName[] =
+  BROWSER_TOOLS.filter(
+    (tool) => tool.askDefault !== "never" || tool.inputRules
+  ).map((tool) => tool.name);
+
 // ---------------------------------------------------------------------------
 // Errors.
 
@@ -1016,3 +1027,41 @@ export const browserBackendOf = (
   }
   return location;
 };
+
+/** `runtimeConfig.browser === false` unplugs the browser (V7.4); any other value leaves it on. */
+export const browserEnabled = (
+  runtimeConfig: Record<string, unknown>
+): boolean => runtimeConfig.browser !== false;
+
+/**
+ * Whether a person can take over the agent's browser ("Human handoff"):
+ * Browser Run through Live View, the machine through its display or Chrome.
+ * The VM has no takeover. Runs whose browser allows it get
+ * `request_human_takeover` even without a desktop.
+ */
+export const browserAllowsTakeover = (
+  runtimeConfig: Record<string, unknown>
+): boolean =>
+  browserEnabled(runtimeConfig) && runtimeConfig[BROWSER_LOCATION_KEY] !== "vm";
+
+/** What `request_human_takeover` may name: today's computer, or the conversation's browser. */
+export const TAKEOVER_TARGET_KINDS = ["computer", "browser"] as const;
+export type TakeoverTargetKind = (typeof TAKEOVER_TARGET_KINDS)[number];
+
+/**
+ * The browser tool a rule key names, or null. Every runtime keys the platform
+ * MCP server's tools as `harbourmaster/<tool>` (`toolKey` in requests.ts), so
+ * a machine, cloud and managed call of one tool share one key.
+ */
+export const browserToolOfKey = (key: string): BrowserToolName | null => {
+  const prefix = `${PLATFORM_KEY}/`;
+  if (!key.startsWith(prefix)) {
+    return null;
+  }
+  const name = key.slice(prefix.length);
+  return isBrowserToolName(name) ? name : null;
+};
+
+/** The rule key of a browser tool. */
+export const browserToolKey = (name: BrowserToolName): string =>
+  `${PLATFORM_KEY}/${name}`;

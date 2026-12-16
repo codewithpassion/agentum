@@ -146,6 +146,8 @@ export interface ManagedGateway {
       askKeys: readonly string[];
       desktop: boolean;
       mcpServers: readonly McpServerRef[];
+      /** The agent's browser allows takeover, so it gets the takeover tool without a desktop. */
+      takeover?: boolean;
       skills: readonly SkillRef[];
       system: string;
       /** A lead's run in its team room: the session loses the write, edit, bash and web tools. */
@@ -185,6 +187,8 @@ export interface ManagedGateway {
     askKeys: readonly string[];
     /** The agent's computer reports a desktop, so it gets the screenshot and takeover tools. */
     desktop?: boolean;
+    /** The agent's browser allows takeover, so it gets the takeover tool without a desktop. */
+    takeover?: boolean;
     /** The agent's thinking level, when it has one. */
     effort?: EffortLevel;
     instructions: string;
@@ -214,6 +218,8 @@ export interface ManagedGateway {
     askKeys: readonly string[];
     /** The agent's computer reports a desktop, so it gets the screenshot and takeover tools. */
     desktop?: boolean;
+    /** The agent's browser allows takeover, so it gets the takeover tool without a desktop. */
+    takeover?: boolean;
     /** The agent's thinking level. Omitted means none, which clears a stored one. */
     effort?: EffortLevel;
     mcpServers: readonly McpServerRef[];
@@ -363,12 +369,13 @@ const customTool = ({
  * are built from the same list. The custom tools come last. `ask_user` is how
  * the agent asks a person a question, and nothing else carries that.
  * `library_view_image` shows a library picture. An agent whose computer has a desktop also gets `desktop_screenshot` and
- * `request_human_takeover`, because a picture and a wait both need a custom tool.
+ * `request_human_takeover`, because a picture and a wait both need a custom tool. An agent whose browser allows
+ * takeover gets `request_human_takeover` without a desktop.
  */
 const toolsFor = (
   mcpServers: readonly McpServerRef[],
   askKeys: readonly string[],
-  desktop: boolean,
+  { desktop, takeover }: { desktop: boolean; takeover: boolean },
   teamRoom = false
 ) => {
   const asks = askNamesFor(mcpServers, askKeys);
@@ -387,9 +394,8 @@ const toolsFor = (
     ),
     customTool(ASK_USER_TOOL),
     customTool(LIBRARY_VIEW_IMAGE_TOOL),
-    ...(desktop
-      ? [customTool(DESKTOP_SCREENSHOT_TOOL), customTool(REQUEST_TAKEOVER_TOOL)]
-      : []),
+    ...(desktop ? [customTool(DESKTOP_SCREENSHOT_TOOL)] : []),
+    ...(desktop || takeover ? [customTool(REQUEST_TAKEOVER_TOOL)] : []),
   ];
 };
 
@@ -725,7 +731,10 @@ export const createManagedGateway = (
                 tools: toolsFor(
                   input.overrides.mcpServers,
                   input.overrides.askKeys,
-                  input.overrides.desktop,
+                  {
+                    desktop: input.overrides.desktop,
+                    takeover: input.overrides.takeover === true,
+                  },
                   input.overrides.teamRoom === true
                 ),
               }
@@ -846,11 +855,10 @@ export const createManagedGateway = (
         name: input.name,
         ...(input.skills.length > 0 ? { skills: skillsFor(input.skills) } : {}),
         system: input.system,
-        tools: toolsFor(
-          input.mcpServers,
-          input.askKeys,
-          input.desktop === true
-        ),
+        tools: toolsFor(input.mcpServers, input.askKeys, {
+          desktop: input.desktop === true,
+          takeover: input.takeover === true,
+        }),
       });
 
       return { anthropicAgentId: agent.id };
@@ -911,11 +919,10 @@ export const createManagedGateway = (
         ...(input.mcpServers.length > 0
           ? { mcp_servers: mcpServersFor(input.mcpServers) }
           : {}),
-        tools: toolsFor(
-          input.mcpServers,
-          input.askKeys,
-          input.desktop === true
-        ),
+        tools: toolsFor(input.mcpServers, input.askKeys, {
+          desktop: input.desktop === true,
+          takeover: input.takeover === true,
+        }),
       });
     },
   };

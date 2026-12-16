@@ -4,7 +4,6 @@ import type {
   MachineStatus,
   MailboxStatus,
 } from "@repo/db/shared";
-import type { RuntimeConfig } from "@repo/services/agents";
 import {
   computerKind,
   computersOf,
@@ -173,15 +172,6 @@ export const browserChip = (on: boolean): Chip =>
   on
     ? { key: "browser", label: "Browser", tone: "on" }
     : { key: "browser", label: "Browser · off", tone: "default" };
-
-/** The runtime config with the browser switched on or off, all other keys kept. */
-export const browserConfig = (
-  base: RuntimeConfig,
-  on: boolean
-): RuntimeConfig => {
-  const { browser: _, ...rest } = base;
-  return on ? rest : { ...rest, browser: false };
-};
 
 export const skillChips = (skills: Skills): Chip[] =>
   skills.flatMap((skill): Chip[] => {

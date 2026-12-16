@@ -451,7 +451,8 @@ async fn control_protocol_and_live_approvals_long_poll() {
     assert!(
         calls
             .iter()
-            .any(|(p, b)| p.ends_with("needs-approval") && b == &json!({"toolKey":"bash"}))
+            .any(|(p, b)| p.ends_with("needs-approval")
+                && b == &json!({"toolKey":"bash","capability":"browser-gate-v1","kind":"tool","toolUseId":"t","input":{"command":"echo yes"}}))
     );
     assert!(calls.iter().any(|(p, _)| p.ends_with("requests/q?wait=25")));
     assert_eq!(calls.last().unwrap().1["status"], "done");
@@ -1842,4 +1843,413 @@ async fn a_steer_for_a_run_not_working_here_is_refused() {
     let temp = tempfile::tempdir().unwrap();
     let host = host("http://127.0.0.1:9", temp.path());
     assert!(!host.steer("absent", "op".into(), "hi".into()).await);
+}
+
+/// A server for the browser gate contract: `needs-approval` answers `reply`,
+/// `POST requests` opens a request answered with allow once, and a wait on any
+/// request returns `outcome`. Every call is recorded with its body.
+async fn gate_server(
+    reply: Value,
+    outcome: Value,
+) -> (
+    crate::approvals::Gate,
+    Arc<Mutex<Vec<(String, Value)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::{Router, extract::Request, response::IntoResponse, routing::any};
+    let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let seen = calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/{*path}",
+        any(move |request: Request| {
+            let seen = seen.clone();
+            let reply = reply.clone();
+            let outcome = outcome.clone();
+            async move {
+                let path = request.uri().to_string();
+                let bytes = axum::body::to_bytes(request.into_body(), 20 << 20)
+                    .await
+                    .unwrap();
+                let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+                seen.lock().unwrap().push((path.clone(), body));
+                if path.ends_with("needs-approval") {
+                    return axum::Json(reply).into_response();
+                }
+                if path.ends_with("/requests") {
+                    return axum::Json(json!({"requestId":"own","status":"answered","outcome":{"status":"answered","answer":{"decision":"allow_once"}}})).into_response();
+                }
+                axum::Json(json!({"status":outcome["status"],"outcome":outcome})).into_response()
+            }
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let api = RunApi::new(
+        Http::new(
+            &url,
+            "machine-secret",
+            Masker::default(),
+            CancellationToken::new(),
+            30,
+        ),
+        "r",
+    );
+    let gate = crate::approvals::Gate::new(
+        api,
+        &json!({"toolRules":[],"mcpServers":{"harbourmaster":{}},"currentApprovals":true}),
+    );
+    (gate, calls, task)
+}
+fn gate_call(tool: &str, input: Value) -> Value {
+    json!({"hook_event_name":"PreToolUse","tool_name":tool,"tool_use_id":"t","tool_input":input})
+}
+fn denial(result: &Value) -> &str {
+    assert_eq!(result["hookSpecificOutput"]["permissionDecision"], "deny");
+    result["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap()
+}
+fn opened_own_request(calls: &Arc<Mutex<Vec<(String, Value)>>>) -> bool {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|(p, _)| p.ends_with("/requests"))
+}
+
+#[tokio::test]
+async fn gate_flagged_allow_sends_the_capability_and_runs_the_call() {
+    let (gate, calls, task) = gate_server(
+        json!({"action":"allow","intentId":"i","required":false}),
+        json!(null),
+    )
+    .await;
+    let result = gate
+        .hook(
+            &gate_call("Bash", json!({"command":"ls"})),
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(result, json!({}));
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        json!({"toolKey":"bash","capability":"browser-gate-v1","kind":"tool","toolUseId":"t","input":{"command":"ls"}})
+    );
+    task.abort();
+}
+
+#[tokio::test]
+async fn gate_flagged_wait_reads_each_request_kind_without_opening_one() {
+    let wait =
+        |kind: &str| json!({"action":"wait","requestId":"R1","requestKind":kind,"required":true});
+    let navigate = "mcp__harbourmaster__browser_navigate";
+    let takeover = "mcp__harbourmaster__request_human_takeover";
+    for (tool, kind, outcome, expected) in [
+        (
+            "Bash",
+            "approval",
+            json!({"status":"answered","answer":{"decision":"allow_once"}}),
+            None,
+        ),
+        (
+            "Bash",
+            "approval",
+            json!({"status":"answered","answer":{"decision":"always_allow"}}),
+            None,
+        ),
+        (
+            "Bash",
+            "approval",
+            json!({"status":"answered","answer":{"decision":"deny","note":"Stop"}}),
+            Some("A person denied this call. Stop"),
+        ),
+        (
+            navigate,
+            "approval",
+            json!({"status":"expired"}),
+            Some("Nobody answered within the time limit, so the call did not run."),
+        ),
+        (
+            navigate,
+            "browser_grant",
+            json!({"status":"answered","answer":{"granted":true}}),
+            None,
+        ),
+        (
+            navigate,
+            "browser_grant",
+            json!({"status":"answered","answer":{"granted":false,"note":"Busy"}}),
+            Some("A person did not share the tab. Busy"),
+        ),
+        (
+            navigate,
+            "browser_grant",
+            json!({"status":"answered","answer":{"granted":false}}),
+            Some("A person did not share the tab."),
+        ),
+        (
+            navigate,
+            "browser_grant",
+            json!({"status":"expired"}),
+            Some("Nobody answered within the time limit, so the call did not run."),
+        ),
+        (
+            navigate,
+            "browser_grant",
+            json!({"status":"cancelled"}),
+            Some("The call was withdrawn because the run is ending."),
+        ),
+        (
+            navigate,
+            "browser_grant",
+            json!({"status":"answered","answer":{"decision":"allow_once"}}),
+            Some("The platform could not take this request, so the call did not run."),
+        ),
+        (
+            takeover,
+            "takeover",
+            json!({"status":"answered","answer":{"note":"Done"}}),
+            Some("A person took over the computer and handed it back. Note: Done"),
+        ),
+        (
+            takeover,
+            "takeover",
+            json!({"status":"expired"}),
+            Some(
+                "Nobody took over the computer in time. Go on without it or stop and say what you need.",
+            ),
+        ),
+        (
+            takeover,
+            "takeover",
+            json!({"status":"cancelled"}),
+            Some(
+                "The person cancelled the takeover request. Go on without the computer or stop and say what you need.",
+            ),
+        ),
+    ] {
+        let (gate, calls, task) = gate_server(wait(kind), outcome.clone()).await;
+        let result = gate
+            .hook(
+                &gate_call(tool, json!({"reason":"login"})),
+                CancellationToken::new(),
+            )
+            .await;
+        match expected {
+            None => assert_eq!(
+                result["hookSpecificOutput"]["permissionDecision"], "allow",
+                "{kind} {outcome}"
+            ),
+            Some(reason) => assert_eq!(denial(&result), reason, "{kind} {outcome}"),
+        }
+        assert!(!opened_own_request(&calls), "{kind} {outcome}");
+        assert!(
+            calls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(p, _)| p.ends_with("requests/R1?wait=25"))
+        );
+        task.abort();
+    }
+}
+
+#[tokio::test]
+async fn gate_wait_keeps_polling_while_the_request_is_pending() {
+    use axum::{Router, extract::Request, response::IntoResponse, routing::any};
+    let waits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = waits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route(
+        "/{*path}",
+        any(move |request: Request| {
+            let count = count.clone();
+            async move {
+                let path = request.uri().to_string();
+                if path.ends_with("needs-approval") {
+                    return axum::Json(json!({"action":"wait","requestId":"R1","requestKind":"browser_grant","required":true})).into_response();
+                }
+                assert!(path.ends_with("requests/R1?wait=25"));
+                if count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    return axum::Json(json!({"status":"pending","outcome":null})).into_response();
+                }
+                axum::Json(json!({"status":"answered","outcome":{"status":"answered","answer":{"granted":true}}})).into_response()
+            }
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let api = RunApi::new(
+        Http::new(
+            &url,
+            "machine-secret",
+            Masker::default(),
+            CancellationToken::new(),
+            30,
+        ),
+        "r",
+    );
+    let gate = crate::approvals::Gate::new(
+        api,
+        &json!({"toolRules":[],"mcpServers":{"harbourmaster":{}},"currentApprovals":true}),
+    );
+    let result = gate
+        .hook(
+            &gate_call("mcp__harbourmaster__browser_click", json!({"ref":"e1"})),
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(result["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert_eq!(waits.load(std::sync::atomic::Ordering::SeqCst), 2);
+    task.abort();
+}
+
+#[tokio::test]
+async fn gate_legacy_required_reply_still_opens_its_own_request() {
+    let (gate, calls, task) = gate_server(json!({"required":true}), json!(null)).await;
+    let result = gate
+        .hook(
+            &gate_call("Bash", json!({"command":"ls"})),
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(result["hookSpecificOutput"]["permissionDecision"], "allow");
+    let (first, opened) = {
+        let calls = calls.lock().unwrap();
+        let opened = calls
+            .iter()
+            .find(|(p, _)| p.ends_with("/requests"))
+            .unwrap();
+        (calls[0].1.clone(), opened.1.clone())
+    };
+    assert_eq!(first["capability"], "browser-gate-v1");
+    assert_eq!(opened["kind"], "approval");
+    assert_eq!(opened["display"]["toolKey"], "bash");
+    task.abort();
+    let (gate, calls, task) = gate_server(json!({"required":false}), json!(null)).await;
+    let result = gate
+        .hook(&gate_call("Bash", json!({})), CancellationToken::new())
+        .await;
+    assert_eq!(result, json!({}));
+    assert!(!opened_own_request(&calls));
+    task.abort();
+}
+
+#[tokio::test]
+async fn gate_sends_every_tool_input_up_to_64_kib() {
+    // `{"text":"…"}` serializes to 11 bytes plus the text.
+    let sized = |bytes: usize| json!({"text":"a".repeat(bytes - 11)});
+    for (tool, input, sent) in [
+        (
+            "mcp__harbourmaster__browser_navigate",
+            json!({"url":"https://example.com"}),
+            true,
+        ),
+        ("mcp__harbourmaster__browser_type", sized(65_536), true),
+        ("mcp__harbourmaster__browser_type", sized(65_537), false),
+        (
+            "mcp__harbourmaster__request_human_takeover",
+            json!({"reason":"login"}),
+            true,
+        ),
+        ("Write", json!({"file_path":"a","content":"b"}), true),
+        ("Bash", json!({"command":"ls"}), true),
+        ("Bash", sized(65_537), false),
+        (
+            "mcp__harbourmaster__send_message",
+            json!({"text":"hi"}),
+            true,
+        ),
+        (
+            "mcp__other__browser_navigate",
+            json!({"url":"https://example.com"}),
+            true,
+        ),
+    ] {
+        let (gate, calls, task) =
+            gate_server(json!({"action":"allow","required":false}), json!(null)).await;
+        assert_eq!(
+            gate.hook(&gate_call(tool, input.clone()), CancellationToken::new())
+                .await,
+            json!({})
+        );
+        let body = calls.lock().unwrap()[0].1.clone();
+        assert_eq!(body["capability"], "browser-gate-v1");
+        assert_eq!(body["kind"], "tool");
+        if sent {
+            assert_eq!(body["input"], input, "{tool}");
+        } else {
+            assert!(body.get("input").is_none(), "{tool}");
+        }
+        task.abort();
+    }
+    // A null tool input is sent as an empty object.
+    let (gate, calls, task) =
+        gate_server(json!({"action":"allow","required":false}), json!(null)).await;
+    gate.hook(
+        &json!({"hook_event_name":"PreToolUse","tool_name":"mcp__harbourmaster__browser_snapshot"}),
+        CancellationToken::new(),
+    )
+    .await;
+    let body = calls.lock().unwrap()[0].1.clone();
+    assert_eq!(body["input"], json!({}));
+    assert!(body.get("toolUseId").is_none());
+    task.abort();
+}
+
+#[tokio::test]
+async fn gate_deny_reaches_the_agent_with_its_reason() {
+    let (gate, calls, task) = gate_server(
+        json!({"action":"deny","reason":"That secret is not granted.","required":true}),
+        json!(null),
+    )
+    .await;
+    let result = gate
+        .hook(
+            &gate_call(
+                "mcp__harbourmaster__browser_fill_secret",
+                json!({"secret":"X"}),
+            ),
+            CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(denial(&result), "That secret is not granted.");
+    assert!(!opened_own_request(&calls));
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    task.abort();
+}
+
+#[tokio::test]
+async fn gate_malformed_flagged_replies_deny() {
+    for reply in [
+        json!({"action":"wait","requestId":"R1","required":true}),
+        json!({"action":"wait","requestKind":"approval","required":true}),
+        json!({"action":"wait","requestId":"","requestKind":"approval","required":true}),
+        json!({"action":"wait","requestId":"R1","requestKind":"other","required":true}),
+        json!({"action":"maybe","required":false}),
+        json!({"action":"deny","required":true}),
+        json!({"action":"deny","reason":"","required":true}),
+        json!({"action":null,"required":false}),
+        json!({"action":true}),
+        json!({}),
+    ] {
+        let (gate, calls, task) = gate_server(reply.clone(), json!(null)).await;
+        let result = gate
+            .hook(
+                &gate_call("mcp__harbourmaster__browser_navigate", json!({})),
+                CancellationToken::new(),
+            )
+            .await;
+        assert_eq!(
+            denial(&result),
+            "The platform could not take this request, so the call did not run.",
+            "{reply}"
+        );
+        assert!(!opened_own_request(&calls), "{reply}");
+        assert_eq!(calls.lock().unwrap().len(), 1, "{reply}");
+        task.abort();
+    }
 }
