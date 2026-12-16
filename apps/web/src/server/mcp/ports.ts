@@ -16,6 +16,7 @@ import type {
   TriggerInfo,
 } from "@repo/mcp/ports";
 import { ToolError } from "@repo/mcp/result";
+import { browserAllowsTakeover } from "@repo/protocol/browser";
 import { cloudEnvironmentOf } from "@repo/services/cloud/environment";
 import { networkAccessOf } from "@repo/services/cloud/network";
 import type { PostRecord, ThreadRecord } from "@repo/services/inbox";
@@ -202,6 +203,24 @@ export const resolveRunBrowser = async (
   }
   const agent = await services.agents.get(principal, principal.agentId);
   return agent.runtimeConfig.browser !== false;
+};
+
+/**
+ * Whether `/mcp` lists `request_human_takeover` for the run: a machine run
+ * whose browser allows takeover ("Human handoff"). Cloud and managed runs
+ * carry the tool natively, so they never get a second one here.
+ */
+export const resolveRunTakeover = async (
+  services: Pick<Services, "agents">,
+  principal: Principal
+): Promise<boolean> => {
+  if (principal.kind !== "run") {
+    return false;
+  }
+  const agent = await services.agents.get(principal, principal.agentId);
+  return (
+    agent.runtime === "machine" && browserAllowsTakeover(agent.runtimeConfig)
+  );
 };
 
 /**

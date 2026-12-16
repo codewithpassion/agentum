@@ -17,6 +17,7 @@ import {
   resolveRunBrowser,
   resolveRunComputer,
   resolveRunFiles,
+  resolveRunTakeover,
 } from "./ports.ts";
 
 const PAGE_URL = "https://example.com/";
@@ -316,4 +317,65 @@ test("a machine run loses MCP bash, and the library tools once its client says t
 
 test("a person's key keeps every file tool, even with the header", async () => {
   expect(await fileToolsOf(userPrincipal, true)).toEqual(ALL_FILE_TOOLS);
+});
+
+/** Whether `/mcp` lists `request_human_takeover` for `principal`, and what a call of it answers. */
+const takeoverOf = async (principal: Principal) => {
+  const takeover = await resolveRunTakeover(composed.services, principal);
+  const ports = createMcpPorts({ principal, services: composed.services });
+  const { client, close } = await connectClient(
+    createAgentumMcpServer(ports, { takeover })
+  );
+  try {
+    const listed = (await client.listTools()).tools.some(
+      (tool) => tool.name === "request_human_takeover"
+    );
+    return { listed, takeover };
+  } finally {
+    await close();
+  }
+};
+
+/** Moves the run's agent to `runtime` with `runtimeConfig`, written straight to its row. */
+const moveAgent = (
+  principal: Principal,
+  runtime: "cloud" | "machine" | "managed",
+  runtimeConfig: Record<string, unknown> = {}
+) => {
+  if (principal.kind !== "run") {
+    throw new Error("expected a run principal");
+  }
+  db.update(agents)
+    .set({ runtime, runtimeConfig: JSON.stringify(runtimeConfig) })
+    .where(eq(agents.id, principal.agentId))
+    .run();
+};
+
+test("a machine run whose browser allows takeover lists request_human_takeover", async () => {
+  const principal = await runOn("machine");
+  expect(await takeoverOf(principal)).toEqual({ listed: true, takeover: true });
+  moveAgent(principal, "machine", { browserLocation: "machine" });
+  expect(await takeoverOf(principal)).toEqual({ listed: true, takeover: true });
+});
+
+test("no takeover tool on /mcp for a VM browser, an unplugged browser, other runtimes or a person", async () => {
+  const principal = await runOn("machine");
+  const cases: ["cloud" | "machine" | "managed", Record<string, unknown>][] = [
+    ["machine", { browserLocation: "vm" }],
+    ["machine", { browser: false }],
+    ["cloud", {}],
+    ["managed", {}],
+  ];
+  for (const [runtime, runtimeConfig] of cases) {
+    moveAgent(principal, runtime, runtimeConfig);
+    // biome-ignore lint/performance/noAwaitInLoops: one MCP session at a time
+    expect(await takeoverOf(principal)).toEqual({
+      listed: false,
+      takeover: false,
+    });
+  }
+  expect(await takeoverOf(userPrincipal)).toEqual({
+    listed: false,
+    takeover: false,
+  });
 });

@@ -389,6 +389,47 @@ describe("computer and browser capabilities", () => {
       }
     }
   });
+
+  test("lists request_human_takeover only when a run's browser allows takeover, and never to a read-only caller", () => {
+    for (const takeover of [false, true]) {
+      for (const readOnly of [false, true]) {
+        const names = agentumTools(fakePorts, { readOnly, takeover }).map(
+          (tool) => tool.name
+        );
+        expect(names.includes("request_human_takeover")).toBe(
+          takeover && !readOnly
+        );
+      }
+    }
+  });
+});
+
+test("request_human_takeover over MCP takes a reason and a target and only refuses", async () => {
+  const { client, close } = await connectClient(
+    createAgentumMcpServer(fakePorts, { takeover: true })
+  );
+  try {
+    const listed = (await client.listTools()).tools.find(
+      (tool) => tool.name === "request_human_takeover"
+    );
+    expect(listed?.inputSchema).toMatchObject({
+      properties: {
+        reason: { type: "string" },
+        target: { enum: ["computer", "browser"], type: "string" },
+      },
+      required: ["reason"],
+    });
+    const result = await client.callTool({
+      arguments: { reason: "Log in", target: "browser" },
+      name: "request_human_takeover",
+    });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toBe(
+      "forbidden: A takeover can only be requested through the approval gate."
+    );
+  } finally {
+    await close();
+  }
 });
 
 test("computer and browser calls work over MCP and writes respect dry run", async () => {

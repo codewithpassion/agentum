@@ -25,6 +25,7 @@ export const ASSISTANT_EXCLUDED_TOOLS = new Set([
   "desktop_snapshot",
   "desktop_act",
   "desktop_act_headed",
+  "request_human_takeover",
   ...BROWSER_TOOL_NAMES,
 ]);
 export const CARD_DECLINED_NOTE =
