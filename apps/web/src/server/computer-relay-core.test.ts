@@ -185,10 +185,16 @@ let user: Extract<Principal, { kind: "user" }>;
 type TestCore = ReturnType<typeof buildCore>;
 let core: TestCore;
 
+let browserEvents: { event: unknown; machineId: string }[] = [];
+
 const buildCore = (store: RelayStorage = storage, statusChanged?: () => void) =>
   createComputerRelayCore<FakeSocket>({
     background: (work) => {
       background.push(work);
+    },
+    browserEvent: (who, event) => {
+      browserEvents.push({ event, machineId: who.machineId });
+      return Promise.resolve();
     },
     heartbeatAt: (socket) => heartbeats.get(socket) ?? null,
     machines: services.machines,
@@ -207,6 +213,7 @@ beforeEach(async () => {
   db = migrated([ORG]);
   nowMs = START;
   background = [];
+  browserEvents = [];
   heartbeats = new Map();
   ids = 0;
   open = [];
@@ -1715,4 +1722,33 @@ test("a tombstone that fails in transit stays queued and blocks opens", async ()
     resumed: false,
   });
   expect((await opening).ok).toBe(true);
+});
+
+test("a shared-tab event from the current connection reaches the grants, and one from a replaced connection does not", async () => {
+  const { identity, socket } = await connectOnline();
+  const ended = {
+    event: {
+      conversation_id: "c1",
+      grant_epoch: 7,
+      kind: "grant_ended",
+      profile_id: "p1",
+      reason: "stop",
+    },
+    type: "browser_event",
+  };
+  await core.message(socket, JSON.stringify(ended));
+  expect(browserEvents).toEqual([
+    { event: ended.event, machineId: identity.machineId },
+  ]);
+  // A malformed event is dropped without closing the socket.
+  await core.message(
+    socket,
+    JSON.stringify({ event: { kind: "granted" }, type: "browser_event" })
+  );
+  expect(browserEvents).toHaveLength(1);
+  const replacement = await dial(identity);
+  await core.message(socket, JSON.stringify(ended));
+  expect(browserEvents).toHaveLength(1);
+  await core.message(replacement, JSON.stringify(ended));
+  expect(browserEvents).toHaveLength(2);
 });

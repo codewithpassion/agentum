@@ -124,6 +124,12 @@ import {
   createBrowserGate,
 } from "@repo/services/browser/gate";
 import {
+  type BrowserGrants,
+  createBrowserGrants,
+  noSharedTabRelay,
+  type SharedTabRelay,
+} from "@repo/services/browser/grants";
+import {
   type BrowserIntents,
   createBrowserIntents,
 } from "@repo/services/browser/intents";
@@ -401,6 +407,7 @@ import { appStorePort } from "./app-store/port.ts";
 import { browserHostsOf } from "./browser/hosts.ts";
 import { queueBrowserTombstone } from "./browser/machine-host.ts";
 import { legacyBrowserSessionsOf, r2BrowserObjects } from "./browser/ports.ts";
+import { sharedTabRelay } from "./browser/shared-tab-host.ts";
 import { browserRunDriver, exportPrintPDF } from "./browser-run.ts";
 import { clerkMembers } from "./clerk-members.ts";
 import { clerkOrgName } from "./clerk-org-name.ts";
@@ -539,6 +546,8 @@ export interface Infra {
   secretsKey?: string;
   /** `GOOGLE_OAUTH_CLIENT_ID` and `_SECRET`, both or neither. The OAuth client for connectors on a googleapis.com host with Google endpoints. */
   sharedGoogleClient?: { clientId: string; clientSecret: string };
+  /** Offers and ends shared-tab grants at a machine (BC.8). Without it, a grant never reaches Chrome. */
+  sharedTabRelay?: SharedTabRelay;
   /** Where the skills store keeps file bytes: R2 in the app. Tests omit it and get an in-memory store. */
   skillBlobs?: SkillBlobs;
   /** Finds the Clerk user behind a Slack email. Without one, nobody is linked. */
@@ -583,6 +592,7 @@ export interface Services {
   browser: BrowserService;
   browserCaptures: BrowserCaptures;
   browserGate: BrowserGate;
+  browserGrants: BrowserGrants;
   browserIntents: BrowserIntents;
   browserSessions: BrowserSessions;
   browserSettings: BrowserSettingsService;
@@ -837,6 +847,15 @@ const composeBrowser = ({
     objects,
     states: browserStates,
   });
+  const browserGrants = createBrowserGrants({
+    clock: infra.clock,
+    db,
+    relay: infra.sharedTabRelay ?? noSharedTabRelay,
+    requests,
+    states: browserStates,
+  });
+  // The machine gets the offer when the gate opens a tab grant and again once a member allows it.
+  requests.onBrowserGrant(browserGrants.offer);
   return {
     browser: createBrowserService({
       atomic: infra.atomic,
@@ -856,6 +875,7 @@ const composeBrowser = ({
       secrets,
       states: browserStates,
     }),
+    browserGrants,
     browserIntents,
     browserSessions,
     browserSettings: createBrowserSettingsService({
@@ -1388,6 +1408,7 @@ export const composeWith = ({
     browser,
     browserCaptures,
     browserGate,
+    browserGrants,
     browserIntents,
     browserSessions,
     browserSettings,
@@ -1396,6 +1417,9 @@ export const composeWith = ({
   // Run ends, agent archive and machine changes end or release a conversation's browser.
   runs.onEvent(browserSessions.onEvent);
   events.onAppend(browserSessions.onEvent);
+  // A shared-tab grant ends with its run.
+  runs.onEvent(browserGrants.onEvent);
+  events.onAppend(browserGrants.onEvent);
   // A run that ends lets go of the desktop. Run events come through the runs
   // service's own events instance, so the listener is on both.
   const desktopRelease = createDesktopRelease({ db, relay: infra.relay });
@@ -1730,6 +1754,7 @@ export const composeWith = ({
       browser,
       browserCaptures,
       browserGate,
+      browserGrants,
       browserIntents,
       browserSessions,
       browserSettings,
@@ -1925,6 +1950,9 @@ export const compose = (
         publicBaseUrl: env.PUBLIC_BASE_URL,
       }),
       queueBrowserTombstone: queueBrowserTombstone(env as Env),
+      sharedTabRelay: env.MACHINE_RELAY
+        ? sharedTabRelay(env as Env)
+        : undefined,
       ...mailInfra(env),
       // A bucket error must not take the machines page down with it.
       latestDaemonVersion: async (product = "agentum-rs") => {

@@ -2,6 +2,7 @@ import type { Database } from "@repo/db";
 import type { Atomic } from "@repo/db/atomic";
 import { a2aConnections } from "@repo/db/schema/a2a";
 import { agents } from "@repo/db/schema/agents";
+import { browserStates } from "@repo/db/schema/browser";
 import { runRequests } from "@repo/db/schema/requests";
 import { runs as runRows } from "@repo/db/schema/runs";
 import { sessions } from "@repo/db/schema/sessions";
@@ -31,6 +32,7 @@ import {
 import {
   approvalAnswerSchema,
   approvalSummary,
+  browserGrantAnswerSchema,
   toolKey as canonicalToolKey,
   decisionSchema,
   decisionsAnswerSchema,
@@ -46,6 +48,7 @@ import {
   getTableColumns,
   gt,
   inArray,
+  isNotNull,
   isNull,
   lte,
   sql,
@@ -92,6 +95,7 @@ import {
   scrubbedRecord,
   scrubText,
 } from "./requests/records.ts";
+import { routedToMember } from "./requests/shared-tab-routing.ts";
 import { importRunTokenKey } from "./run-tokens.ts";
 import { runDefersQuestions, runTakesFollowUp } from "./runs/deferral.ts";
 import { currentGuestRun, guestUnavailable } from "./runs/guest-scope.ts";
@@ -972,6 +976,7 @@ export const createRequestsService = ({
         ...takeoverRequested,
       });
     }
+    await notifyGrant(row);
     await waitForRuntime(row);
     return requestRecord(row);
   };
@@ -1256,7 +1261,8 @@ export const createRequestsService = ({
           .where(
             await visibleSessions(db, principal, clock.now().toISOString())
           )
-      )
+      ),
+      routedToMember(principal.userId, clock.now().toISOString())
     );
   /** A decision queue a member may still change: pending, not past its time, and of the kind. */
   const openQueueOf = (row: RequestRow) => {
@@ -1477,6 +1483,17 @@ export const createRequestsService = ({
       );
     }
   };
+  /** Checks a member's decision may stand before it is stored. */
+  const checkDecision = async (
+    principal: Extract<Principal, { kind: "user" }>,
+    row: RequestRow,
+    parsed: z.infer<(typeof answerSchemas)[RequestRow["kind"]]>
+  ) => {
+    await checkProposalAnswer(principal, row, parsed);
+    if ("decision" in parsed && parsed.decision === "always_allow") {
+      await checkAlwaysAllow(principal, row);
+    }
+  };
   /** Who may turn an answer into a standing allow rule, and on what. */
   const checkAlwaysAllow = async (principal: Principal, row: RequestRow) => {
     refuseStandingAllow(row.toolKey, "allow");
@@ -1491,6 +1508,149 @@ export const createRequestsService = ({
         "Always allow can't be set from work that started with a message from a peer. Allow it once instead."
       );
     }
+  };
+  /**
+   * A member allows a tab grant in Needs you. That names who grants, and the
+   * row stays pending: the grant completes only when the person also presses
+   * Grant in Chrome and the machine reports the tab (`completeBrowserGrant`).
+   * The first member to allow it is the granter.
+   */
+  const consentToGrant = async (
+    principal: Extract<Principal, { kind: "user" }>,
+    row: RequestRow,
+    via: AnswerSurface
+  ) => {
+    const [held] = await db
+      .update(runRequests)
+      .set({
+        answer: JSON.stringify({ granted: true }),
+        answeredBy: principal.userId,
+        answeredVia: via,
+      })
+      .where(
+        and(
+          eq(runRequests.id, row.id),
+          eq(runRequests.kind, "browser_grant"),
+          eq(runRequests.status, "pending"),
+          isNull(runRequests.answeredBy),
+          await answerableBy(principal)
+        )
+      )
+      .returning();
+    if (!held) {
+      throw new ServiceError("conflict", "Already answered");
+    }
+    await notifyGrant(held);
+    return { ...scrubbedRecord(held, null), sendError: null };
+  };
+  const grantListeners: ((record: RequestRecord) => Promise<void>)[] = [];
+  /** Tells the listeners a tab grant opened or a member allowed it, so the machine gets the offer. */
+  const notifyGrant = async (row: RequestRow) => {
+    if (row.kind !== "browser_grant") {
+      return;
+    }
+    for (const listener of grantListeners) {
+      try {
+        // biome-ignore lint/performance/noAwaitInLoops: one listener in practice, each must finish before the reply
+        await listener(requestRecord(row));
+      } catch (error) {
+        // The machine may be away. The request stands, and it expires on its own.
+        console.error("Pushing a tab grant to the machine failed", error);
+      }
+    }
+  };
+  /** Whether a member's answer to a tab grant allows it. A member never sends the epoch. */
+  const grantAllowed = (raw: unknown): boolean => {
+    const grant = browserGrantAnswerSchema.parse(raw);
+    if (grant.grantEpoch !== undefined) {
+      throw new ServiceError(
+        "invalid",
+        "Only the machine reports a grant epoch, when the person presses Grant in Chrome."
+      );
+    }
+    return grant.granted;
+  };
+  /**
+   * The machine reports that the person pressed Grant and the extension
+   * attached the tab. Closes the request with the epoch and, in the same
+   * write, records the epoch and the granting member on the conversation's
+   * shared-tab state, so approvals reach only that member from now on.
+   * Answers null when the request is not a consented, pending tab grant.
+   */
+  const completeBrowserGrant = async (input: {
+    grantEpoch: number;
+    profileId: string;
+    requestId: string;
+    stateId: string;
+    workspaceId: string;
+  }): Promise<RequestRecord | null> => {
+    const answered = JSON.stringify({
+      grantEpoch: input.grantEpoch,
+      granted: true,
+    });
+    let closed: RequestRow | undefined;
+    await atomic(
+      [
+        db
+          .update(runRequests)
+          .set({
+            answer: answered,
+            answeredAt: clock.now().toISOString(),
+            status: "answered",
+          })
+          .where(
+            and(
+              eq(runRequests.id, input.requestId),
+              eq(runRequests.workspaceId, input.workspaceId),
+              eq(runRequests.kind, "browser_grant"),
+              eq(runRequests.status, "pending"),
+              isNotNull(runRequests.answeredBy)
+            )
+          )
+          .returning(),
+        db
+          .update(browserStates)
+          .set({
+            claimRunId: sql`(select ${runRequests.runId} from ${runRequests} where ${runRequests.id} = ${input.requestId})`,
+            grantEpoch: input.grantEpoch,
+            grantedByUserId: sql`(select ${runRequests.answeredBy} from ${runRequests} where ${runRequests.id} = ${input.requestId})`,
+            updatedAt: clock.now().toISOString(),
+          })
+          .where(
+            and(
+              eq(browserStates.id, input.stateId),
+              eq(browserStates.workspaceId, input.workspaceId),
+              eq(browserStates.profileId, input.profileId),
+              sql`${browserStates.grantEpoch} < ${input.grantEpoch}`,
+              sql`exists (select 1 from ${runRequests} where ${runRequests.id} = ${input.requestId} and ${runRequests.status} = 'answered' and ${runRequests.answer} = ${answered})`
+            )
+          ),
+      ],
+      (results) => {
+        closed = (results[0] as RequestRow[] | undefined)?.[0];
+      }
+    );
+    if (!closed) {
+      return null;
+    }
+    await browserIntents?.activate({
+      grantEpoch: input.grantEpoch,
+      requestId: closed.id,
+      workspaceId: closed.workspaceId,
+    });
+    await announce(
+      closed,
+      "request.answered",
+      {
+        answeredBy: closed.answeredBy,
+        granted: true,
+        kind: closed.kind,
+        via: closed.answeredVia,
+      },
+      closed.answeredBy ?? undefined
+    );
+    await resume(closed);
+    return requestRecord(closed);
   };
   const answer = async (
     principal: Principal,
@@ -1508,10 +1668,10 @@ export const createRequestsService = ({
     }
     refuseDecisions(row);
     const parsed = answerSchemas[row.kind].parse(input.answer);
-    await checkProposalAnswer(principal, row, parsed);
-    if ("decision" in parsed && parsed.decision === "always_allow") {
-      await checkAlwaysAllow(principal, row);
+    if (row.kind === "browser_grant" && grantAllowed(input.answer)) {
+      return await consentToGrant(principal, row, input.via);
     }
+    await checkDecision(principal, row, parsed);
     const masker = await secrets.maskerFor(row.workspaceId, row.agentId);
     // The row keeps what the person typed, which the runtime hands to the
     // model. Only the event and the clients' records are scrubbed.
@@ -1546,7 +1706,8 @@ export const createRequestsService = ({
               .where(
                 await visibleSessions(db, principal, clock.now().toISOString())
               )
-          )
+          ),
+          routedToMember(principal.userId, clock.now().toISOString())
         )
       )
       .returning();
@@ -1909,6 +2070,7 @@ export const createRequestsService = ({
           eq(runRequests.workspaceId, principal.workspaceId),
           eq(runRequests.status, "pending"),
           inArray(runRequests.sessionId, visibleIds),
+          routedToMember(principal.userId, clock.now().toISOString()),
           input.sessionId
             ? eq(runRequests.sessionId, input.sessionId)
             : undefined
@@ -2038,12 +2200,17 @@ export const createRequestsService = ({
     cancel,
     cancelForBrowserLoss,
     cancelForRun,
+    completeBrowserGrant,
     defersQuestion,
     dismissDecisions,
     expireDue,
     listPending,
     listRules,
     needsApproval,
+    /** Called when a tab grant opens and when a member allows it, to push the offer to the machine. */
+    onBrowserGrant: (listener: (record: RequestRecord) => Promise<void>) => {
+      grantListeners.push(listener);
+    },
     open,
     openDecisions,
     outcome,

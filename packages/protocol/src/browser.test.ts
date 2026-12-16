@@ -17,7 +17,11 @@ import {
   gateRequestBodySchema,
   legacyGateReplySchema,
 } from "./browser-gate.ts";
-import { ClientOpRequestSchema, isBrowserOp } from "./computer.ts";
+import {
+  ClientOpRequestSchema,
+  classifyClientFrame,
+  isBrowserOp,
+} from "./computer.ts";
 import {
   outcomeText,
   requestOutcomeSchema,
@@ -415,6 +419,19 @@ describe("browser relay messages", () => {
       },
     },
     { ...envelope, op: "browser_end", payload: { reason: "forgotten" } },
+    {
+      ...envelope,
+      grant_epoch: 1_765_000_000_000,
+      op: "browser_grant",
+      payload: {
+        allowed_origins: ["https://example.com"],
+        expires_ms: 1_765_000_600_000,
+        pairing_code: "K7PQ2M",
+        ready: false,
+        reason: "Read the dashboard",
+        request_id: "req_1",
+      },
+    },
   ];
 
   test("each op round-trips through the computer union", () => {
@@ -442,6 +459,54 @@ describe("browser relay messages", () => {
         },
       }).success
     ).toBe(false);
+  });
+});
+
+describe("shared-tab events", () => {
+  const base = {
+    conversation_id: "c1",
+    grant_epoch: 7,
+    profile_id: "p1",
+  };
+
+  test("a grant and a grant end classify as browser events", () => {
+    const granted = classifyClientFrame(
+      JSON.stringify({
+        event: {
+          ...base,
+          kind: "granted",
+          origin: "https://example.com",
+          request_id: "req_1",
+        },
+        type: "browser_event",
+      })
+    );
+    expect(granted.kind).toBe("browser_event");
+    const ended = classifyClientFrame(
+      JSON.stringify({
+        event: { ...base, kind: "grant_ended", reason: "heartbeat" },
+        type: "browser_event",
+      })
+    );
+    expect(ended).toEqual({
+      event: { ...base, kind: "grant_ended", reason: "heartbeat" },
+      kind: "browser_event",
+    });
+  });
+
+  test("a malformed event is ignored, never read as a reply", () => {
+    for (const event of [
+      { ...base, grant_epoch: 0, kind: "grant_ended", reason: "stop" },
+      { ...base, kind: "grant_ended", reason: "because" },
+      { ...base, kind: "granted", origin: "https://example.com" },
+      { ...base, id: "r1", kind: "granted", result: {} },
+    ]) {
+      expect(
+        classifyClientFrame(
+          JSON.stringify({ event, id: "r1", type: "browser_event" })
+        ).kind
+      ).toBe("ignore");
+    }
   });
 });
 
