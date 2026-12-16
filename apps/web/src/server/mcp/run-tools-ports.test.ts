@@ -232,8 +232,9 @@ test("a run whose agent has the browser unplugged gets no browser tools", async 
   if (principal.kind !== "run") {
     throw new Error("expected a run principal");
   }
-  await composed.services.agents.update(userPrincipal, principal.agentId, {
-    runtimeConfig: { browser: false },
+  await composed.services.browserSettings.update(userPrincipal, {
+    agentId: principal.agentId,
+    enabled: false,
   });
   expect(await resolveRunBrowser(composed.services, principal)).toBe(false);
   const session = await connect(principal);
