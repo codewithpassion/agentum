@@ -4,6 +4,7 @@ import { a2aTaskJobs } from "./a2a-tasks.ts";
 import { accessJobs } from "./access.ts";
 import { artifactJobs } from "./artifacts.ts";
 import { automationJobs } from "./automation.ts";
+import { browserJobs } from "./browser.ts";
 import { discussionJobs } from "./discussions.ts";
 import { dreamJobs } from "./dream.ts";
 import { libraryJobs } from "./library.ts";
@@ -14,6 +15,7 @@ import { spendJobs } from "./spend.ts";
 
 export const tickJobs: readonly TickJob[] = [
   ...runtimeJobs,
+  ...browserJobs,
   ...discussionJobs,
   ...a2aTaskJobs,
   ...a2aJobs,
