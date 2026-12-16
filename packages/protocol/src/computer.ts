@@ -7,6 +7,11 @@
  * needs a new `protocol_version` instead.
  */
 import { z } from "zod";
+import {
+  BROWSER_TOOL_NAMES,
+  type BrowserToolName,
+  browserInputSchemas,
+} from "./browser.ts";
 import { doctorProblemsSchema } from "./machine.ts";
 
 export const PROTOCOL_VERSION = 1;
@@ -40,6 +45,25 @@ export const MAX_FRAME_BYTES = 4 * 1024 * 1024;
 /** File transfers move in chunks this size so a frame never approaches MAX_FRAME_BYTES. */
 export const FILE_CHUNK_BYTES = 256 * 1024;
 
+/**
+ * The browser a computer can run (docs/v4/browser-control.md, "Computer transport"). Versioned so a
+ * later shape needs a new number, not a new protocol. A client sends it only when it runs a browser
+ * mode; absent means the relay never sends it a browser op.
+ */
+export const BROWSER_CAPABILITY_VERSION = 1;
+export const ComputerBrowserCapabilitySchema = z.object({
+  /** `--allow-browser=private` on Linux, with the sandbox self-test passed. */
+  private: z.boolean(),
+  /** Daemon and agent commands run under different uids, so private mode is `enforced`. */
+  separate_uid: z.boolean(),
+  /** `--allow-browser=shared-tab`, the extension paired and the uid matching Chrome's. */
+  shared_tab: z.boolean(),
+  version: z.literal(BROWSER_CAPABILITY_VERSION),
+});
+export type ComputerBrowserCapability = z.infer<
+  typeof ComputerBrowserCapabilitySchema
+>;
+
 export const ComputerCapabilitiesSchema = z.object({
   /**
    * Whether the typed `desktop_snapshot`, `desktop_act` and `desktop_apps` ops are on: the desktop
@@ -47,6 +71,8 @@ export const ComputerCapabilitiesSchema = z.object({
    * absent reads as false, so an older client is never sent an op it would answer with `unknown_op`.
    */
   agent_desktop: z.boolean().optional(),
+  /** Absent on a client without browser control, so it is never sent a browser op. */
+  browser: ComputerBrowserCapabilitySchema.optional(),
   /**
    * Whether the machine runs a desktop the desktop ops can drive. Defaults to false, so an older
    * client is never sent an op it would answer with `unknown_op`.
@@ -436,6 +462,117 @@ export const DesktopReleaseRequestSchema = z.object({
 });
 export type DesktopReleaseRequest = z.infer<typeof DesktopReleaseRequestSchema>;
 
+/**
+ * The fields every browser op carries. The server fills them; Rust validates them again and refuses
+ * a profile ID or generation the server has superseded. A client never sends routing fields: the
+ * relay strips any it finds.
+ */
+const browserEnvelope = {
+  conversation_id: z.string().min(1).max(200),
+  /** Epoch milliseconds after which the client abandons the operation. */
+  deadline_ms: z.number().int().positive(),
+  generation: z.number().int().nonnegative(),
+  /** Shared-tab grant epoch; 0 outside shared mode. */
+  grant_epoch: z.number().int().nonnegative(),
+  operation_id: z.string().min(1).max(96),
+  /** Opaque, minted by the server, replaced when the browser ends. */
+  profile_id: z.string().regex(/^[A-Za-z0-9_-]{1,96}$/),
+  run_id: z.string().min(1).max(200),
+};
+
+/** Starts or resumes the conversation's browser on the machine. */
+export const BrowserOpenRequestSchema = z.object({
+  ...browserEnvelope,
+  op: z.literal("browser_open"),
+  payload: z.object({
+    /** Origins the owner allowed with `--browser-origin`, intersected with the agent's. */
+    allowed_origins: z.array(z.string().min(1).max(2048)).max(50),
+    backend: z.enum(["machine", "shared_tab"]),
+  }),
+});
+export type BrowserOpenRequest = z.infer<typeof BrowserOpenRequestSchema>;
+
+/** One browser tool call. Never raw CDP: the engine on the machine turns it into CDP. */
+export const BrowserCommandRequestSchema = z.object({
+  ...browserEnvelope,
+  op: z.literal("browser_command"),
+  payload: z
+    .object({
+      input: z.record(z.string(), z.json()),
+      /** The intent the gate minted for a call that needed one, consumed on the server already. */
+      intent_id: z.string().min(1).max(96).nullable(),
+      tool: z.enum(
+        BROWSER_TOOL_NAMES as [BrowserToolName, ...BrowserToolName[]]
+      ),
+    })
+    .superRefine((payload, context) => {
+      const parsed = browserInputSchemas[payload.tool].safeParse(payload.input);
+      if (!parsed.success) {
+        context.addIssue({
+          code: "custom",
+          message: `input does not match ${payload.tool}`,
+          path: ["input"],
+        });
+      }
+    }),
+});
+export type BrowserCommandRequest = z.infer<typeof BrowserCommandRequestSchema>;
+
+/** One ordered chunk of bytes for a browser operation (an upload). The final chunk carries the SHA-256 of the whole. */
+export const BrowserBlobRequestSchema = z.object({
+  ...browserEnvelope,
+  op: z.literal("browser_blob"),
+  payload: z.object({
+    blob_id: z.string().regex(/^[A-Za-z0-9_-]{1,96}$/),
+    data_b64: z.string(),
+    final: z.boolean(),
+    seq: z.number().int().nonnegative(),
+    /** Hex SHA-256 of the whole blob, on the final chunk only. */
+    sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .nullable(),
+  }),
+});
+export type BrowserBlobRequest = z.infer<typeof BrowserBlobRequestSchema>;
+
+export const BROWSER_END_REASONS = [
+  "ended",
+  "forgotten",
+  "expired",
+  "settings_changed",
+  "machine_changed",
+  "revoked",
+] as const;
+
+/** Closes the conversation's browser and deletes its profile. Undelivered ends are kept as tombstones and sent on reconnect before any `browser_open`. */
+export const BrowserEndRequestSchema = z.object({
+  ...browserEnvelope,
+  op: z.literal("browser_end"),
+  payload: z.object({ reason: z.enum(BROWSER_END_REASONS) }),
+});
+export type BrowserEndRequest = z.infer<typeof BrowserEndRequestSchema>;
+
+/** What a machine answers `browser_open`: whether it resumed a live browser or relaunched from the profile. */
+export const BrowserOpenResultPayloadSchema = z.object({
+  resumed: z.boolean(),
+});
+export type BrowserOpenResultPayload = z.infer<
+  typeof BrowserOpenResultPayloadSchema
+>;
+
+/**
+ * What a machine answers `browser_command`: the tool outcome as the engine produced it, narrowed by
+ * the caller with `browserResultSchemas` or `browserErrorSchema`, plus origins first visited.
+ */
+export const BrowserCommandResultPayloadSchema = z.object({
+  new_origins: z.array(z.string().min(1).max(2048)).max(64),
+  outcome: z.record(z.string(), z.json()),
+});
+export type BrowserCommandResultPayload = z.infer<
+  typeof BrowserCommandResultPayloadSchema
+>;
+
 export const ClientOpRequestSchema = z.discriminatedUnion("op", [
   ExecRequestSchema,
   CancelRequestSchema,
@@ -449,6 +586,10 @@ export const ClientOpRequestSchema = z.discriminatedUnion("op", [
   DesktopActRequestSchema,
   DesktopAppsRequestSchema,
   DesktopReleaseRequestSchema,
+  BrowserOpenRequestSchema,
+  BrowserCommandRequestSchema,
+  BrowserBlobRequestSchema,
+  BrowserEndRequestSchema,
 ]);
 export type ClientOpRequest = z.infer<typeof ClientOpRequestSchema>;
 
@@ -469,6 +610,18 @@ const DESKTOP_OPS: ReadonlySet<string> = new Set([
 /** The ops that also need the `agent_desktop` capability, which a machine reports only when on. */
 export function isAgentDesktopOp(op: string): boolean {
   return AGENT_DESKTOP_OPS.has(op);
+}
+
+const BROWSER_OPS: ReadonlySet<string> = new Set([
+  BrowserOpenRequestSchema.shape.op.value,
+  BrowserCommandRequestSchema.shape.op.value,
+  BrowserBlobRequestSchema.shape.op.value,
+  BrowserEndRequestSchema.shape.op.value,
+]);
+
+/** Browser ops go only to a client whose hello reported the browser capability. */
+export function isBrowserOp(op: string): boolean {
+  return BROWSER_OPS.has(op);
 }
 
 /** Desktop ops are the only ones gated on the desktop capability and the lease. */

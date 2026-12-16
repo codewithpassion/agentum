@@ -678,6 +678,8 @@ export const REQUEST_KINDS = [
   "question",
   "takeover",
   "decisions",
+  // A person grants one Chrome tab to one run (docs/v4/browser-control.md, "Grant handshake").
+  "browser_grant",
 ] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 
@@ -1980,3 +1982,51 @@ export interface Discussion {
 /** The team every workspace has. It holds the threads made before teams existed and the ones made with no team named. */
 export const EVERYONE_TEAM_NAME = "Everyone";
 export const EVERYONE_TEAM_SLUG = "everyone";
+
+// Browser control (docs/v4/browser-control.md). Column enums live here because
+// `@repo/db` cannot import `@repo/protocol`; the protocol reuses them.
+
+/** Where an agent's browser runs: Cloudflare Browser Run, the agent's Linux VM, or its paired computer. */
+export const BROWSER_LOCATIONS = ["browser_run", "vm", "machine"] as const;
+export type BrowserLocation = (typeof BROWSER_LOCATIONS)[number];
+
+/** How a machine browser runs: a Chromium of the conversation's own, or a tab a person shares from Chrome. */
+export const BROWSER_MODES = ["private", "shared_tab"] as const;
+export type BrowserMode = (typeof BROWSER_MODES)[number];
+
+/**
+ * The backend a conversation's browser session runs on, one driver each.
+ * `machine` is private mode on a machine; `shared_tab` is a person's Chrome tab.
+ */
+export const BROWSER_BACKENDS = [
+  "browser_run",
+  "vm",
+  "machine",
+  "shared_tab",
+] as const;
+export type BrowserBackend = (typeof BROWSER_BACKENDS)[number];
+
+/** A saved state version: written but not promoted, promoted, or never to be read again. */
+export const BROWSER_STATE_VERSION_STATUSES = [
+  "pending",
+  "committed",
+  "revoked",
+] as const;
+export type BrowserStateVersionStatus =
+  (typeof BROWSER_STATE_VERSION_STATUSES)[number];
+
+/**
+ * What an intent authorizes: one gated tool call bound to its input digest, or
+ * the next top-level navigation to an origin found late (rule 5).
+ */
+export const BROWSER_INTENT_KINDS = ["call", "late_origin"] as const;
+export type BrowserIntentKind = (typeof BROWSER_INTENT_KINDS)[number];
+
+export const BROWSER_INTENT_STATUSES = ["live", "consumed", "void"] as const;
+export type BrowserIntentStatus = (typeof BROWSER_INTENT_STATUSES)[number];
+
+export const BROWSER_CAPTURE_KINDS = ["screenshot", "gif"] as const;
+export type BrowserCaptureKind = (typeof BROWSER_CAPTURE_KINDS)[number];
+
+/** How long saved browser state and captures live after the last browser call. */
+export const BROWSER_STATE_TTL_MS = 24 * 60 * 60 * 1000;

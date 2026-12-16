@@ -23,7 +23,9 @@
     "./member-mentions": "./src/member-mentions.ts",
     "./element-ask": "./src/element-ask.ts",
     "./deck": "./src/deck.ts",
-    "./token-prefixes": "./src/token-prefixes.ts"
+    "./token-prefixes": "./src/token-prefixes.ts",
+    "./browser": "./src/browser.ts",
+    "./browser-gate": "./src/browser-gate.ts"
   },
   "scripts": {
     "test": "bun test",

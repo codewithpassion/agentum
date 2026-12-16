@@ -5,6 +5,7 @@ import {
   A2A_SEND_TOOL,
   type AgentRuntime,
   APPROVAL_DECISIONS,
+  BROWSER_BACKENDS,
   CHOICES_MAX,
   DECISION_OPTIONS_MAX,
   DECISION_OPTIONS_MIN,
@@ -63,15 +64,80 @@ export const questionAnswerSchema = z.strictObject({
 export type QuestionAnswer = z.infer<typeof questionAnswerSchema>;
 
 /**
+ * What a takeover hands to a person: a computer's desktop, or a conversation's
+ * browser on one backend (docs/v4/browser-control.md, "Human handoff").
+ */
+export const takeoverTargetSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("computer"),
+    machineId: z.string().min(1),
+  }),
+  z.strictObject({
+    backend: z.enum(BROWSER_BACKENDS),
+    conversationId: z.string().min(1),
+    kind: z.literal("browser"),
+  }),
+]);
+export type TakeoverTarget = z.infer<typeof takeoverTargetSchema>;
+
+/**
+ * One takeover is pending per key: per computer, whichever agent asks, and per
+ * conversation for a browser, whichever backend.
+ */
+export const takeoverTargetKey = (target: TakeoverTarget): string =>
+  target.kind === "computer"
+    ? `computer:${target.machineId}`
+    : `browser:${target.conversationId}`;
+
+export const takeoverReasonSchema = z.string().min(1);
+
+const takeoverDisplayShape = z.strictObject({
+  reason: takeoverReasonSchema,
+  target: takeoverTargetSchema,
+});
+
+const isRecordValue = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
  * A takeover row: toolName "request_human_takeover", toolUseId the runtime's
  * call id, toolKey null, display = takeoverDisplaySchema, answer =
- * takeoverAnswerSchema.
+ * takeoverAnswerSchema. Rows and events from before the target union hold
+ * `{ machineId, reason }`; they read as a computer target.
  */
-export const takeoverDisplaySchema = z.strictObject({
+export const takeoverDisplaySchema = z.preprocess((value) => {
+  if (isRecordValue(value) && !("target" in value) && "machineId" in value) {
+    const { machineId, ...rest } = value;
+    return { ...rest, target: { kind: "computer", machineId } };
+  }
+  return value;
+}, takeoverDisplayShape);
+export type TakeoverDisplay = z.infer<typeof takeoverDisplayShape>;
+
+/**
+ * A `browser_grant` row: a run in shared mode asks a member to grant one
+ * Chrome tab (docs/v4/browser-control.md, "Grant handshake"). The member
+ * answers in Needs you, then presses Grant at the machine; the server
+ * completes the row with the grant epoch the extension reported.
+ */
+export const browserGrantDisplaySchema = z.strictObject({
+  /** Origins the grant allows, from the owner's `--browser-origin` list. */
+  allowedOrigins: z.array(z.string().min(1).max(2048)).max(50),
+  conversationId: z.string().min(1),
   machineId: z.string().min(1),
+  /** Shown in Needs you and in the extension popup, so the person matches them. */
+  pairingCode: z.string().regex(/^[A-Z0-9]{4,8}$/),
   reason: z.string().min(1),
 });
-export type TakeoverDisplay = z.infer<typeof takeoverDisplaySchema>;
+export type BrowserGrantDisplay = z.infer<typeof browserGrantDisplaySchema>;
+
+export const browserGrantAnswerSchema = z.strictObject({
+  /** Set when the extension reported the attached tab. */
+  grantEpoch: z.number().int().positive().optional(),
+  granted: z.boolean(),
+  note: z.string().optional(),
+});
+export type BrowserGrantAnswer = z.infer<typeof browserGrantAnswerSchema>;
 
 export const takeoverAnswerSchema = z.strictObject({
   note: z.string().optional(),
@@ -129,6 +195,7 @@ export const requestOutcomeSchema = z.discriminatedUnion("status", [
       questionAnswerSchema,
       takeoverAnswerSchema,
       decisionsAnswerSchema,
+      browserGrantAnswerSchema,
     ]),
     status: z.literal("answered"),
   }),
@@ -293,10 +360,31 @@ const takeoverText = (outcome: RequestOutcome): string => {
     return "The person cancelled the takeover request. Go on without the computer or stop and say what you need.";
   }
   const { answer } = outcome;
-  if ("decision" in answer || "answers" in answer || "decisions" in answer) {
+  if (
+    "decision" in answer ||
+    "answers" in answer ||
+    "decisions" in answer ||
+    "granted" in answer
+  ) {
     throw new TypeError("Answer does not match request kind: takeover");
   }
   return `A person took over the computer and handed it back.${answer.note ? ` Note: ${answer.note}` : ""}`;
+};
+
+const browserGrantText = (outcome: RequestOutcome): string | null => {
+  if (outcome.status === "expired") {
+    return "Nobody granted a browser tab in time, so the call did not run.";
+  }
+  if (outcome.status === "cancelled") {
+    return "The tab grant was withdrawn because the run is ending.";
+  }
+  const { answer } = outcome;
+  if (!("granted" in answer)) {
+    throw new TypeError("Answer does not match request kind: browser_grant");
+  }
+  return answer.granted
+    ? null
+    : `A person declined to share a browser tab.${answer.note ? ` ${answer.note}` : ""}`;
 };
 
 /** The model sees text only when the approval does not permit the tool to run. */
@@ -306,6 +394,9 @@ export const outcomeText = (
 ): string | null => {
   if (kind === "takeover") {
     return takeoverText(outcome);
+  }
+  if (kind === "browser_grant") {
+    return browserGrantText(outcome);
   }
   if (outcome.status === "expired") {
     return kind === "approval"
