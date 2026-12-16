@@ -583,3 +583,44 @@ test("a restore that loses the browser fails as session_lost, not as a partial r
     })
   ).rejects.toMatchObject({ outcome: { code: "session_lost" } });
 });
+
+test("a crash closes only the crashed tab and keeps control of the rest", async () => {
+  const cdp = fake((method, params) => {
+    if (method === "Page.getFrameTree") {
+      return { frameTree: { frame: { id: "f", url: "about:blank" } } };
+    }
+    if (method === "Target.closeTarget") {
+      return { success: params?.targetId === "a" };
+    }
+  });
+  const engine = createEngine(cdp.transport, deps);
+  await engine.start();
+  const attach = (sessionId: string, targetId: string, type: string) =>
+    cdp.emit({
+      method: "Target.attachedToTarget",
+      params: { sessionId, targetInfo: { targetId, type } },
+    });
+  attach("sa", "a", "page");
+  attach("sb", "b", "page");
+  attach("sw", "w", "service_worker");
+  await settle();
+  // A service worker's renderer dies: nothing to close, control stays.
+  cdp.emit({ method: "Inspector.targetCrashed", params: {}, sessionId: "sw" });
+  // A tab's renderer dies: Chrome sends both events for one crash.
+  cdp.emit({ method: "Inspector.targetCrashed", params: {}, sessionId: "sa" });
+  cdp.emit({ method: "Target.targetCrashed", params: { targetId: "a" } });
+  await settle();
+  expect(engine.controlled()).toBe(true);
+  expect(cdp.sent.filter((m) => m === "Target.closeTarget")).toHaveLength(1);
+  const tabs = await engine.execute({
+    ...command,
+    input: {},
+    tool: "browser_tabs",
+  });
+  expect(tabs.outcome).toMatchObject({ ok: true });
+  expect((tabs.outcome as { tabs: unknown[] }).tabs).toHaveLength(1);
+  // A crashed tab that cannot be closed would escape control.
+  cdp.emit({ method: "Inspector.targetCrashed", params: {}, sessionId: "sb" });
+  await settle();
+  expect(engine.controlled()).toBe(false);
+});

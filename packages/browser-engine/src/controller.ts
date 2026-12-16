@@ -374,6 +374,21 @@ export class Controller {
       this.lose();
     }
   }
+  /**
+   * A crashed tab stays open as an error page. Close it so its target can
+   * never be reloaded outside control; the other tabs keep working. Failing
+   * to close it loses the browser.
+   */
+  private async crashed(tab: Tab | undefined) {
+    // Both crash events arrive for one crash; close once.
+    if (
+      tab &&
+      this.tabs.get(tab.target) === tab &&
+      !this.closing.has(tab.target)
+    ) {
+      await this.remove(tab);
+    }
+  }
   private async alive(target: string) {
     const { targetInfos } = await this.transport.send("Target.getTargets");
     return (targetInfos as Json[]).some((info) => info.targetId === target);
@@ -381,14 +396,25 @@ export class Controller {
   private async event({ method, params: p, sessionId }: CdpEvent) {
     if (
       method === TRANSPORT_CLOSED ||
-      method === "Target.targetCrashed" ||
-      method === "Inspector.targetCrashed" ||
-      method === "Inspector.detached"
+      (!sessionId &&
+        (method === "Inspector.targetCrashed" ||
+          method === "Inspector.detached"))
     ) {
       this.lose();
       return;
     }
     const tab = sessionId ? this.sessions.get(sessionId) : undefined;
+    if (method === "Inspector.targetCrashed") {
+      // Only a tab's own renderer matters. A worker or frame that crashed is
+      // gone, and document policy is browser-wide, so nothing escapes.
+      return tab?.session === sessionId ? this.crashed(tab) : undefined;
+    }
+    if (method === "Target.targetCrashed") {
+      return this.crashed(this.tabs.get(String(p.targetId)));
+    }
+    if (method === "Inspector.detached") {
+      return this.detach(String(sessionId));
+    }
     if (method === "Fetch.requestPaused") {
       await this.paused(p, sessionId);
       return;
