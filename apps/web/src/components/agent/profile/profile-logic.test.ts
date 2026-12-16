@@ -3,7 +3,6 @@ import type { MachineRecord } from "#/integrations/trpc/types";
 import {
   addressText,
   browserChip,
-  browserConfig,
   browserOn,
   channelChips,
   computerChoices,
@@ -727,22 +726,5 @@ describe("browser tool", () => {
       label: "Browser · off",
       tone: "default",
     });
-  });
-
-  test("turning it on removes the browser key and keeps the rest", () => {
-    const base = { browser: false, maxTurns: 5 };
-    const config = browserConfig(base, true);
-    expect(config).toEqual({ maxTurns: 5 });
-    expect("browser" in config).toBe(false);
-    expect(base).toEqual({ browser: false, maxTurns: 5 });
-  });
-
-  test("turning it off adds browser false and keeps the rest", () => {
-    const base = { maxTurns: 5 };
-    expect(browserConfig(base, false)).toEqual({
-      browser: false,
-      maxTurns: 5,
-    });
-    expect(base).toEqual({ maxTurns: 5 });
   });
 });

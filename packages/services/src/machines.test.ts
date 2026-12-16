@@ -1175,6 +1175,31 @@ test("attachComputer attaches a computer to a cloud and a managed agent and deta
   expect(computerOf(managed.id)).toBe("m-computer");
 });
 
+test("attachComputer drops the browser's machine opt-in and keeps the other keys", async () => {
+  seedMachine("m-computer", { computerStatus: "offline" });
+  seedMachine("m-both", { computerStatus: "online", status: "online" });
+  const cloud = await createAgent("cloud", "Cloud");
+  await service.attachComputer(user, cloud.id, "m-computer");
+  db.update(agentRows)
+    .set({
+      runtimeConfig: JSON.stringify({
+        browser: false,
+        browserLocation: "machine",
+        browserMachineId: "m-computer",
+        browserMode: "shared_tab",
+      }),
+    })
+    .where(eq(agentRows.id, cloud.id))
+    .run();
+  await service.attachComputer(user, cloud.id, "m-both");
+  expect(
+    JSON.parse(
+      db.select().from(agentRows).where(eq(agentRows.id, cloud.id)).get()
+        ?.runtimeConfig ?? ""
+    )
+  ).toEqual({ browser: false });
+});
+
 test("attachComputer refuses a machine agent, a machine without a computer role and a machine of another workspace", async () => {
   seedMachine("m-daemon");
   seedMachine("m-computer", { computerStatus: "offline" });

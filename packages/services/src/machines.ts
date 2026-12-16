@@ -53,6 +53,7 @@ import {
 import { ulid } from "ulidx";
 import { z } from "zod";
 import { authorize, ForbiddenError } from "./authz.ts";
+import { withoutBrowserPlacement } from "./browser/settings.ts";
 import { hashedToken, hashToken, toBase64Url } from "./crypto.ts";
 import { ServiceError } from "./errors.ts";
 import type { EventsService } from "./events.ts";
@@ -1006,6 +1007,7 @@ export const createMachinesService = ({
       .select({
         computerMachineId: agents.computerMachineId,
         runtime: agents.runtime,
+        runtimeConfig: agents.runtimeConfig,
       })
       .from(agents)
       .where(agentScope)
@@ -1041,10 +1043,20 @@ export const createMachinesService = ({
     if (agent.computerMachineId === machineId) {
       return;
     }
-    await db
+    // The browser's machine opt-in was approved for the old computer.
+    const [saved] = await db
       .update(agents)
-      .set({ computerMachineId: machineId })
-      .where(agentScope);
+      .set({
+        computerMachineId: machineId,
+        runtimeConfig: JSON.stringify(
+          withoutBrowserPlacement(JSON.parse(agent.runtimeConfig))
+        ),
+      })
+      .where(and(agentScope, eq(agents.runtimeConfig, agent.runtimeConfig)))
+      .returning({ id: agents.id });
+    if (!saved) {
+      throw new ServiceError("conflict", "The agent changed, try again");
+    }
     await events.append({
       actor: { id: user.userId, kind: "user" },
       agentId,

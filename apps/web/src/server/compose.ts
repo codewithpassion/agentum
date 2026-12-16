@@ -139,6 +139,7 @@ import {
 import {
   type BrowserSettingsService,
   createBrowserSettingsService,
+  endAgentBrowsers,
 } from "@repo/services/browser/settings";
 import type { BrowserDriver } from "@repo/services/browser/types";
 import {
@@ -817,6 +818,17 @@ const composeBrowser = ({
     db,
     secretsKey: infra.secretsKey,
   });
+  const browserSessions = createBrowserSessions({
+    atomic: infra.atomic,
+    captures: browserCaptures,
+    clock: infra.clock,
+    db,
+    events,
+    hosts: infra.browserHosts ?? {},
+    intents: browserIntents,
+    objects,
+    states: browserStates,
+  });
   return {
     browser: createBrowserService({
       atomic: infra.atomic,
@@ -837,18 +849,15 @@ const composeBrowser = ({
       states: browserStates,
     }),
     browserIntents,
-    browserSessions: createBrowserSessions({
-      atomic: infra.atomic,
-      captures: browserCaptures,
-      clock: infra.clock,
+    browserSessions,
+    browserSettings: createBrowserSettingsService({
       db,
+      endBrowsers: endAgentBrowsers({
+        db,
+        endConversation: browserSessions.endConversation,
+      }),
       events,
-      hosts: infra.browserHosts ?? {},
-      intents: browserIntents,
-      objects,
-      states: browserStates,
     }),
-    browserSettings: createBrowserSettingsService({ db }),
     browserStates,
   };
 };
@@ -1525,6 +1534,7 @@ export const composeWith = ({
   const map = createMapService({
     agents,
     atomic: infra.atomic,
+    browserSettings,
     clock: infra.clock,
     connectors,
     db,

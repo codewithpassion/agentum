@@ -17,6 +17,7 @@ import { defaultAgentAvatar } from "@repo/db/shared";
 import { migrated } from "@repo/db/test-db";
 import { and, eq } from "drizzle-orm";
 import { createAgentsService } from "./agents.ts";
+import { createBrowserSettingsService } from "./browser/settings.ts";
 import { createConnectorsService } from "./connectors.ts";
 import { createEventsService } from "./events.ts";
 import { memoryLibraryBlobs } from "./library/memory.ts";
@@ -507,6 +508,11 @@ const editor = () => {
   const map = createMapService({
     ...common,
     agents: profile,
+    browserSettings: createBrowserSettingsService({
+      db,
+      endBrowsers: async () => undefined,
+      events: log,
+    }),
     connectors,
     machines,
     requests: { listPending: async () => pending },
