@@ -86,6 +86,9 @@ test("AX refs are scoped to the tab, run, generation, grant and document revisio
             });
           }
         }
+        if (method === "Target.getTargets") {
+          return Promise.resolve({ targetInfos: [{ targetId: "b" }] });
+        }
         if (method === "Page.getFrameTree") {
           return Promise.resolve({
             frameTree: {
@@ -168,6 +171,9 @@ test("AX refs are scoped to the tab, run, generation, grant and document revisio
       await ax(fresh.nodes[0]?.ref, { ...command.scope, ...change })
     ).toMatchObject({ code: "stale_ref" });
   }
+  listener({ method: "Target.detachedFromTarget", params: { sessionId: "b" } });
+  await Promise.resolve();
+  expect(engine.controlled()).toBe(false);
   await engine.close();
 });
 

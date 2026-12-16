@@ -23,6 +23,7 @@ export class Controller {
   readonly tabs = new Map<string, Tab>();
   readonly visited = new Set<string>();
   readonly origins = new Set<string>();
+  private readonly closing = new Set<string>();
   private readonly sessions = new Map<string, Tab>();
   private readonly children = new Set<string>();
   private readonly initializing = new Set<Promise<void>>();
@@ -145,8 +146,18 @@ export class Controller {
     return tab;
   }
   async remove(tab: Tab) {
-    await this.transport.send("Target.closeTarget", { targetId: tab.target });
-    this.forget(tab);
+    this.closing.add(tab.target);
+    try {
+      const { success } = await this.transport.send("Target.closeTarget", {
+        targetId: tab.target,
+      });
+      if (success === false) {
+        fail("denied");
+      }
+      this.forget(tab);
+    } finally {
+      this.closing.delete(tab.target);
+    }
   }
   private forget(tab: Tab) {
     tab.settled();
@@ -221,7 +232,7 @@ export class Controller {
       this.transport.send(method, { requestId, ...params }, session);
     if (tab?.storageUrl === url) {
       await send("Fetch.fulfillRequest", {
-        body: btoa("<!doctype html>"),
+        body: btoa('<!doctype html><link rel="icon" href="data:,">'),
         responseCode: 200,
         responseHeaders: [
           { name: "Content-Type", value: "text/html" },
@@ -255,6 +266,25 @@ export class Controller {
     }
     await send("Fetch.continueRequest");
   }
+  private async detach(id: string) {
+    const detached = this.sessions.get(id);
+    this.sessions.delete(id);
+    if (!detached || detached.session !== id) {
+      return;
+    }
+    this.forget(detached);
+    if (this.closing.has(detached.target)) {
+      return;
+    }
+    // A normal window.close also detaches. Only a surviving target has
+    // escaped the controller, so check the browser's live target list.
+    const { targetInfos } = await this.transport.send("Target.getTargets");
+    if (
+      (targetInfos as Json[]).some((info) => info.targetId === detached.target)
+    ) {
+      this.lose();
+    }
+  }
   private async event({ method, params: p, sessionId }: CdpEvent) {
     if (
       method === TRANSPORT_CLOSED ||
@@ -274,13 +304,7 @@ export class Controller {
       return this.attach(p, tab);
     }
     if (method === "Target.detachedFromTarget") {
-      const id = String(p.sessionId);
-      const detached = this.sessions.get(id);
-      this.sessions.delete(id);
-      if (detached?.session === id) {
-        this.forget(detached);
-      }
-      return;
+      return this.detach(String(p.sessionId));
     }
     if (method === "Target.targetInfoChanged") {
       const info = p.targetInfo as Json;
@@ -324,6 +348,12 @@ export class Controller {
     }
     this.documentEvent(tab, method, p);
   }
+  private visitedOrigin(origin: string | null) {
+    if (origin && !this.visited.has(origin)) {
+      this.visited.add(origin);
+      this.origins.add(origin);
+    }
+  }
   private documentEvent(tab: Tab, method: string, p: Json) {
     if (method === "Page.frameNavigated") {
       const frame = p.frame as Json;
@@ -331,14 +361,20 @@ export class Controller {
         return;
       }
       tab.commit(frame);
-      const { origin } = tab;
-      if (origin && !tab.hidden && !this.visited.has(origin)) {
-        this.visited.add(origin);
-        this.origins.add(origin);
+      if (!tab.hidden) {
+        this.visitedOrigin(tab.origin);
       }
     }
     if (p.frameId !== tab.frame) {
       return;
+    }
+    if (
+      method === "Network.requestWillBeSent" &&
+      p.type === "Document" &&
+      p.redirectResponse &&
+      !tab.hidden
+    ) {
+      this.visitedOrigin(originOf(String((p.redirectResponse as Json).url)));
     }
     switch (method) {
       case "Page.navigatedWithinDocument":
