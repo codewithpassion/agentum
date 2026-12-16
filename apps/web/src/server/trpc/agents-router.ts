@@ -4,6 +4,7 @@ import {
   agentRuntimeTargetSchema,
   agentUpdateSchema,
 } from "@repo/services/agents";
+import { browserSettingsInputSchema } from "@repo/services/browser/settings";
 import { z } from "zod";
 import { router, workspaceProcedure } from "./init.ts";
 
@@ -15,6 +16,19 @@ export const agentsRouter = router({
     .mutation(({ ctx, input }) =>
       ctx.services.agents.archive(ctx.principal, input.id)
     ),
+  /** Where and how the agent's browser runs (docs/v4/browser-control.md, "Settings"). */
+  browserSettings: router({
+    get: workspaceProcedure
+      .input(z.strictObject({ agentId: z.string().min(1) }))
+      .query(({ ctx, input }) =>
+        ctx.services.browserSettings.get(ctx.principal, input.agentId)
+      ),
+    update: workspaceProcedure
+      .input(browserSettingsInputSchema)
+      .mutation(({ ctx, input }) =>
+        ctx.services.browserSettings.update(ctx.principal, input)
+      ),
+  }),
   changeRuntime: workspaceProcedure
     .input(agentRuntimeTargetSchema.extend({ id: z.string().min(1) }))
     .mutation(({ ctx, input: { id, ...target } }) =>

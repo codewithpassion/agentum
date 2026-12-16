@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { sqliteAtomic } from "@repo/db/atomic";
-import { agents, browserSessions } from "@repo/db/schema/agents";
+import { agents } from "@repo/db/schema/agents";
 import { events as eventRows } from "@repo/db/schema/events";
 import { runs } from "@repo/db/schema/runs";
 import { sessions } from "@repo/db/schema/sessions";
@@ -82,7 +82,9 @@ let service: ReturnType<typeof createBrowserService>;
 let library: ReturnType<typeof createLibraryService>;
 let now: number;
 let makeService: () => ReturnType<typeof createBrowserService>;
+let stored: Map<string, { sessionId: string; updatedAt: string }>;
 beforeEach(() => {
+  stored = new Map();
   db = migrated();
   now = Date.parse(START);
   driver = new FakeDriver();
@@ -107,6 +109,13 @@ beforeEach(() => {
       driver,
       events,
       library,
+      sessions: {
+        get: (key) => Promise.resolve(stored.get(key) ?? null),
+        put: (key, value) => {
+          stored.set(key, value);
+          return Promise.resolve();
+        },
+      },
     });
   service = makeService();
   db.insert(workspaces)
@@ -158,18 +167,15 @@ beforeEach(() => {
     })
     .run();
 });
-test("persists a session and reconnects through a fresh service instance", async () => {
+test("persists a session per conversation, without its URL, and reconnects through a fresh service instance", async () => {
   await service.navigate(principal, "https://example.com/private?q=secret");
   await makeService().snapshot(principal);
   expect(driver.keepAliveMs).toBe(KEEP_ALIVE_MS);
   expect(driver.launches).toBe(1);
   expect(driver.connections).toEqual(["session-1"]);
-  expect(db.select().from(browserSessions).all()[0]).toMatchObject({
-    agentId: "a",
-    currentUrl: driver.url,
-    sessionId: "session-1",
-    updatedAt: START,
-  });
+  expect([...stored]).toEqual([
+    ["w:a:s:browser_run", { sessionId: "session-1", updatedAt: START }],
+  ]);
   expect(driver.released).toBe(2);
 });
 test("relaunches after rejected reconnect and after the idle deadline", async () => {

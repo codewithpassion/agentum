@@ -26,6 +26,7 @@ import {
   decisionsDisplaySchema,
   questionAnswerSchema,
   questionDisplaySchema,
+  takeoverDisplaySchema,
 } from "@repo/protocol/requests";
 import {
   and,
@@ -171,6 +172,23 @@ const ended = [
   "run.cancelled",
   "run.interrupted",
 ];
+
+/** The `computer.takeover_requested` payload of a takeover of a computer, or null for any other request. */
+const computerTakeoverOf = (row: {
+  display: string;
+  id: string;
+  kind: string;
+}): ComputerTakeoverRequestedPayload | null => {
+  if (row.kind !== "takeover") {
+    return null;
+  }
+  const { target, reason } = takeoverDisplaySchema.parse(
+    JSON.parse(row.display)
+  );
+  return target.kind === "computer"
+    ? { machineId: target.machineId, reason, requestId: row.id }
+    : null;
+};
 
 export const createRequestsService = ({
   atomic,
@@ -651,8 +669,8 @@ export const createRequestsService = ({
         );
       }
       return {
-        machineId: await takeoverComputer(run),
         reason: scrubText(masker, input.reason),
+        target: { kind: "computer", machineId: await takeoverComputer(run) },
       };
     }
     if (input.kind === "approval") {
@@ -711,7 +729,8 @@ export const createRequestsService = ({
     }
     // Test exclusivity in the insert statement so concurrent runtimes cannot
     // both open a takeover. One is pending per computer, whichever agent asks:
-    // several agents may share a computer, and a person takes one screen.
+    // several agents may share a computer, and a person takes one screen. A
+    // browser target is one per conversation, whichever backend.
     const keys = Object.keys(
       getTableColumns(runRequests)
     ) as (keyof RequestRow)[];
@@ -721,7 +740,7 @@ export const createRequestsService = ({
         keys.map((key) => sql`${row[key]}`),
         sql`, `
       )}
-      where not exists (select 1 from ${runRequests} where ${runRequests.workspaceId} = ${row.workspaceId} and ${runRequests.kind} = 'takeover' and ${runRequests.status} = 'pending' and json_extract(${runRequests.display}, '$.machineId') = json_extract(${row.display}, '$.machineId'))`)
+      where not exists (select 1 from ${runRequests} where ${runRequests.workspaceId} = ${row.workspaceId} and ${runRequests.kind} = 'takeover' and ${runRequests.status} = 'pending' and json_extract(${runRequests.display}, '$.target.kind') = json_extract(${row.display}, '$.target.kind') and coalesce(json_extract(${runRequests.display}, '$.target.machineId'), json_extract(${runRequests.display}, '$.target.conversationId')) = coalesce(json_extract(${row.display}, '$.target.machineId'), json_extract(${row.display}, '$.target.conversationId')))`)
       .onConflictDoNothing({
         target: [runRequests.runId, runRequests.toolUseId],
       })
@@ -821,12 +840,11 @@ export const createRequestsService = ({
       toolName: row.toolName,
       toolUseId: row.toolUseId,
     });
-    if ("machineId" in display) {
-      const payload: ComputerTakeoverRequestedPayload = {
-        ...display,
-        requestId: row.id,
-      };
-      await announce(row, "computer.takeover_requested", { ...payload });
+    const takeoverRequested = computerTakeoverOf(row);
+    if (takeoverRequested) {
+      await announce(row, "computer.takeover_requested", {
+        ...takeoverRequested,
+      });
     }
     await waitForRuntime(row);
     return requestRecord(row);

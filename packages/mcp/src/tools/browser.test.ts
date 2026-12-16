@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { BROWSER_TOOLS, type BrowserToolCall } from "@repo/protocol/browser";
 import type { BrowserPort, PortFailure } from "../ports";
 import { runSafely, toolResult } from "../result";
 import { browserTools } from "./browser";
@@ -11,7 +12,13 @@ const snapshot = {
   title: "Example",
   url: "https://example.com",
 };
+const unsupported = {
+  code: "unsupported",
+  message: "This browser cannot do that yet.",
+  ok: false,
+} as const;
 const port = (overrides: Partial<BrowserPort> = {}): BrowserPort => ({
+  call: async () => unsupported,
   click: async () => ({ ok: true, snapshot }),
   fill: async () => ({ ok: true, selector: "#q", url: snapshot.url }),
   navigate: async () => ({ ok: true, snapshot }),
@@ -32,21 +39,42 @@ const call = (browser: BrowserPort, name: string, input: unknown = {}) => {
   return runSafely(async () => tool.run(tool.inputSchema.parse(input)));
 };
 describe("browser tools", () => {
-  test("only available with a port; only snapshot is read-only", () => {
+  test("only available with a port; one tool per registry entry, read-only as the registry says", () => {
     expect(browserTools({})).toEqual([]);
     const tools = browserTools({ browser: port() });
-    expect(tools.map((tool) => tool.name)).toEqual([
-      "browser_navigate",
-      "browser_snapshot",
-      "browser_click",
-      "browser_fill",
-      "browser_screenshot",
-    ]);
+    expect(tools.map((tool) => tool.name)).toEqual(
+      BROWSER_TOOLS.map((spec) => spec.name)
+    );
     expect(
       tools
         .filter((tool) => tool.annotations.readOnlyHint)
         .map((tool) => tool.name)
-    ).toEqual(["browser_snapshot"]);
+    ).toEqual(
+      BROWSER_TOOLS.filter((spec) => spec.readOnly).map((spec) => spec.name)
+    );
+  });
+  test("a legacy tool with a new input, and every new tool, go to the browser service", async () => {
+    const received: BrowserToolCall[] = [];
+    const browser = port({
+      call: (toolCall) => {
+        received.push(toolCall);
+        return Promise.resolve(unsupported);
+      },
+      click: () => Promise.reject(new Error("legacy path used")),
+    });
+    const result = await call(browser, "browser_click", { ref: "e1" });
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("unsupported");
+    expect((await call(browser, "browser_tabs")).isError).toBe(true);
+    // `format: "text"` is the legacy snapshot, so it stays on the legacy path.
+    expect(
+      (await call(browser, "browser_snapshot", { format: "text" }))
+        .structuredContent
+    ).toEqual(snapshot);
+    expect(received).toEqual([
+      { input: { ref: "e1" }, tool: "browser_click" },
+      { input: {}, tool: "browser_tabs" },
+    ]);
   });
   test("forwards inputs and returns summaries, full snapshots and fill acknowledgement", async () => {
     const received: unknown[] = [];
@@ -120,7 +148,7 @@ describe("browser tools", () => {
       )
     );
     await Promise.all(
-      ["", "x".repeat(4001)].map(async (selector) => {
+      ["", "x".repeat(501), "text=Sign in"].map(async (selector) => {
         expect(
           (await call(port(), "browser_click", { selector })).isError
         ).toBe(true);

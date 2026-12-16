@@ -30,6 +30,7 @@ import {
   type HelloMessage,
   HelloMessageSchema,
   isAgentDesktopOp,
+  isBrowserOp,
   isDesktopOp,
   MAX_IN_FLIGHT_EXEC,
   MAX_QUEUE_DEPTH,
@@ -848,6 +849,20 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     }
   };
 
+  /** Refuses an op the machine's last hello did not report the capability for. */
+  const missingCapability = (op: string): ComputerOutcome | undefined => {
+    if (isDesktopOp(op) && hello?.capabilities.desktop !== true) {
+      return refusal("desktop_unavailable", desktopUnavailableMessage());
+    }
+    if (isAgentDesktopOp(op) && hello?.capabilities.agent_desktop !== true) {
+      return refusal("desktop_unavailable", AGENT_DESKTOP_OFF_MESSAGE);
+    }
+    // Browser routing, tombstones and validation land in BC.7; until then a
+    // client that never reported the capability is never sent a browser op.
+    if (isBrowserOp(op) && hello?.capabilities.browser === undefined) {
+      return refusal("client_error", "This computer does not run a browser.");
+    }
+  };
   /**
    * One protocol message to the computer, resolved with its outcome. Never
    * throws: a machine with no socket answers `offline` here and now, rather than
@@ -862,11 +877,9 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     }
     // Decided before the first await, so two callers can never both take a free lease.
     const op = typeof message.op === "string" ? message.op : "";
-    if (isDesktopOp(op) && hello?.capabilities.desktop !== true) {
-      return refusal("desktop_unavailable", desktopUnavailableMessage());
-    }
-    if (isAgentDesktopOp(op) && hello?.capabilities.agent_desktop !== true) {
-      return refusal("desktop_unavailable", AGENT_DESKTOP_OFF_MESSAGE);
+    const missing = missingCapability(op);
+    if (missing) {
+      return missing;
     }
     const at = now();
     const decision = decide(op, principal, at);

@@ -1,13 +1,22 @@
 import type { Database } from "@repo/db";
 import { agents } from "@repo/db/schema/agents";
 import type { EventType } from "@repo/db/shared";
+import type { TakeoverTarget } from "@repo/protocol/requests";
 import { and, eq } from "drizzle-orm";
+import { NotImplementedError } from "../browser/not-implemented.ts";
 import { ServiceError } from "../errors.ts";
 import type { EventRecord } from "../events.ts";
 import type { MachineRelayPort } from "./types.ts";
 
+/** What a takeover holds while a person has control, keyed by its target. */
+export interface TakeoverLease {
+  release: (target: TakeoverTarget) => Promise<void>;
+  take: (target: TakeoverTarget, userId: string) => Promise<void>;
+}
+
 /**
- * The desktop lease a takeover request needs, backed by the machine's relay.
+ * The lease a takeover request needs. A computer target is the desktop lease,
+ * backed by the machine's relay; a browser target is BC.5's.
  * `take` gives the desktop to the person, and refuses with a conflict when the
  * computer has no desktop or is still clearing another person's clipboard.
  * `release` lets go of whichever person holds it, because a takeover closes by
@@ -15,15 +24,24 @@ import type { MachineRelayPort } from "./types.ts";
  * need not be the one who took control. Releasing a desktop nobody holds does
  * nothing, so a close that is reported twice is harmless.
  */
-export const createTakeoverLease = (relay: MachineRelayPort) => ({
-  release: async (machineId: string): Promise<void> => {
-    const { control } = await relay.computerStatus(machineId);
+export const createTakeoverLease = (
+  relay: MachineRelayPort
+): TakeoverLease => ({
+  release: async (target) => {
+    if (target.kind === "browser") {
+      // BC.5: hand back closes the Browser Run session; nothing to release before then.
+      return;
+    }
+    const { control } = await relay.computerStatus(target.machineId);
     if (control !== null && control.holder.kind === "human") {
-      await relay.releaseHumanLease(machineId, control.holder.userId);
+      await relay.releaseHumanLease(target.machineId, control.holder.userId);
     }
   },
-  take: async (machineId: string, userId: string): Promise<void> => {
-    const taken = await relay.takeHumanLease(machineId, userId);
+  take: async (target, userId) => {
+    if (target.kind === "browser") {
+      throw new NotImplementedError("Browser takeover", "BC.5");
+    }
+    const taken = await relay.takeHumanLease(target.machineId, userId);
     if (!taken.ok) {
       throw new ServiceError("conflict", taken.message);
     }

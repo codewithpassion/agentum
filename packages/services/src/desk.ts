@@ -220,8 +220,20 @@ const clip = (value: string, limit: number = DETAIL_MAX): string =>
 /** Title and detail from the stored, already scrubbed display. */
 const describe = (record: RequestRecord): { detail: string; title: string } => {
   const { display } = record;
-  if ("machineId" in display) {
-    return { detail: display.reason, title: "Take over the computer" };
+  if ("target" in display) {
+    return {
+      detail: display.reason,
+      title:
+        display.target.kind === "computer"
+          ? "Take over the computer"
+          : "Take over the browser",
+    };
+  }
+  if ("pairingCode" in display) {
+    return {
+      detail: clip(`${display.reason}\nCode ${display.pairingCode}`),
+      title: "Share a browser tab",
+    };
   }
   if ("questions" in display && isDecisionsDisplay(display)) {
     return {

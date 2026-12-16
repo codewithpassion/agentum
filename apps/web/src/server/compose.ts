@@ -109,6 +109,37 @@ import {
   type BrowserService,
   createBrowserService,
 } from "@repo/services/browser";
+import {
+  type BrowserStateStore,
+  createBrowserStateStore,
+} from "@repo/services/browser/browser-state";
+import {
+  type BrowserCaptures,
+  createBrowserCaptures,
+} from "@repo/services/browser/captures";
+import {
+  type BrowserGate,
+  createBrowserGate,
+} from "@repo/services/browser/gate";
+import {
+  type BrowserIntents,
+  createBrowserIntents,
+} from "@repo/services/browser/intents";
+import {
+  type BrowserHosts,
+  type BrowserObjectStore,
+  type LegacyBrowserSessionStore,
+  memoryBrowserObjects,
+  memoryLegacyBrowserSessions,
+} from "@repo/services/browser/ports";
+import {
+  type BrowserSessions,
+  createBrowserSessions,
+} from "@repo/services/browser/session";
+import {
+  type BrowserSettingsService,
+  createBrowserSettingsService,
+} from "@repo/services/browser/settings";
 import type { BrowserDriver } from "@repo/services/browser/types";
 import {
   type CatalogService,
@@ -362,6 +393,8 @@ import {
   createPeerFetch,
 } from "./a2a-transport.ts";
 import { appStorePort } from "./app-store/port.ts";
+import { browserHostsOf } from "./browser/hosts.ts";
+import { legacyBrowserSessionsOf, r2BrowserObjects } from "./browser/ports.ts";
 import { browserRunDriver, exportPrintPDF } from "./browser-run.ts";
 import { clerkMembers } from "./clerk-members.ts";
 import { clerkOrgName } from "./clerk-org-name.ts";
@@ -423,6 +456,10 @@ export interface Infra {
   blobs: Blobs;
   /** Drives the agents' browser: Browser Run in the app. Without it, browser tools answer "unavailable". */
   browserDriver?: BrowserDriver;
+  /** The process that owns a live browser, per backend (BC.5 to BC.8). A backend without one answers `offline`. */
+  browserHosts?: BrowserHosts;
+  /** The `BROWSER_STATE` R2 bucket. Tests omit it and get an in-memory store. */
+  browserObjects?: BrowserObjectStore;
   clock: Clock;
   /** Starts and stops the work of a cloud run. Without it, `cloud` agents cannot run. */
   cloudRunner?: CloudRunnerPort;
@@ -446,6 +483,8 @@ export interface Infra {
   isOrgMember?: (userId: string, clerkOrgId: string) => Promise<boolean>;
   /** The version of the newest published daemon. Without it the machines page shows no update note. */
   latestDaemonVersion?: (product?: Product) => Promise<string | null>;
+  /** Where the legacy browser tools keep a conversation's Browser Run session: its Durable Object in the app. Tests omit it and get an in-memory store. */
+  legacyBrowserSessions?: LegacyBrowserSessionStore;
   /** Where the workspace library keeps file bytes: R2 in the app. Tests omit it and get an in-memory store. */
   libraryBlobs?: LibraryBlobs;
   live?: LiveInfra;
@@ -534,6 +573,12 @@ export interface Services {
   artifacts: ArtifactsService;
   assistant: AssistantService;
   browser: BrowserService;
+  browserCaptures: BrowserCaptures;
+  browserGate: BrowserGate;
+  browserIntents: BrowserIntents;
+  browserSessions: BrowserSessions;
+  browserSettings: BrowserSettingsService;
+  browserStates: BrowserStateStore;
   catalog: CatalogService;
   connections: ConnectionsService;
   connectorOAuth: ConnectorOAuthService;
@@ -620,6 +665,8 @@ export type ComposeEnv = Pick<
   | "ARTIFACT_LINKS_OFF"
   | "ARTIFACT_VIEW_KEY"
   | "BROWSER"
+  | "BROWSER_RUN_CONVERSATION"
+  | "BROWSER_STATE"
   | "CLERK_SECRET_KEY"
   | "DB"
   | "FILES"
@@ -732,6 +779,75 @@ const proxyAccessOf = (
   infra.publicBaseUrl && infra.proxyFetch
     ? { baseUrl: infra.publicBaseUrl, fetch: infra.proxyFetch }
     : undefined;
+
+/** The browser services (docs/v4/browser-control.md) over the composition's infra. */
+const composeBrowser = ({
+  db,
+  events,
+  infra,
+  library,
+  requests,
+}: {
+  db: Database;
+  events: EventsService;
+  infra: Infra;
+  library: LibraryService;
+  requests: RequestsService;
+}) => {
+  const objects = infra.browserObjects ?? memoryBrowserObjects();
+  const browserStates = createBrowserStateStore({
+    atomic: infra.atomic,
+    clock: infra.clock,
+    db,
+    objects,
+    secretsKey: infra.secretsKey,
+  });
+  const browserCaptures = createBrowserCaptures({
+    atomic: infra.atomic,
+    clock: infra.clock,
+    db,
+    library,
+    objects,
+  });
+  const browserIntents = createBrowserIntents({
+    atomic: infra.atomic,
+    clock: infra.clock,
+    db,
+    secretsKey: infra.secretsKey,
+  });
+  return {
+    browser: createBrowserService({
+      atomic: infra.atomic,
+      clock: infra.clock,
+      db,
+      driver: infra.browserDriver ?? noBrowserDriver,
+      events,
+      library,
+      sessions: infra.legacyBrowserSessions ?? memoryLegacyBrowserSessions(),
+    }),
+    browserCaptures,
+    browserGate: createBrowserGate({
+      clock: infra.clock,
+      db,
+      intents: browserIntents,
+      requests,
+    }),
+    browserIntents,
+    browserSessions: createBrowserSessions({
+      atomic: infra.atomic,
+      captures: browserCaptures,
+      clock: infra.clock,
+      db,
+      events,
+      hosts: infra.browserHosts ?? {},
+      intents: browserIntents,
+      objects,
+      states: browserStates,
+    }),
+    browserSettings: createBrowserSettingsService({ db }),
+    browserStates,
+  };
+};
 
 export const composeWith = ({
   db,
@@ -935,14 +1051,6 @@ export const composeWith = ({
     secretsKey: infra.secretsKey,
     store: infra.appStore ?? unavailableAppStore,
     viewKey: infra.artifactViewKey ?? "",
-  });
-  const browser = createBrowserService({
-    atomic: infra.atomic,
-    clock: infra.clock,
-    db,
-    driver: infra.browserDriver ?? noBrowserDriver,
-    events,
-    library,
   });
   const wiki = createWikiService({ db, library });
   const wikiSuggestions = createWikiSuggestionsService({
@@ -1237,6 +1345,18 @@ export const composeWith = ({
   });
   // A takeover that expires, or whose run ends, lets go of the desktop too.
   events.onAppend(takeover.onEvent);
+  const {
+    browser,
+    browserCaptures,
+    browserGate,
+    browserIntents,
+    browserSessions,
+    browserSettings,
+    browserStates,
+  } = composeBrowser({ db, events, infra, library, requests });
+  // Run ends, agent archive and machine changes end or release a conversation's browser.
+  runs.onEvent(browserSessions.onEvent);
+  events.onAppend(browserSessions.onEvent);
   // A run that ends lets go of the desktop. Run events come through the runs
   // service's own events instance, so the listener is on both.
   const desktopRelease = createDesktopRelease({ db, relay: infra.relay });
@@ -1328,6 +1448,13 @@ export const composeWith = ({
     runs,
   });
   const sessions = createSessionsService({
+    // Archiving a conversation emits no event, so its browsers end here.
+    afterArchive: (session) =>
+      browserSessions.endConversation({
+        cause: "conversation_archived",
+        conversationId: session.id,
+        workspaceId: session.workspaceId,
+      }),
     authorizeScopedRun: runs.authorizeScopedRun,
     db,
     events,
@@ -1560,6 +1687,12 @@ export const composeWith = ({
       artifacts: liveArtifactMutations(artifacts, liveArtifacts),
       assistant,
       browser,
+      browserCaptures,
+      browserGate,
+      browserIntents,
+      browserSessions,
+      browserSettings,
+      browserStates,
       catalog: createCatalogService({ clock: infra.clock, db }),
       connections,
       connectorOAuth,
@@ -1699,6 +1832,8 @@ export const compose = (
       atomic: d1Atomic(db),
       blobs: r2Blobs(env.FILES),
       browserDriver: browserRunDriver(env.BROWSER),
+      browserHosts: browserHostsOf(env as Env),
+      browserObjects: r2BrowserObjects(env.BROWSER_STATE),
       clock: systemClock,
       cloudRunner: durableRunnerPort(env.PI_RUN, (sessionId) =>
         cloudRunnerName(db, sessionId)
@@ -1732,6 +1867,9 @@ export const compose = (
           (env as ComposeEnv & { LIVE_GUESTS_OFF?: string }).LIVE_GUESTS_OFF
         ),
       isOrgMember: clerkOrgMemberCheckFresh(env.CLERK_SECRET_KEY),
+      legacyBrowserSessions: legacyBrowserSessionsOf(
+        env.BROWSER_RUN_CONVERSATION
+      ),
       libraryBlobs: r2LibraryBlobs(env.FILES),
       live: productionLiveInfra(env as Env, () => composed),
       peerFetch: createPeerFetch({

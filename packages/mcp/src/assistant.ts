@@ -1,3 +1,4 @@
+import { BROWSER_TOOL_NAMES } from "@repo/protocol/browser";
 import { z } from "zod";
 import type { McpPorts } from "./ports";
 import { agentumTools } from "./server";
@@ -24,11 +25,7 @@ export const ASSISTANT_EXCLUDED_TOOLS = new Set([
   "desktop_snapshot",
   "desktop_act",
   "desktop_act_headed",
-  "browser_navigate",
-  "browser_snapshot",
-  "browser_click",
-  "browser_fill",
-  "browser_screenshot",
+  ...BROWSER_TOOL_NAMES,
 ]);
 export const CARD_DECLINED_NOTE =
   "The person declined. Don't ask for it in chat or another way. Say what is blocked and go on without it.";

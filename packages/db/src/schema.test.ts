@@ -64,7 +64,10 @@ test("the foundation, connector and OAuth client tables exist", () => {
     "artifacts",
     "assistant_conversations",
     "assistant_messages",
-    "browser_sessions",
+    "browser_captures",
+    "browser_intents",
+    "browser_state_versions",
+    "browser_states",
     "connectors",
     "credentials",
     "discussions",
@@ -148,7 +151,7 @@ test("every table except workspaces has workspace_id NOT NULL with no default", 
     .filter(
       (name) => !(NO_WORKSPACE_ID.has(name) || MESSAGE_SEARCH.test(name))
     );
-  expect(tables.length).toBe(96);
+  expect(tables.length).toBe(99);
 
   for (const table of tables) {
     const column = client

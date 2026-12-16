@@ -27,8 +27,8 @@ const takeoverRow: RequestRow = {
 
 test("a takeover row parses its display and answer", () => {
   expect(requestRecord(takeoverRow).display).toEqual({
-    machineId: "m1",
     reason: "log in",
+    target: { kind: "computer", machineId: "m1" },
   });
   expect(
     requestRecord({

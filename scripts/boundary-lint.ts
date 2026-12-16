@@ -10,6 +10,9 @@
  *   - "server import in client code": files under apps/web/src/routes and
  *     apps/web/src/components may not import `#/server` or a relative path with a `server`
  *     segment.
+ *   - "browser engine import": packages/browser-engine imports only @repo/protocol, its own
+ *     files and bun:test, so the engine runs unchanged in a Worker, a sidecar or an
+ *     extension.
  *   - "drizzle in client bundle": no file under apps/web/dist/client may mention drizzle.
  *     The check is skipped when that directory does not exist.
  *
@@ -56,6 +59,12 @@ const isServerSpecifier = (specifier: string): boolean =>
   ((specifier.startsWith("./") || specifier.startsWith("../")) &&
     specifier.split("/").includes("server"));
 
+const isEngineSpecifierAllowed = (specifier: string): boolean =>
+  specifier === "@repo/protocol" ||
+  specifier.startsWith("@repo/protocol/") ||
+  specifier.startsWith("./") ||
+  specifier === "bun:test";
+
 export const IMPORT_RULES: ImportRule[] = [
   {
     appliesTo: (file) => !isServicesOrDb(file),
@@ -66,6 +75,11 @@ export const IMPORT_RULES: ImportRule[] = [
     appliesTo: isClientSource,
     forbids: isServerSpecifier,
     rule: "server import in client code",
+  },
+  {
+    appliesTo: (file) => file.startsWith("packages/browser-engine/"),
+    forbids: (specifier) => !isEngineSpecifierAllowed(specifier),
+    rule: "browser engine import",
   },
 ];
 

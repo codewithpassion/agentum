@@ -31,13 +31,15 @@ test("take gives the desktop to the person", async () => {
       },
     })
   );
-  await lease.take("m1", "u1");
+  await lease.take({ kind: "computer", machineId: "m1" }, "u1");
   expect(calls).toEqual([["m1", "u1"]]);
 });
 
 test("take refuses with a conflict and the relay's message", async () => {
   const lease = createTakeoverLease(relayWith({}));
-  await expect(lease.take("m1", "u1")).rejects.toMatchObject({
+  await expect(
+    lease.take({ kind: "computer", machineId: "m1" }, "u1")
+  ).rejects.toMatchObject({
     code: "conflict",
     message: "No computer is connected.",
   });
@@ -67,7 +69,7 @@ test("release lets go of the person who holds the desktop, whoever asks", async 
       },
     })
   );
-  await lease.release("m1");
+  await lease.release({ kind: "computer", machineId: "m1" });
   expect(released).toEqual([["m1", "holder"]]);
 });
 
@@ -96,7 +98,7 @@ test("release does nothing when nobody or an agent holds the desktop", async () 
       })
     );
     // biome-ignore lint/performance/noAwaitInLoops: one case at a time
-    await lease.release("m1");
+    await lease.release({ kind: "computer", machineId: "m1" });
   }
   expect(released).toEqual([]);
 });

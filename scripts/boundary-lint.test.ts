@@ -233,3 +233,29 @@ describe("scanRepo CLI", () => {
     expect(result.exitCode).toBe(0);
   });
 });
+
+describe("scanText: browser engine imports", () => {
+  const file = "packages/browser-engine/src/engine.ts";
+
+  test("ALLOWS protocol, its own files and bun:test", () => {
+    const text = [
+      'import type { BrowserToolName } from "@repo/protocol/browser";',
+      'import { createEngine } from "./engine.ts";',
+      'import { expect } from "bun:test";',
+    ].join("\n");
+    expect(scanText(file, text)).toEqual([]);
+  });
+
+  test("FLAGS any other package or a parent path", () => {
+    const text = [
+      'import { z } from "zod";',
+      'import { atomic } from "@repo/db/atomic";',
+      'import { x } from "../../services/src/x";',
+    ].join("\n");
+    expect(scanText(file, text).map((h) => h.rule)).toEqual([
+      "browser engine import",
+      "browser engine import",
+      "browser engine import",
+    ]);
+  });
+});

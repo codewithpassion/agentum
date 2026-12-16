@@ -2938,8 +2938,8 @@ describe("the agent's computer", () => {
       toolUseId: "evt_use",
     });
     expect(request?.display).toEqual({
-      machineId: "computer",
       reason: "A CAPTCHA blocks the login.",
+      target: { kind: "computer", machineId: "computer" },
     });
     expect(step).toEqual({ next: WAITING_POLL_MS });
     expect(runRow(runId)?.status).toBe("waiting");
