@@ -245,7 +245,18 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
         if (v?.status !== "committed" || v.keyFingerprint !== old) {
           return [];
         }
-        const wrapped = await cipher.rewrap({ ...v, rowId: row.id });
+        // A damaged key must not stop the intact version from rotating. Load handles it.
+        const wrapped = await cipher
+          .rewrap({ ...v, rowId: row.id })
+          .catch((error: unknown) => {
+            if (isCryptoError(error)) {
+              return null;
+            }
+            throw error;
+          });
+        if (!wrapped) {
+          return [];
+        }
         return [
           db
             .update(versions)
@@ -290,7 +301,8 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
     if (existing && existing.expiresAt <= timestamp) {
       await remove(existing, lte(states.expiresAt, timestamp));
     } else if (existing) {
-      await rewrap(existing);
+      // Rotation is upkeep. A failure is retried on the next call and must not block the browser.
+      await rewrap(existing).catch(() => undefined);
     }
     const { workspaceId, agentId, backend, conversationId, location, mode } =
       input;
@@ -305,6 +317,9 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
         workspaceId,
         ...touch,
         createdAt: timestamp,
+        // Random, so a browser reopened after Forget never reuses the generation a stale writer holds.
+        generation:
+          1 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) % 2 ** 30),
         id: crypto.randomUUID(),
       })
       .onConflictDoUpdate({

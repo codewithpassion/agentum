@@ -247,7 +247,7 @@ test("expiry queues private profile tombstones before deletion and retries offli
     sent.push(`${row.machineId}/${row.profileId}/${row.generation}`);
     return Promise.resolve();
   });
-  expect(sent).toEqual(["m/p/0"]);
+  expect(sent).toEqual([`m/p/${machine.generation}`]);
   expect(db.select().from(browserStates).all()).toEqual([]);
 });
 
@@ -276,4 +276,32 @@ test("8 MiB of serialized state fits exactly, one extra UTF-8 byte leaves it int
   expect((await store.load(row)).kind).toBe("state");
   await store.save(row, state);
   expect((await store.open(input)).durabilityDegradedAt).toBeNull();
+});
+
+test("a damaged wrapped key never blocks open, and the intact version still rotates", async () => {
+  const deps = await setup();
+  const { row, store, rows, db } = deps;
+  await store.save(row, state);
+  await store.save(row, state);
+  const [damaged] = rows();
+  db.update(versions)
+    .set({ wrappedKey: rows()[1]?.wrappedKey ?? "" })
+    .where(eq(versions.version, damaged?.version ?? 0))
+    .run();
+  const next = btoa("b".repeat(32));
+  const rotating = createBrowserStateStore({
+    ...deps,
+    secretsKey: `${next},${deps.secretsKey}`,
+  });
+  expect((await rotating.open(input)).id).toBe(row.id);
+  const rotated = createBrowserStateStore({ ...deps, secretsKey: next });
+  expect(await rotated.load(row)).toEqual({ kind: "state", state, version: 2 });
+});
+
+test("Forget gives the reopened browser a different generation", async () => {
+  const { row, store } = await setup();
+  await store.forget(input);
+  const reopened = await store.open(input);
+  expect(reopened.generation).not.toBe(row.generation);
+  expect(reopened.generation).toBeGreaterThan(0);
 });
