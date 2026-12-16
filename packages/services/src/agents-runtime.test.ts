@@ -163,7 +163,7 @@ test("cloud to managed keeps the model, drops cloud-only keys and clears the run
     runtime: "managed",
   });
   expect(moved).toMatchObject({ machineId: null, runtime: "managed" });
-  expect(moved.runtimeConfig).toEqual({});
+  expect(moved.runtimeConfig).toEqual({ browserNewDestinations: true });
   expect(sessionRow()).toMatchObject({
     runtimeMachineId: null,
     runtimeRef: null,
@@ -245,7 +245,7 @@ test("machine to managed drops the machine and the turn limit managed cannot tak
     runtime: "managed",
   });
   expect(moved).toMatchObject({ machineId: null, runtime: "managed" });
-  expect(moved.runtimeConfig).toEqual({});
+  expect(moved.runtimeConfig).toEqual({ browserNewDestinations: true });
 });
 
 test("a live run blocks the move and the refusal names it", async () => {
@@ -557,8 +557,6 @@ test("update refuses a change of a browser key and passes it unchanged", async (
       browserLocation: "vm",
       maxTurns: 50,
     },
-    { browserAllowedHosts: ["example.com"], maxTurns: 50 },
-    { browser: false, maxTurns: 50 },
     { browser: false, browserAllowedHosts: ["other.com"], maxTurns: 50 },
   ];
   await Promise.all(
@@ -580,6 +578,76 @@ test("update refuses a change of a browser key and passes it unchanged", async (
     browserAllowedHosts: ["example.com"],
     maxTurns: 60,
   });
+});
+
+test("a new agent gets browserNewDestinations true, from create, a draft and activation", async () => {
+  expect((await createCloud()).runtimeConfig).toMatchObject({
+    browserNewDestinations: true,
+  });
+  const draft = await service.createDraft(user, { name: "Draft" });
+  expect(draft.runtimeConfig).toMatchObject({ browserNewDestinations: true });
+  const active = await service.activate(user, draft.id, {
+    model: "claude-sonnet-5-5",
+    runtime: "cloud",
+    runtimeConfig: { maxTurns: 50 },
+  });
+  expect(active.runtimeConfig).toEqual({
+    browserNewDestinations: true,
+    maxTurns: 50,
+  });
+});
+
+test("an agent that already exists keeps browserNewDestinations as stored", async () => {
+  const agent = await createCloud();
+  setConfig(agent.id, { browserNewDestinations: false, maxTurns: 50 });
+  const saved = await service.update(user, agent.id, {
+    runtimeConfig: { maxTurns: 60 },
+  });
+  expect(saved.runtimeConfig).toEqual({
+    browserNewDestinations: false,
+    maxTurns: 60,
+  });
+});
+
+test("update carries the browser keys a patch does not name and refuses a change of one it names", async () => {
+  const agent = await createCloud();
+  setConfig(agent.id, {
+    browser: false,
+    browserAllowedHosts: ["example.com"],
+    browserNewDestinations: true,
+    maxTurns: 50,
+  });
+  const saved = await service.update(user, agent.id, {
+    runtimeConfig: { maxTurns: 60 },
+  });
+  expect(saved.runtimeConfig).toEqual({
+    browser: false,
+    browserAllowedHosts: ["example.com"],
+    browserNewDestinations: true,
+    maxTurns: 60,
+  });
+  await expect(
+    service.update(user, agent.id, {
+      runtimeConfig: { browser: true, maxTurns: 60 },
+    })
+  ).rejects.toThrow("browser settings");
+  const same = await service.update(user, agent.id, {
+    runtimeConfig: { browserAllowedHosts: ["example.com"], maxTurns: 70 },
+  });
+  expect(same.runtimeConfig).toMatchObject({
+    browser: false,
+    browserNewDestinations: true,
+    maxTurns: 70,
+  });
+});
+
+test("a patch that omits browser keys does not restore a setting the agent lost", async () => {
+  const agent = await createCloud();
+  setConfig(agent.id, { maxTurns: 50 });
+  const saved = await service.update(user, agent.id, {
+    runtimeConfig: { maxTurns: 60 },
+  });
+  expect(saved.runtimeConfig).toEqual({ maxTurns: 60 });
 });
 
 test("an update that does not name the runtime config leaves it as stored", async () => {

@@ -1492,15 +1492,35 @@ export const createRequestsService = ({
       );
     }
   };
+  type BrowserClaimant = (
+    target: Extract<TakeoverTarget, { kind: "browser" }>
+  ) => Promise<string | null>;
+  const checkBrowserClaim = async (
+    row: RequestRow,
+    userId: string,
+    browserClaimant?: BrowserClaimant
+  ) => {
+    if (row.kind === "takeover") {
+      const { target } = takeoverDisplaySchema.parse(JSON.parse(row.display));
+      if (
+        target.kind === "browser" &&
+        (await browserClaimant?.(target)) !== userId
+      ) {
+        throw new ForbiddenError("takeover.handBack");
+      }
+    }
+  };
   const answer = async (
     principal: Principal,
-    raw: z.input<typeof answerInputSchema>
+    raw: z.input<typeof answerInputSchema>,
+    browserClaimant?: BrowserClaimant
   ) => {
     const input = answerInputSchema.parse(raw);
     const { row } = await requireRequest(principal, input.requestId);
     if (principal.kind !== "user") {
       throw new ForbiddenError("requests.answer");
     }
+    await checkBrowserClaim(row, principal.userId, browserClaimant);
     // A key must not turn its own proposed app's promote card into consent,
     // including through the desk API acting for the same user.
     if (isPromoteApproval(row) && principal.via !== "session") {

@@ -125,3 +125,30 @@ test("takeover action lives on the request; holding control replaces it with cya
   expect(control).toContain("bg-info/10");
   expect(control).not.toContain("button");
 });
+
+test("a browser takeover offers to take over the browser and shows no link before the claim", () => {
+  const view: Extract<RequestView, { kind: "takeover" }> = {
+    anchorId: null,
+    display: {
+      reason: "Sign in",
+      target: {
+        backend: "browser_run",
+        conversationId: "c",
+        kind: "browser",
+      },
+    },
+    expiresAt: "2030-01-01T00:00:00Z",
+    id: "r",
+    kind: "takeover",
+    runId: "run",
+    settled: null,
+  };
+  const waiting = renderToStaticMarkup(
+    <TakeoverCard inControl={true} nowMs={0} view={view} />
+  );
+  expect(waiting).toContain("Take over the browser");
+  expect(waiting).toContain(">Take over</button>");
+  expect(waiting).toContain("Cancel request");
+  expect(waiting).not.toContain("Open the browser");
+  expect(waiting).not.toContain("You have control");
+});

@@ -23,6 +23,7 @@ import type { TaskView } from "#/integrations/trpc/types";
 import { errorMessage } from "#/lib/error-message";
 import { clockTime } from "#/lib/time.ts";
 import { ActionLog } from "./action-log.tsx";
+import { BrowserLine } from "./browser-line.tsx";
 import { withRun } from "./load-task.ts";
 import { MailSlot } from "./mail-slot.tsx";
 import { FilesSlot, TaskComputerPanel, useTaskFiles } from "./slots.tsx";
@@ -594,6 +595,7 @@ function TaskHeader({
         </span>
         <RunPicker runId={runId} runs={runs} sessionId={task.session.id} />
       </div>
+      <BrowserLine conversationId={task.session.id} refreshKey={runStatus} />
       {task.startedBy.parentRunId === undefined ? null : (
         <p className="mt-2 text-muted-foreground text-xs">
           {task.startedBy.label} · {task.run.model} ·{" "}

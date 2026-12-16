@@ -451,6 +451,46 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
     };
   };
 
+  /** Consumes the live late-discovery approval for a navigation's origin, if one waits. */
+  const usesLateApproval = async (run: RunRecord, hit: InputRuleHit) =>
+    hit.effect.kind === "navigate" &&
+    hit.effect.origin !== undefined &&
+    (await intents.consumeOrigin({
+      origin: hit.effect.origin,
+      runId: run.id,
+      workspaceId: run.workspaceId,
+    })) !== null;
+
+  /**
+   * The pending late-discovery request a navigation to its origin waits on
+   * too, when no other rule asks: its approval lets the call through (rule
+   * 5). A managed run confirms each tool use by its own request, so it can't.
+   */
+  const pendingLateRequest = async (
+    run: RunRecord,
+    managed: boolean,
+    rules: Awaited<ReturnType<typeof browserRules>>
+  ) => {
+    const { hit, missingInput, needsGrant, toolAsks } = rules;
+    if (
+      hit?.effect.kind !== "navigate" ||
+      hit.effect.origin === undefined ||
+      toolAsks ||
+      needsGrant ||
+      missingInput ||
+      managed
+    ) {
+      return null;
+    }
+    return await combinable(
+      run,
+      LATE_ORIGIN_TOOL_KEY,
+      await browserInputDigest(hit.effect.origin),
+      "",
+      false
+    );
+  };
+
   /** A browser call a person must answer: an earlier wait it can share, or a new request. */
   const browserWait = async (
     principal: Principal,
@@ -465,6 +505,10 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
     const already = await existingRequest(run, toolUseId);
     if (already) {
       return waitOn(already.id, already.kind as "approval" | "browser_grant");
+    }
+    const late = await pendingLateRequest(run, call.managed, rules);
+    if (late) {
+      return waitOn(late.id, "approval");
     }
     const shared = missingInput
       ? null
@@ -511,7 +555,18 @@ export const createBrowserGate = (deps: BrowserGateDeps) => {
     }
     const rules = await browserRules(principal, run, request, tool, call);
     const { hit, missingInput, needsGrant, spec, toolAsks } = rules;
-    if (toolAsks || hit || needsGrant || missingInput) {
+    const otherRule = toolAsks || needsGrant || missingInput;
+    // Rule 5: a person who approved the page's jump to this origin approved
+    // the next navigation there. It is consumed here, once, and the call gets
+    // its own intent; a lost race asks again.
+    if (!otherRule && hit && (await usesLateApproval(run, hit))) {
+      const { intentId } = await intents.mint({
+        ...rules.intentBase,
+        requestId: null,
+      });
+      return { action: "allow", intentId };
+    }
+    if (otherRule || hit) {
       return await browserWait(principal, run, request, tool, call, rules);
     }
     if (!spec.inputRules) {

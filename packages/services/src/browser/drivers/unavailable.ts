@@ -1,9 +1,17 @@
-// A driver whose backend is not built yet: every call answers `unsupported`
-// and names the task that builds it. Each backend's own file replaces it.
+// The private machine driver answers offline until BC.7. Shared tabs arrive in BC.8.
 
 import type { Driver } from "@repo/browser-engine";
 import type { BrowserBackend } from "@repo/protocol/browser";
 import { unsupported } from "../not-implemented.ts";
+
+const unavailable = (backend: BrowserBackend, task: string) =>
+  backend === "machine"
+    ? {
+        code: "offline" as const,
+        message: "The browser computer is offline.",
+        ok: false as const,
+      }
+    : unsupported(task);
 
 export const unavailableDriver = (
   backend: BrowserBackend,
@@ -21,8 +29,8 @@ export const unavailableDriver = (
     }),
   end: () => Promise.resolve(),
   execute: () =>
-    Promise.resolve({ newOrigins: [], outcome: unsupported(task) }),
-  open: () => Promise.resolve(unsupported(task)),
+    Promise.resolve({ newOrigins: [], outcome: unavailable(backend, task) }),
+  open: () => Promise.resolve(unavailable(backend, task)),
   release: () => Promise.resolve(),
   save: () => Promise.resolve({ reason: "failed", saved: false }),
 });

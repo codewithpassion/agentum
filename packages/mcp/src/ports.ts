@@ -668,39 +668,13 @@ export interface ComputerPort {
   }) => Promise<PortResult<{ created: boolean; size: number }>>;
 }
 
-export interface BrowserSnapshot {
-  links: { href: string; text: string }[];
-  linksTruncated: boolean;
-  text: string;
-  textTruncated: boolean;
-  title: string;
-  url: string;
-}
-
 /** The adapter enforces public http(s) destinations, including redirects and DNS resolution. */
 export interface BrowserPort {
-  /**
-   * Any browser tool call that is not a legacy-shaped call of the five tools
-   * above. The browser service answers the tool's result or a stable error
-   * code; until BC.5 it answers `unsupported`.
-   */
-  call: (
-    call: BrowserToolCall
-  ) => Promise<BrowserOutcome<BrowserToolCall["tool"]>>;
-  click: (input: {
-    selector: string;
-  }) => Promise<PortResult<{ snapshot: BrowserSnapshot }>>;
-  fill: (input: {
-    selector: string;
-    value: string;
-  }) => Promise<PortResult<{ selector: string; url: string }>>;
-  navigate: (input: {
-    url: string;
-  }) => Promise<PortResult<{ snapshot: BrowserSnapshot }>>;
-  screenshot: () => Promise<
-    PortResult<{ image: ToolImage; pageUrl: string; url?: string }>
-  >;
-  snapshot: () => Promise<PortResult<{ snapshot: BrowserSnapshot }>>;
+  /** Every browser tool call. Answers the tool's result or a stable error code; `browser_screenshot` also answers the PNG. */
+  call: (call: BrowserToolCall) => Promise<{
+    image?: ToolImage;
+    outcome: BrowserOutcome<BrowserToolCall["tool"]>;
+  }>;
 }
 
 /** Board records mirror the service without storage or workspace details. */

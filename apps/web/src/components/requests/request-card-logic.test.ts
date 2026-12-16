@@ -13,12 +13,14 @@ import {
   isConflict,
   mailApprovalFields,
   offersAlwaysAllow,
+  offersLiveView,
   questionAnswer,
   type RequestView,
   requestHeading,
   type Settled,
   settledFromEvent,
   settledLine,
+  takeoverTitle,
   teamProposalFields,
   toggledChoices,
   viewFromOpened,
@@ -789,4 +791,24 @@ describe("team proposal", () => {
     expect(currentProposalValue(agent, "effort")).toBe("high");
     expect(currentProposalValue(agent, "contextBudget")).toBe("default");
   });
+});
+
+test("a Browser Run takeover offers a Live View link; a computer or VM one does not", () => {
+  const computer = {
+    reason: "Sign in",
+    target: { kind: "computer", machineId: "m" },
+  } as const;
+  const browserRun = {
+    reason: "Sign in",
+    target: { backend: "browser_run", conversationId: "c", kind: "browser" },
+  } as const;
+  const vm = {
+    reason: "Sign in",
+    target: { backend: "vm", conversationId: "c", kind: "browser" },
+  } as const;
+  expect(offersLiveView(browserRun)).toBe(true);
+  expect(offersLiveView(computer)).toBe(false);
+  expect(offersLiveView(vm)).toBe(false);
+  expect(takeoverTitle(browserRun)).toBe("Take over the browser");
+  expect(takeoverTitle(computer)).toBe("Take over the computer");
 });

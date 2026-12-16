@@ -432,7 +432,7 @@ export const BROWSER_TOOLS: readonly BrowserToolSpec[] = [
     alwaysAllowable: true,
     askDefault: "never",
     description:
-      "Report what this conversation's browser supports: location, mode, enforcement level, supported operations, limits, whether a person can take over, recording, restore and durability status, and whose login the saved state carries.",
+      "Report what this conversation's browser supports: location, mode, enforcement level, supported operations, limits, whether a person can take over, recording, restore and durability status, and whose login the saved state carries. Cookies, localStorage, IndexedDB and tabs survive a closed browser; sessionStorage, open forms, history and scroll position do not, including after a person hands back a takeover.",
     inputRules: false,
     legacy: false,
     name: "browser_capabilities",

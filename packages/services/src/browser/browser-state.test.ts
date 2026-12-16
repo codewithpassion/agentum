@@ -307,6 +307,21 @@ test("Forget gives the reopened browser a different generation", async () => {
   expect(reopened.generation).toBeGreaterThan(0);
 });
 
+test("visited origins from a superseded generation cannot widen the new browser policy", async () => {
+  const { row, store } = await setup();
+  const rotated = await store.rotate(row);
+  if (!rotated) {
+    throw new Error("missing rotated state");
+  }
+  await store.addOrigins(row.id, ["https://stale.example"], row.generation);
+  await store.addOrigins(
+    row.id,
+    ["https://current.example"],
+    rotated.generation
+  );
+  expect(await store.origins(rotated)).toEqual(["https://current.example"]);
+});
+
 test("a full page of failing tombstones cannot block the next expired state", async () => {
   const { store, advance, db, clock, row } = await setup();
   db.insert(machines)

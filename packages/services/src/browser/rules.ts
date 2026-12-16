@@ -10,22 +10,6 @@ export const MAX_URL_LENGTH = 2048;
 export const MAX_SELECTOR_LENGTH = 500;
 export const MAX_FILL_VALUE_LENGTH = 10_000;
 
-/**
- * How long Browser Run keeps an idle session alive for us. It is also our idle
- * close: the platform ends the session this long after the agent's last tool
- * call, so nothing of ours has to run a timer. 2.5 minutes is inside the
- * 10s-600s the API accepts, and short enough to be polite about the beta's
- * concurrency limits.
- */
-export const KEEP_ALIVE_MS = 150_000;
-
-/**
- * A session close and our clock disagree slightly, and a doomed reconnect costs
- * a round trip before it fails. Anything this close to the deadline is treated
- * as already gone.
- */
-const STALE_MARGIN_MS = 10_000;
-
 export type UrlResult =
   | { ok: true; url: string }
   | { ok: false; reason: string };
@@ -163,11 +147,3 @@ export const validateFillValue = (raw: unknown): TextResult => {
   }
   return { ok: true, value: raw };
 };
-
-/**
- * Whether a recorded session is past the point where reconnecting could work.
- * A future timestamp is a clock that disagrees, not a live session from
- * tomorrow, so it is treated as current.
- */
-export const isSessionStale = (lastUsedAt: number, now: number): boolean =>
-  now - lastUsedAt >= KEEP_ALIVE_MS - STALE_MARGIN_MS;

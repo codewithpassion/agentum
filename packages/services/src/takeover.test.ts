@@ -3,6 +3,7 @@ import { sqliteAtomic } from "@repo/db/atomic";
 import { agents as agentRows } from "@repo/db/schema/agents";
 import { machines } from "@repo/db/schema/machines";
 import { runs as runRows } from "@repo/db/schema/runs";
+import { sessions } from "@repo/db/schema/sessions";
 import { workspaces } from "@repo/db/schema/workspaces";
 import {
   APPROVAL_TTL_MS,
@@ -22,7 +23,7 @@ import { createRequestsService } from "./requests.ts";
 import type { RuntimeAdapter } from "./runs/types.ts";
 import { createRunsService } from "./runs.ts";
 import { createTakeoverService } from "./takeover.ts";
-import { SYSTEM_PRINCIPAL as system } from "./workspaces.ts";
+import { type Principal, SYSTEM_PRINCIPAL as system } from "./workspaces.ts";
 
 const user = {
   kind: "user",
@@ -484,4 +485,145 @@ test("an expired question does not release the lease", async () => {
   await requests.expireDue(system);
   expect(opened).toContain("request.expired");
   expect(calls).toEqual([]);
+});
+
+/** A browser takeover fake: one claim per browser, as the host keeps it. */
+const browserFake = () => {
+  let holder: string | null = null;
+  const calls: unknown[][] = [];
+  const browser = {
+    claimant: () => Promise.resolve(holder),
+    liveView: (principal: Principal, target: unknown) => {
+      calls.push([
+        "liveView",
+        principal.kind === "user" ? principal.userId : null,
+        target,
+      ]);
+      return Promise.resolve({
+        expiresAt: "2026-10-26T00:05:00.000Z",
+        url: "https://live.example/view",
+      });
+    },
+  };
+  const lease: TakeoverLease = {
+    release: (target) => {
+      calls.push(["release", machineOf(target)]);
+      holder = null;
+      return Promise.resolve();
+    },
+    take: (target, userId) => {
+      calls.push(["take", machineOf(target), userId]);
+      if (holder !== null && holder !== userId) {
+        return Promise.reject(new Error("busy"));
+      }
+      holder = userId;
+      return Promise.resolve();
+    },
+  };
+  const takeover = createTakeoverService({
+    browser,
+    db,
+    events,
+    lease,
+    requests,
+  });
+  return { calls, takeover };
+};
+
+const other = { ...user, userId: "u2" } as const;
+
+/** A browser takeover in a shared conversation, so another member sees it too. */
+const openBrowser = async () => {
+  const request = await open(await start());
+  await db
+    .update(sessions)
+    .set({ origin: "routine" })
+    .where(eq(sessions.id, request.sessionId));
+  if (
+    !("target" in request.display) ||
+    request.display.target.kind !== "browser"
+  ) {
+    throw new Error("Expected a browser takeover");
+  }
+  return request;
+};
+
+test("a second member cannot claim a claimed browser takeover", async () => {
+  const request = await openBrowser();
+  const { calls, takeover } = browserFake();
+  await takeover.take(user, request.id);
+  await expect(takeover.take(other, request.id)).rejects.toMatchObject({
+    code: "conflict",
+  });
+  expect(calls).toEqual([["take", request.sessionId, "u1"]]);
+});
+
+test("only the claiming member hands a browser back", async () => {
+  const request = await openBrowser();
+  const { calls, takeover } = browserFake();
+  // Nobody has claimed it yet.
+  await expect(takeover.handBack(user, request.id)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  await takeover.take(user, request.id);
+  await expect(takeover.handBack(other, request.id)).rejects.toMatchObject({
+    code: "forbidden",
+  });
+  expect(resumed).toEqual([]);
+  await takeover.handBack(user, request.id, "done");
+  expect(resumed[0]?.outcome).toEqual({
+    answer: { note: "done" },
+    status: "answered",
+  });
+  expect(calls).toEqual([
+    ["take", request.sessionId, "u1"],
+    ["release", request.sessionId],
+  ]);
+});
+
+test("any member may cancel a claimed browser takeover, which hands it back", async () => {
+  const request = await openBrowser();
+  const { calls, takeover } = browserFake();
+  await takeover.take(user, request.id);
+  await takeover.cancel(other, request.id);
+  expect(resumed[0]?.outcome).toEqual({ status: "cancelled" });
+  expect(calls.at(-1)).toEqual(["release", request.sessionId]);
+});
+
+test("liveView asks the browser service for a pending browser takeover", async () => {
+  const request = await openBrowser();
+  const { calls, takeover } = browserFake();
+  await takeover.take(user, request.id);
+  expect(await takeover.liveView(user, request.id)).toEqual({
+    expiresAt: "2026-10-26T00:05:00.000Z",
+    url: "https://live.example/view",
+  });
+  expect(calls.at(-1)).toEqual([
+    "liveView",
+    "u1",
+    { backend: "browser_run", conversationId: request.sessionId },
+  ]);
+  await takeover.handBack(user, request.id);
+  await expect(takeover.liveView(user, request.id)).rejects.toMatchObject({
+    code: "conflict",
+  });
+});
+
+test("liveView refuses a computer takeover", async () => {
+  await attachComputer();
+  const request = await open(await start());
+  const { takeover } = browserFake();
+  await expect(takeover.liveView(user, request.id)).rejects.toMatchObject({
+    code: "conflict",
+  });
+});
+
+test("the generic answer route cannot hand back a claimed browser", async () => {
+  const request = await openBrowser();
+  const { takeover } = browserFake();
+  await takeover.take(user, request.id);
+  await expect(
+    requests.answer(other, { answer: {}, requestId: request.id, via: "web" })
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await takeover.handBack(user, request.id);
 });
