@@ -18,6 +18,17 @@
       "name": "agentum-rs",
       "version": "0.1.0",
     },
+    "apps/browser-sidecar": {
+      "name": "@repo/browser-sidecar",
+      "dependencies": {
+        "@repo/browser-engine": "workspace:*",
+        "@repo/protocol": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+        "typescript": "^5.9.2",
+      },
+    },
     "apps/hooks": {
       "name": "hooks",
       "dependencies": {
@@ -51,8 +62,8 @@
         "@modelcontextprotocol/server": "^2.0.0",
         "@repo/a2a": "workspace:*",
         "@repo/app-gateway": "workspace:*",
-        "@repo/db": "workspace:*",
         "@repo/browser-engine": "workspace:*",
+        "@repo/db": "workspace:*",
         "@repo/library-sync": "workspace:*",
         "@repo/live-deck": "workspace:*",
         "@repo/live-doc": "workspace:*",
@@ -874,6 +885,8 @@
     "@repo/app-gateway": ["@repo/app-gateway@workspace:packages/app-gateway"],
 
     "@repo/browser-engine": ["@repo/browser-engine@workspace:packages/browser-engine"],
+
+    "@repo/browser-sidecar": ["@repo/browser-sidecar@workspace:apps/browser-sidecar"],
 
     "@repo/db": ["@repo/db@workspace:packages/db"],
 

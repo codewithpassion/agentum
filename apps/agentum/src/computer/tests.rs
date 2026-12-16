@@ -948,6 +948,7 @@ async fn frames_beyond_the_handler_cap_are_refused_and_exec_reservations_release
         engine: OnceLock::from(engine.clone()),
         capabilities: OnceLock::new(),
         worker: OnceLock::new(),
+        browser: OnceLock::new(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());

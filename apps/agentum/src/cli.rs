@@ -23,6 +23,13 @@ pub enum LogFormat {
 }
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Download pinned Chromium and install its Ubuntu AppArmor profile
+    #[command(after_help = "Example: agentum setup")]
+    Setup {
+        /// Install in the shared system state directory
+        #[arg(long)]
+        system: bool,
+    },
     #[command(after_help = "Example: agentum enroll --url https://agentumbot.io --code-stdin")]
     /// Enrol a machine or replace its credential
     Enroll(EnrollArgs),
@@ -164,6 +171,12 @@ pub enum ServiceCommand {
 #[derive(Debug, Default, Args)]
 #[command(next_help_heading = "Computer options")]
 pub struct ComputerArgs {
+    /// Enable conversation-private Chromium (Linux, after agentum setup)
+    #[arg(long,value_parser=["private"])]
+    pub allow_browser: Option<String>,
+    /// Limit private Chromium to this HTTP(S) origin (repeatable)
+    #[arg(long,value_parser=crate::computer::browser::origin)]
+    pub browser_origin: Vec<String>,
     /// Set the computer working directory
     #[arg(long)]
     pub workdir: Option<std::path::PathBuf>,
