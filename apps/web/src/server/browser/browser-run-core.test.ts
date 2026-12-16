@@ -9,7 +9,10 @@ import type {
   EngineResult,
   SavedBrowserState,
 } from "@repo/browser-engine";
-import type { BrowserStateStore } from "@repo/services/browser/browser-state";
+import type {
+  BrowserStateStore,
+  SaveStateResult,
+} from "@repo/services/browser/browser-state";
 import type { BrowserRunPolicy } from "@repo/services/browser/ports";
 import {
   type BrowserRunCoreDeps,
@@ -98,7 +101,7 @@ function setup(
       outcome: { ok: true } as EngineResult["outcome"],
     }),
     exportState: async () => ({ bytes: 1, state: exported }),
-    save: async () => ({ saved: true as const, version: 1 }),
+    save: async (): Promise<SaveStateResult> => ({ saved: true, version: 1 }),
     waits: options.waits ?? false,
   };
   const storage = options.storage ?? new Map<string, unknown>();
@@ -502,6 +505,24 @@ describe("alarm", () => {
     expect(count(t.calls, "save")).toBeGreaterThanOrEqual(2);
   });
 
+  test("a failed save keeps the change dirty, so the next beat saves again", async () => {
+    const t = setup();
+    await t.core.open(scope, policy);
+    await t.core.release(scope);
+    await t.runUntil(t.now);
+    expect(count(t.calls, "save")).toBe(1);
+    t.sockets[0]?.setCookies([{ name: "sid" }]);
+    t.behaviour.save = async () => ({ reason: "failed", saved: false });
+    await t.runUntil(START + 90_000);
+    expect(count(t.calls, "save")).toBe(2);
+    t.behaviour.save = async () => ({ saved: true, version: 2 });
+    await t.runUntil(START + 3 * MINUTE);
+    expect(count(t.calls, "save")).toBe(3);
+    // Saved now: nothing changed, so no more saves.
+    await t.runUntil(START + 6 * MINUTE);
+    expect(count(t.calls, "save")).toBe(3);
+  });
+
   test("a cookie change triggers the 30-second dirty save", async () => {
     const t = setup();
     await t.core.open(scope, policy);
@@ -577,6 +598,13 @@ describe("takeover", () => {
       t.engines[0]?.deps.destination("http://localhost", "navigation")
     ).toBe("deny");
     expect(await t.core.handBack(key)).toEqual({ claimant: "user-a" });
+    // Marked only: the alarm, due now, does the work.
+    expect(t.alarmAt).toBe(t.now);
+    expect(t.calls).not.toContain("save");
+    expect(t.calls).not.toContain("close:session-1");
+    expect(await t.core.claimant(key)).toBeNull();
+    expect(await t.core.open(scope, policy)).toMatchObject({ code: "busy" });
+    await t.runUntil(t.now);
     expect(t.calls).toContain("save");
     expect(t.calls).toContain("addOrigins:state-1:https://sso.example");
     expect(t.calls).toContain("close:session-1");
@@ -598,6 +626,13 @@ describe("takeover", () => {
     expect(t.calls).toContain("loseSession");
     expect(await t.core.claimant(key)).toBeNull();
   });
+});
+
+test("capabilities leave out the tools the service can't run until BC.9", async () => {
+  const { operations } = await setup().core.capabilities(scope);
+  expect(operations).toContain("browser_navigate");
+  expect(operations).not.toContain("browser_fill_secret");
+  expect(operations).not.toContain("browser_upload");
 });
 
 test("end closes the session and deletes storage", async () => {

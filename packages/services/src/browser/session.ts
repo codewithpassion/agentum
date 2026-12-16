@@ -259,6 +259,9 @@ const isError = (value: unknown): value is BrowserError =>
   value !== null &&
   (value as { ok?: unknown }).ok === false;
 
+const isNavigation = (tool: BrowserToolName) =>
+  tool === "browser_navigate" || tool === "browser_new_tab";
+
 const originOf = (url: unknown): string | null => {
   if (typeof url !== "string") {
     return null;
@@ -589,13 +592,17 @@ export const createBrowserSessions = (
     return pending?.id ?? null;
   };
 
-  /** Rule 4: consumes the gate's intent, or asks the gate for one. */
+  /**
+   * Rule 4 before the browser opens: a live intent waits, or the gate mints
+   * one. Answers its consume, which runs once the browser is open, so a
+   * failed open never spends an approval.
+   */
   const requireIntent = async (
     principal: Extract<Principal, { kind: "run" }>,
     { backend, run }: Checked,
     tool: BrowserToolName,
     input: unknown
-  ) => {
+  ): Promise<() => Promise<void>> => {
     const toolKey = browserToolKey(tool);
     let grantEpoch: number | null = null;
     if (backend === "shared_tab") {
@@ -607,16 +614,21 @@ export const createBrowserSessions = (
       });
       grantEpoch = row?.grantEpoch ? row.grantEpoch : null;
     }
-    const consume = () =>
-      intents.consume({
-        grantEpoch,
-        input,
-        runId: run.id,
-        toolKey,
-        workspaceId: run.workspaceId,
-      });
-    if (await consume()) {
-      return;
+    const query = {
+      grantEpoch,
+      input,
+      runId: run.id,
+      toolKey,
+      workspaceId: run.workspaceId,
+    };
+    // Atomic and single-use: a call that lost the intent to another fails closed.
+    const consume = async () => {
+      if (!(await intents.consume(query))) {
+        throw new Refused(DENIED_NO_INTENT, "no_intent");
+      }
+    };
+    if (await intents.hasLive(query)) {
+      return consume;
     }
     // A retry while a person is asked waits on the same request, so one
     // approval never stages intents for several calls.
@@ -649,9 +661,10 @@ export const createBrowserSessions = (
         "approval_pending"
       );
     }
-    if (!(decision.intentId && (await consume()))) {
+    if (!decision.intentId) {
       throw new Refused(DENIED_NO_INTENT, "no_intent");
     }
+    return consume;
   };
 
   /** Puts the run's claim on the state. Another run's leftover claim is ended first. */
@@ -751,39 +764,45 @@ export const createBrowserSessions = (
   };
 
   /**
-   * Rule 4 at dispatch: the intent for an input-dependent call, and the
-   * late-discovery approval a commanded navigation uses up. Answers whether
-   * the gate authorized a top-level navigation.
+   * Rule 4 at dispatch: checks the intent for an input-dependent call before
+   * the browser opens. Answers the step that consumes it, and the
+   * late-discovery approval a commanded navigation uses up, once the browser
+   * is open; null when the tool has no input rules.
    */
   const authorizeInput = async (
     principal: Extract<Principal, { kind: "run" }>,
     checked: Checked,
     tool: Exclude<BrowserToolName, "browser_capabilities">,
     input: unknown
-  ): Promise<boolean> => {
+  ): Promise<(() => Promise<void>) | null> => {
     if (!browserToolSpec(tool).inputRules) {
-      return false;
+      return null;
     }
-    await requireIntent(principal, checked, tool, input);
-    if (tool !== "browser_navigate" && tool !== "browser_new_tab") {
-      return false;
-    }
-    const target = originOf((input as { url?: unknown }).url);
-    if (target) {
-      await intents.consumeOrigin({
-        origin: target,
-        runId: checked.run.id,
-        workspaceId: checked.run.workspaceId,
-      });
-    }
-    return true;
+    const consume = await requireIntent(principal, checked, tool, input);
+    const target = isNavigation(tool)
+      ? originOf((input as { url?: unknown }).url)
+      : null;
+    return async () => {
+      await consume();
+      if (target) {
+        await intents.consumeOrigin({
+          origin: target,
+          runId: checked.run.id,
+          workspaceId: checked.run.workspaceId,
+        });
+      }
+    };
   };
 
-  /** Opens the browser and runs one command. A throw becomes `outcome_unknown`. */
+  /**
+   * Opens the browser, runs `beforeRun` (which may refuse), then the
+   * command. A driver throw becomes `outcome_unknown`.
+   */
   const execute = async (
     backend: BrowserBackend,
     scope: DriverScope,
-    command: EngineCommand
+    command: EngineCommand,
+    beforeRun: (() => Promise<void>) | null
   ): Promise<EngineResult> => {
     const driver = drivers(backend);
     // A driver's own error text never reaches the agent or the audit.
@@ -793,6 +812,7 @@ export const createBrowserSessions = (
     if (isError(open)) {
       throw new Refused(open, "open_failed");
     }
+    await beforeRun?.();
     return await driver
       .execute(scope, command)
       .catch(
@@ -814,12 +834,9 @@ export const createBrowserSessions = (
     if (tool === "browser_fill_secret" || tool === "browser_upload") {
       throw new Refused(unsupported("BC.9"), "unsupported");
     }
-    const navigationAuthorized = await authorizeInput(
-      principal,
-      checked,
-      tool,
-      input
-    );
+    const consumeIntent = await authorizeInput(principal, checked, tool, input);
+    // The gate authorized this top-level navigation.
+    const navigationAuthorized = consumeIntent !== null && isNavigation(tool);
     const opened = await states.open({
       agentId,
       backend,
@@ -848,7 +865,7 @@ export const createBrowserSessions = (
       },
       tool,
     } as EngineCommand;
-    const result = await execute(backend, scope, command);
+    const result = await execute(backend, scope, command, consumeIntent);
     return finish(principal, checked, row, result);
   };
 
@@ -1071,7 +1088,7 @@ export const createBrowserSessions = (
     handBack: async (target) => {
       const found = await takeoverHost(target);
       if (found) {
-        // The host saves, closes the session, rotates the generation and records the login user.
+        // The host marks it and answers at once; its alarm saves, closes, rotates and records the login user.
         await found.host.handBack(found.key);
       }
     },

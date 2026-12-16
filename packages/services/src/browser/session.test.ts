@@ -502,6 +502,81 @@ test("late discovery opens one request, reuses it, and its approval is used once
   expect(policies.slice(-2)).toEqual([[late], []]);
 });
 
+test("a late-discovery approval lets the agent's retry navigate there once, with no second request", async () => {
+  await setConfig({ browserNewDestinations: true });
+  const { principal } = await start();
+  const late = "https://late.example";
+  fake.state.answer = (command) => ({
+    newOrigins: [],
+    outcome:
+      command.tool === "browser_click"
+        ? {
+            code: "approval_required",
+            message: "engine text",
+            ok: false,
+            origin: late,
+          }
+        : { documentId: "d2", ok: true, origin: late, tabId: "t1" },
+  });
+  const clicked = await sessionsApi.call(principal, {
+    input: { ref: "r1" },
+    tool: "browser_click",
+  });
+  const { requestId } = clicked.outcome as { requestId?: string };
+  // While pending, navigating there waits on the same request.
+  expect(
+    (
+      (await navigate(principal, `${late}/next`)).outcome as {
+        requestId?: string;
+      }
+    ).requestId
+  ).toBe(requestId);
+  await requests.answer(member, {
+    answer: { decision: "allow_once" },
+    requestId: requestId as string,
+    via: "web",
+  });
+  expect((await navigate(principal, `${late}/next`)).outcome).toMatchObject({
+    ok: true,
+  });
+  expect(
+    await db.select().from(runRequests).where(eq(runRequests.status, "pending"))
+  ).toHaveLength(0);
+  // Used once: another navigation there asks again.
+  expect((await navigate(principal, `${late}/again`)).outcome).toMatchObject({
+    code: "approval_required",
+  });
+  expect(callsOf("execute").map((call) => call.command?.tool)).toEqual([
+    "browser_click",
+    "browser_navigate",
+  ]);
+});
+
+test("a browser that fails to open keeps the approval for the retry", async () => {
+  await setConfig({ browserNewDestinations: true });
+  const { principal } = await start();
+  const url = "https://new.example/path";
+  const first = await navigate(principal, url);
+  await requests.answer(member, {
+    answer: { decision: "allow_once" },
+    requestId: (first.outcome as { requestId: string }).requestId,
+    via: "web",
+  });
+  const { open } = fake.host;
+  fake.host.open = () =>
+    Promise.resolve({ code: "busy", message: "busy", ok: false });
+  expect((await navigate(principal, url)).outcome).toMatchObject({
+    code: "busy",
+  });
+  fake.host.open = open;
+  expect((await navigate(principal, url)).outcome).toMatchObject({ ok: true });
+  expect(callsOf("execute")).toHaveLength(1);
+  // Spent now: the same call asks again.
+  expect((await navigate(principal, url)).outcome).toMatchObject({
+    code: "approval_required",
+  });
+});
+
 test("a run end through the runs service fences the run and releases the browser once", async () => {
   const { principal, runId } = await start();
   await snapshot(principal);

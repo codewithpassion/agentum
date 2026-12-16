@@ -93,10 +93,11 @@ export interface BrowserRunHost {
     command: EngineCommand
   ) => Promise<EngineResult>;
   /**
-   * Hand back, cancel or expiry of a takeover: saves with the origins the
-   * member visited, closes the session (ending every Live View viewer),
-   * rotates the generation and clears the claim. The next call restores.
-   * Idempotent; answers who held the claim.
+   * Hand back, cancel or expiry of a takeover. Answers at once, because an
+   * event listener calls it: it marks the hand back and the object's alarm
+   * saves with the origins the member visited, closes the session (ending
+   * every Live View viewer), rotates the generation and clears the claim.
+   * The next call restores. Idempotent; answers who held the claim.
    */
   handBack: (
     key: BrowserConversationKey

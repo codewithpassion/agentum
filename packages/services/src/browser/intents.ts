@@ -132,6 +132,17 @@ export interface BrowserIntents {
     runId: string;
     workspaceId: string;
   }) => Promise<{ intentId: string } | null>;
+  /**
+   * Whether a live intent for this run, tool and input waits, consuming
+   * nothing: dispatch checks before it opens the browser and consumes after.
+   */
+  hasLive: (input: {
+    grantEpoch: number | null;
+    input: unknown;
+    runId: string;
+    toolKey: string;
+    workspaceId: string;
+  }) => Promise<boolean>;
   /** A live intent, usable at once. */
   mint: (input: MintIntentInput) => Promise<{ intentId: string }>;
   /** An intent that waits on `input.requestId` and turns live only when a person approves it. */
@@ -343,6 +354,14 @@ export const createBrowserIntents = ({
         toolKey: LATE_ORIGIN_TOOL_KEY,
         workspaceId,
       }),
+    hasLive: async ({ grantEpoch, input, runId, toolKey, workspaceId }) =>
+      (await findLiveBrowserIntent(db, {
+        inputDigest: await browserIntentDigest(input, grantEpoch),
+        now: clock.now().toISOString(),
+        runId,
+        toolKey,
+        workspaceId,
+      })) !== null,
     mint: (input) => insert(input, "live"),
     stage: (input) => insert(input, "void"),
     stagedRequests: async ({ inputDigest, runId, toolKey, workspaceId }) => {

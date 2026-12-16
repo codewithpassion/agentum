@@ -378,6 +378,38 @@ test("late discovery reuses its request per run and origin, and the approval is 
   expect(await take()).toBeNull();
 });
 
+test("a navigation to a late-discovered origin waits on that request, and its approval allows one navigation", async () => {
+  await setConfig({ browserNewDestinations: true });
+  const runId = await start();
+  const late = await gate.lateOrigin(system, {
+    origin: "https://popup.example",
+    runId,
+  });
+  // Pending: the agent's navigation there shares the page's request.
+  expect(await navigate(runId, "https://popup.example/a", "n0")).toEqual({
+    action: "wait",
+    requestId: late.requestId,
+    requestKind: "approval",
+  });
+  expect(await pendingRows()).toHaveLength(1);
+  await approve(late.requestId);
+  const allowed = await navigate(runId, "https://popup.example/a", "n1");
+  expect(allowed).toMatchObject({ action: "allow" });
+  expect((allowed as { intentId?: string }).intentId).toBeString();
+  expect(await pendingRows()).toHaveLength(0);
+  // Consumed once: the next navigation there asks a person again.
+  const again = await navigate(runId, "https://popup.example/b", "n2");
+  expect(again).toMatchObject({ action: "wait" });
+  expect((again as { requestId?: string }).requestId).not.toBe(late.requestId);
+  expect(
+    await intents.consumeOrigin({
+      origin: "https://popup.example",
+      runId,
+      workspaceId: "w1",
+    })
+  ).toBeNull();
+});
+
 test("a wait whose browser session is lost resolves cancelled and voids its intents", async () => {
   await setConfig({ browserNewDestinations: true });
   visited = ["https://example.com"];

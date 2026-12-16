@@ -98,6 +98,8 @@ interface Persisted {
   claim: { generation: number; userId: string } | null;
   dirty: boolean;
   generation: number;
+  /** The hand-back marker: the alarm saves, closes and rotates. */
+  handingBack?: boolean;
   key: BrowserConversationKey;
   lastCallAt: number;
   lastCheckpointAt: number;
@@ -169,15 +171,19 @@ const authorizedOrigin = (command: EngineCommand): string | null => {
  * Wraps the transport to know when cookies or localStorage changed: page
  * sessions get `DOMStorage.enable` before they resume, DOMStorage events and
  * navigations mark the browser dirty, and the engine's own
- * `Storage.getCookies` during export sets the cookie baseline.
+ * `Storage.getCookies` during export reads the cookie baseline. Both are
+ * committed only once the export is saved, so a failed save is retried.
  */
 export function trackStorage(inner: CdpTransport) {
   const pages = new Set<string>();
-  let dirty = false;
+  /** Changes seen, and how many of them the last saved export covered. */
+  let changes = 0;
+  let savedChanges = 0;
   let cookies: string | null = null;
+  let exportCookies: string | null = null;
   inner.on(({ method, params }: CdpEvent) => {
     if (method.startsWith("DOMStorage.") || method === "Page.frameNavigated") {
-      dirty = true;
+      changes += 1;
     } else if (
       method === "Target.attachedToTarget" &&
       (params.targetInfo as { type?: string } | undefined)?.type === "page"
@@ -201,7 +207,7 @@ export function trackStorage(inner: CdpTransport) {
       }
       const answer = await inner.send(method, params, sessionId);
       if (method === "Storage.getCookies" && !sessionId) {
-        cookies = JSON.stringify(answer.cookies ?? []);
+        exportCookies = JSON.stringify(answer.cookies ?? []);
       }
       return answer;
     },
@@ -209,17 +215,28 @@ export function trackStorage(inner: CdpTransport) {
   return {
     /** True when localStorage, a navigation or the cookie jar changed since the last export. */
     async changed() {
-      if (dirty || cookies === null) {
+      if (changes !== savedChanges || cookies === null) {
         return true;
       }
       const answer = await inner.send("Storage.getCookies");
       return JSON.stringify(answer.cookies ?? []) !== cookies;
     },
     get dirty() {
-      return dirty;
+      return changes !== savedChanges;
     },
-    exported() {
-      dirty = false;
+    /**
+     * Call before an export. Answers the commit to call once that export is
+     * saved: changes after this point stay dirty.
+     */
+    exporting() {
+      const seen = changes;
+      exportCookies = null;
+      return () => {
+        savedChanges = seen;
+        if (exportCookies !== null) {
+          cookies = exportCookies;
+        }
+      };
     },
     transport,
   };
@@ -305,8 +322,9 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
 
   const schedule = async () => {
     const now = clock.now();
+    const marked = state?.releasing || state?.handingBack;
     if (!state?.sessionId) {
-      await (state?.releasing ? setAlarm(now) : deleteAlarm());
+      await (marked ? setAlarm(now) : deleteAlarm());
       return;
     }
     const busy = live?.tracker.dirty || state.runId !== null;
@@ -315,7 +333,7 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       state.lastCallAt + IDLE_MS,
       state.lastCallAt + HOLD_CAP_MS,
     ].filter((at) => at > now);
-    await setAlarm(state.releasing ? now : Math.min(...due));
+    await setAlarm(marked ? now : Math.min(...due));
   };
 
   const destination = (
@@ -384,13 +402,15 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
           EXPORT_TIMEOUT_MS
         ).catch(() => undefined);
       }
+      const commit = engine.tracker.exporting();
       const { state: exported } = await withTimeout(
         engine.engine.exportState([...visited, ...takeover]),
         EXPORT_TIMEOUT_MS
       );
-      engine.tracker.exported();
       const result = await deps.states().save(row, exported);
       if (result.saved) {
+        // Only a stored export clears the dirty signal; a failed save retries.
+        commit();
         state.lastCheckpointAt = clock.now();
         await persist();
         return result;
@@ -411,6 +431,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
   /** Hand back, cancel or expiry of a takeover: save with the member's origins, close, rotate, clear the claim. */
   const handOver = async () => {
     if (!state?.claim) {
+      if (state?.handingBack) {
+        state.handingBack = false;
+        await persist();
+      }
       return;
     }
     const claimant = state.claim.userId;
@@ -439,8 +463,13 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     }
     takeover.clear();
     state.claim = null;
+    state.handingBack = false;
     await persist();
   };
+
+  /** The member who holds the claim; none once hand back is marked. */
+  const holder = () =>
+    state && !state.handingBack ? (state.claim?.userId ?? null) : null;
 
   /** The browser is gone or uncontrolled with no export possible: close it, degrade, and void the waits. */
   const lose = async () => {
@@ -626,6 +655,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     claiming: boolean
   ): Promise<DriverOpened | BrowserError> => {
     await load();
+    // The alarm finishes a marked hand back first; it is due at once.
+    if (state?.handingBack) {
+      return error("busy", "The browser is being handed back. Try again.");
+    }
     if (state?.claim && state.claim.generation !== scope.generation) {
       state.claim = null;
     }
@@ -785,6 +818,9 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
         if (!state) {
           return;
         }
+        if (state.handingBack) {
+          await handOver();
+        }
         if (!state.sessionId) {
           await settleClosed();
           return;
@@ -836,7 +872,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       await load();
       return {
         enforcement: "enforced",
-        operations: [...BROWSER_TOOL_NAMES],
+        // The service answers these `unsupported` until BC.9.
+        operations: BROWSER_TOOL_NAMES.filter(
+          (name) => name !== "browser_fill_secret" && name !== "browser_upload"
+        ),
         popupsAttached: true,
         recording: "idle",
         restore: state?.restore ?? "fresh",
@@ -846,10 +885,11 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     claim: (scope, next, userId) =>
       serial(async () => {
         await load();
+        const held = holder();
         if (
-          state?.claim &&
-          state.claim.generation === scope.generation &&
-          state.claim.userId !== userId
+          held !== null &&
+          state?.claim?.generation === scope.generation &&
+          held !== userId
         ) {
           return error("busy", "Another member has taken over the browser.");
         }
@@ -870,7 +910,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
         await schedule();
         return { ok: true as const };
       }),
-    claimant: async () => (await load())?.claim?.userId ?? null,
+    claimant: async () => {
+      await load();
+      return holder();
+    },
     end: (_scope: DriverScope, _reason: DriverEndReason) =>
       serial(async () => {
         await load();
@@ -883,18 +926,22 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
         takeover.clear();
       }),
     execute,
-    handBack: () =>
-      serial(async () => {
-        await load();
-        const claimant = state?.claim?.userId ?? null;
-        await handOver();
-        await schedule();
-        return { claimant };
-      }),
+    // Answers at once, like `release`: it may run inside an event listener.
+    // The alarm saves, closes and rotates.
+    handBack: async () => {
+      await load();
+      const claimant = holder();
+      if (state && claimant !== null) {
+        state.handingBack = true;
+        await persist();
+        await setAlarm(clock.now());
+      }
+      return { claimant };
+    },
     liveView: (_key, userId) =>
       serial(async (): Promise<BrowserLiveView | BrowserError> => {
         await load();
-        if (state?.claim?.userId !== userId) {
+        if (!state || holder() !== userId) {
           return error("denied", "Only the member who took over can view it.");
         }
         if (!(state.sessionId && live?.controlled)) {
