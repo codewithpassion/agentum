@@ -24,6 +24,7 @@ import {
 import {
   RELAY_HEADER_MACHINE_ID,
   RELAY_HEADER_ROLE,
+  RELAY_HEADER_VIEWER_PROFILE,
   RELAY_HEADER_VIEWER_RUN,
   RELAY_HEADER_VIEWER_USER,
   RELAY_HEADER_WORKSPACE_ID,
@@ -109,7 +110,8 @@ export class MachineRelay extends DurableObject<Env> {
     if (role === "viewer") {
       return this.#acceptViewer(
         request.headers.get(RELAY_HEADER_VIEWER_USER),
-        request.headers.get(RELAY_HEADER_VIEWER_RUN) ?? undefined
+        request.headers.get(RELAY_HEADER_VIEWER_RUN) ?? undefined,
+        request.headers.get(RELAY_HEADER_VIEWER_PROFILE) ?? undefined
       );
     }
     const { generation } = await this.#relay().connect(role, {
@@ -135,7 +137,11 @@ export class MachineRelay extends DurableObject<Env> {
   }
 
   /** A person's socket: frames go out and input comes in. Needs no connect, generation or heartbeat. */
-  #acceptViewer(userId: string | null, runId: string | undefined): Response {
+  #acceptViewer(
+    userId: string | null,
+    runId: string | undefined,
+    browserProfile?: string
+  ): Response {
     if (!userId) {
       return new Response("No viewer.", { status: BAD_REQUEST });
     }
@@ -144,7 +150,7 @@ export class MachineRelay extends DurableObject<Env> {
     // biome-ignore lint/style/useDestructuring: WebSocketPair is an indexed object, not an iterable
     const server = pair[1];
     this.ctx.acceptWebSocket(server, ["viewer"]);
-    this.#relay().acceptViewer(server, userId, runId);
+    this.#relay().acceptViewer(server, userId, runId, browserProfile);
     return new Response(null, {
       status: SWITCHING_PROTOCOLS,
       webSocket: pair[0],
@@ -213,6 +219,15 @@ export class MachineRelay extends DurableObject<Env> {
     return Promise.resolve();
   }
 
+  browserRequest(frame: unknown) {
+    return this.#relay().computer.browser.request(frame);
+  }
+  browserLease(profile: string, userId: string | null, expiresAt: number) {
+    return this.#relay().computer.browser.lease(profile, userId, expiresAt);
+  }
+  browserHeld(profile: string, userId: string) {
+    return this.#relay().computer.browser.held(profile, userId);
+  }
   computerExec(
     principal: ComputerPrincipal,
     input: Omit<ExecRequest, "op">

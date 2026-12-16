@@ -43,6 +43,7 @@ const FRAME_HEADER_BYTES = 4;
 const HASH_ALGORITHM = "SHA-256";
 
 export interface ViewerAttachment {
+  readonly browserProfile?: string;
   readonly kind: "viewer";
   /** The run whose display this person watches; absent for the base desktop. */
   readonly runId?: string;
@@ -54,6 +55,7 @@ export const isViewerAttachment = (value: unknown): value is ViewerAttachment =>
   value !== null &&
   "kind" in value &&
   value.kind === "viewer" &&
+  (!("browserProfile" in value) || typeof value.browserProfile === "string") &&
   "userId" in value &&
   typeof value.userId === "string" &&
   (!("runId" in value) ||
@@ -68,6 +70,7 @@ export interface ViewerSocket {
 
 /** What the hub needs from the relay that owns it. */
 export interface ViewerHost<S extends ViewerSocket> {
+  browserHeld?: (profile: string, userId: string) => Promise<boolean>;
   desktopInput: (
     principal: ComputerPrincipal,
     input: Omit<DesktopInputRequest, "op">
@@ -102,6 +105,7 @@ export interface ViewerHub<S extends ViewerSocket> {
 }
 
 interface Viewer<S extends ViewerSocket> {
+  readonly browserProfile?: string;
   inputChain: Promise<void>;
   lastHash: string | null;
   lastStatus: string | null;
@@ -115,17 +119,26 @@ interface Viewer<S extends ViewerSocket> {
 }
 
 /** Viewers of one display share its captures. The base desktop's key is "". */
-const displayOf = (viewer: { runId: string | undefined }): string =>
-  viewer.runId ?? "";
+const displayOf = (viewer: {
+  runId: string | undefined;
+  browserProfile?: string;
+  userId: string;
+}): string =>
+  viewer.browserProfile
+    ? JSON.stringify(["browser", viewer.browserProfile, viewer.userId])
+    : JSON.stringify(["desktop", viewer.runId]);
 
 /** The person a viewer is, on the display it watches. */
 const principalOf = (viewer: {
+  browserProfile?: string;
   runId: string | undefined;
   userId: string;
-}): ComputerPrincipal =>
-  viewer.runId === undefined
-    ? { kind: "human", userId: viewer.userId }
-    : { kind: "human", runId: viewer.runId, userId: viewer.userId };
+}): ComputerPrincipal => ({
+  kind: "human",
+  userId: viewer.userId,
+  ...(viewer.browserProfile ? { browserProfile: viewer.browserProfile } : {}),
+  ...(viewer.runId ? { runId: viewer.runId } : {}),
+});
 
 const ClientMessageSchema = z.discriminatedUnion("t", [
   z.object({ id: z.number().int().nonnegative(), t: z.literal("ack") }),
@@ -237,6 +250,7 @@ export const createViewerHub = <S extends ViewerSocket>(
       return;
     }
     const viewer: Viewer<S> = {
+      browserProfile: attachment.browserProfile,
       inputChain: Promise.resolve(),
       lastHash: null,
       lastStatus: null,
@@ -262,6 +276,9 @@ export const createViewerHub = <S extends ViewerSocket>(
     for (const viewer of [...viewers.values()]) {
       const body = JSON.stringify({
         ...desktopStatusBody(status, viewer.userId),
+        ...(viewer.browserProfile
+          ? { control: null, desktop: true, youHaveControl: true }
+          : {}),
         t: "status",
       });
       if (body !== viewer.lastStatus) {
@@ -285,7 +302,14 @@ export const createViewerHub = <S extends ViewerSocket>(
         : null;
     const allowed: Viewer<S>[] = [];
     for (const viewer of candidates) {
-      if (blockedBy !== null && viewer.userId !== blockedBy) {
+      if (viewer.browserProfile) {
+        // biome-ignore lint/performance/noAwaitInLoops: recheck the lease before sharing each frame
+        if (await host.browserHeld?.(viewer.browserProfile, viewer.userId)) {
+          allowed.push(viewer);
+        } else {
+          problemFor(viewer, "human_in_control", "Browser takeover ended.");
+        }
+      } else if (blockedBy !== null && viewer.userId !== blockedBy) {
         problemFor(
           viewer,
           "human_in_control",

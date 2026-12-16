@@ -1583,3 +1583,96 @@ describe("status hook", () => {
     }
   });
 });
+
+const browserFields = {
+  conversation_id: "conversation",
+  deadline_ms: START + 10_000,
+  generation: 12,
+  grant_epoch: 0,
+  operation_id: "operation",
+  profile_id: "profile",
+  run_id: "run",
+};
+const browserOpen = {
+  ...browserFields,
+  op: "browser_open",
+  payload: { allowed_origins: [], backend: "machine" },
+};
+const browserHello = () => {
+  const frame = JSON.parse(hello(false));
+  frame.capabilities.browser = {
+    private: true,
+    separate_uid: true,
+    shared_tab: false,
+    version: 1,
+  };
+  return JSON.stringify(frame);
+};
+test("a persisted end must be acknowledged on reconnect before any browser can open", async () => {
+  const identity = await enrolComputer();
+  expect(
+    (
+      await core.browser.request({
+        ...browserFields,
+        op: "browser_end",
+        payload: { reason: "expired" },
+      })
+    ).ok
+  ).toBe(true);
+  await settle();
+  core = buildCore();
+  const socket = await dial(identity);
+  expect((await core.browser.request(browserOpen)).ok).toBe(false);
+  await core.message(socket, browserHello());
+  const opening = core.browser.request({
+    ...browserOpen,
+    browser_profile: "forged",
+    create_display: true,
+  });
+  await settle();
+  expect(opFrames(socket, "browser_open")).toHaveLength(0);
+  await answer(socket, idOf(lastOp(socket, "browser_end")), { ended: true });
+  await settle();
+  const sent = lastOp(socket, "browser_open");
+  expect(sent.browser_profile).toBeUndefined();
+  expect(sent.create_display).toBeUndefined();
+  expect(sent.run_id).toBe("run");
+  await answer(socket, idOf(sent), { resumed: false });
+  expect((await opening).ok).toBe(true);
+  expect((await core.request(browserOpen, AGENT)).ok).toBe(false);
+});
+test("only a browser lease holder can address its display and hand-back clears both selections", async () => {
+  const socket = await dial(await enrolComputer());
+  await core.message(socket, browserHello());
+  expect(await core.browser.lease("p", "alice", START + 5000)).toBe(true);
+  expect(await core.browser.lease("p", "bob", START + 5000)).toBe(false);
+  expect(
+    (
+      await core.clipboardGet({
+        browserProfile: "p",
+        kind: "human",
+        userId: "bob",
+      })
+    ).ok
+  ).toBe(false);
+  const browserShot = core.desktopScreenshot(
+    { browserProfile: "p", kind: "human", userId: "alice" },
+    { quality: null }
+  );
+  await settle();
+  const sent = lastOp(socket, "desktop_screenshot");
+  expect(sent.browser_profile).toBe("p");
+  await answer(socket, idOf(sent));
+  expect((await browserShot).ok).toBe(true);
+  const release = core.browser.lease("p", null, 0);
+  await settle();
+  const clear = lastOp(socket, "desktop_clipboard_set");
+  expect(clear).toMatchObject({
+    browser_profile: "p",
+    selections: ["clipboard", "primary"],
+    text: "",
+  });
+  expect(await core.browser.held("p", "alice")).toBe(false);
+  await answer(socket, idOf(clear), { ok: true });
+  expect(await release).toBe(true);
+});

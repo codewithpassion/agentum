@@ -630,6 +630,7 @@ const assertOwners = async (
 };
 
 export const createAgentsService = ({
+  endMachineBrowsers,
   atomic,
   db,
   dropVaults,
@@ -637,6 +638,11 @@ export const createAgentsService = ({
   members,
   onLimitRaised,
 }: {
+  endMachineBrowsers?: (
+    agentId: string,
+    workspaceId: string,
+    machineId: string
+  ) => Promise<void>;
   /** The multi-statement write port, for `changeRuntime`. Without it a runtime cannot change. */
   atomic?: Atomic;
   db: Database;
@@ -648,6 +654,15 @@ export const createAgentsService = ({
   /** Offers the agent's queued runs after its live run limit went up, so they start now and not at the next sweep. */
   onLimitRaised?: (agentId: string) => Promise<void>;
 }) => {
+  const endReassigned = async (current: AgentRecord, next: string | null) => {
+    if (current.machineId && current.machineId !== next) {
+      await endMachineBrowsers?.(
+        current.id,
+        current.workspaceId,
+        current.machineId
+      );
+    }
+  };
   const isSlugTaken = async (workspaceId: string, slug: string) => {
     const [row] = await db
       .select({ id: agents.id })
@@ -1162,6 +1177,7 @@ export const createAgentsService = ({
       throw unsavedAgent(runtimeConfig);
     }
 
+    await endReassigned(current, machineId);
     await events.append({
       actor: { id: user.userId, kind: "user" },
       agentId: id,

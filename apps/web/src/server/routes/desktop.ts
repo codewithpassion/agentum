@@ -20,6 +20,7 @@ import { relayFailure } from "../desktop-failure.ts";
 import {
   RELAY_HEADER_MACHINE_ID,
   RELAY_HEADER_ROLE,
+  RELAY_HEADER_VIEWER_PROFILE,
   RELAY_HEADER_VIEWER_RUN,
   RELAY_HEADER_VIEWER_USER,
   RELAY_HEADER_WORKSPACE_ID,
@@ -29,6 +30,7 @@ import { type AppEnv, cookieGroup } from "./groups.ts";
 import { UPGRADE_HEADERS } from "./machines.ts";
 import { type SessionDeps, sessionUser } from "./respond.ts";
 
+const PROFILE = /^[a-zA-Z0-9_-]{1,96}$/;
 const BAD_REQUEST = 400;
 const FORBIDDEN = 403;
 const NO_WORKSPACE = 403;
@@ -114,7 +116,22 @@ const signedIn =
       return who;
     }
     try {
-      return await handler(c, who, machineIdOf(c));
+      const profile = c.req.query("browserProfile");
+      const id = machineIdOf(c);
+      if (profile !== undefined) {
+        if (!PROFILE.test(profile) || runIdOf(c) !== undefined) {
+          return c.json({ error: "bad_request" }, BAD_REQUEST);
+        }
+        await c.get("composed").services.machines.requireComputer(who, id);
+        if (
+          !(await c.env.MACHINE_RELAY.get(
+            c.env.MACHINE_RELAY.idFromName(id)
+          ).browserHeld(profile, who.userId))
+        ) {
+          return c.json({ error: "forbidden" }, FORBIDDEN);
+        }
+      }
+      return await handler(c, who, id);
     } catch (error: unknown) {
       return refusal(c, error);
     }
@@ -133,7 +150,12 @@ export const desktopRoutes = (deps: DesktopRouteDeps): Hono<AppEnv> => {
       const status = await c
         .get("composed")
         .services.machines.desktopStatus(principal, machineId);
-      return c.json(desktopStatusBody(status, principal.userId));
+      return c.json({
+        ...desktopStatusBody(status, principal.userId),
+        ...(c.req.query("browserProfile")
+          ? { desktop: true, control: null, youHaveControl: true }
+          : {}),
+      });
     })
   );
 
@@ -143,7 +165,12 @@ export const desktopRoutes = (deps: DesktopRouteDeps): Hono<AppEnv> => {
       noStore(c);
       const outcome = await c
         .get("composed")
-        .services.machines.clipboardRead(principal, machineId, runIdOf(c));
+        .services.machines.clipboardRead(
+          principal,
+          machineId,
+          runIdOf(c),
+          c.req.query("browserProfile")
+        );
       if (!outcome.ok) {
         const failure = relayFailure(outcome);
         return c.json(
@@ -186,7 +213,8 @@ export const desktopRoutes = (deps: DesktopRouteDeps): Hono<AppEnv> => {
           principal,
           machineId,
           body.data.text,
-          runIdOf(c)
+          runIdOf(c),
+          c.req.query("browserProfile")
         );
       if (!outcome.ok) {
         const failure = relayFailure(outcome);
@@ -236,6 +264,10 @@ export const desktopRoutes = (deps: DesktopRouteDeps): Hono<AppEnv> => {
       headers.set(RELAY_HEADER_WORKSPACE_ID, principal.workspaceId);
       headers.set(RELAY_HEADER_ROLE, "viewer");
       headers.set(RELAY_HEADER_VIEWER_USER, principal.userId);
+      const profile = c.req.query("browserProfile");
+      if (profile) {
+        headers.set(RELAY_HEADER_VIEWER_PROFILE, profile);
+      }
       if (runId !== undefined) {
         headers.set(RELAY_HEADER_VIEWER_RUN, runId);
       }

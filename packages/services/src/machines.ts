@@ -227,6 +227,7 @@ const requireMachine = (
 };
 
 export const createMachinesService = ({
+  endMachineBrowsers,
   atomic,
   clock,
   db,
@@ -235,6 +236,11 @@ export const createMachinesService = ({
   outdatedDaemonVersions,
   relay,
 }: {
+  endMachineBrowsers?: (
+    agentId: string,
+    workspaceId: string,
+    machineId: string
+  ) => Promise<void>;
   atomic: Atomic;
   clock: Clock;
   db: Database;
@@ -759,7 +765,27 @@ export const createMachinesService = ({
         workspaceId: user.workspaceId,
       });
     }
-    await relay.revoke(machineId);
+    try {
+      const detached = await db
+        .update(agents)
+        .set({
+          runtimeConfig: sql`json_remove(${agents.runtimeConfig}, '$.browserMachineId', '$.browserLocation', '$.browserMode')`,
+        })
+        .where(
+          and(
+            eq(agents.workspaceId, user.workspaceId),
+            sql`json_extract(${agents.runtimeConfig}, '$.browserMachineId') = ${machineId}`
+          )
+        )
+        .returning({ id: agents.id });
+      await Promise.all(
+        detached.map(({ id }) =>
+          endMachineBrowsers?.(id, user.workspaceId, machineId)
+        )
+      );
+    } finally {
+      await relay.revoke(machineId);
+    }
   };
 
   /** The newest published daemon version, for the machines page to compare against. */
@@ -1057,6 +1083,13 @@ export const createMachinesService = ({
     if (!saved) {
       throw new ServiceError("conflict", "The agent changed, try again");
     }
+    if (agent.computerMachineId) {
+      await endMachineBrowsers?.(
+        agentId,
+        user.workspaceId,
+        agent.computerMachineId
+      );
+    }
     await events.append({
       actor: { id: user.userId, kind: "user" },
       agentId,
@@ -1183,11 +1216,14 @@ export const createMachinesService = ({
   /** The person, on the run's display they name or on the base desktop. */
   const personOn = (
     user: { userId: string },
-    runId: string | undefined
-  ): ComputerPrincipal =>
-    runId === undefined
-      ? { kind: "human", userId: user.userId }
-      : { kind: "human", runId, userId: user.userId };
+    runId: string | undefined,
+    browserProfile?: string
+  ): ComputerPrincipal => ({
+    kind: "human",
+    userId: user.userId,
+    ...(browserProfile ? { browserProfile } : {}),
+    ...(runId ? { runId } : {}),
+  });
 
   const desktopStatus = async (
     principal: Principal,
@@ -1200,25 +1236,34 @@ export const createMachinesService = ({
   const clipboardRead = async (
     principal: Principal,
     machineId: string,
-    runId?: string
+    runId?: string,
+    browserProfile?: string
   ): Promise<ComputerOutcome> => {
     await requireComputer(principal, machineId, runId);
     const user = requireUser(principal, READ_ACTION);
-    return await relay.clipboardGet(machineId, personOn(user, runId));
+    return await relay.clipboardGet(
+      machineId,
+      personOn(user, runId, browserProfile)
+    );
   };
 
   const clipboardWrite = async (
     principal: Principal,
     machineId: string,
     text: string,
-    runId?: string
+    runId?: string,
+    browserProfile?: string
   ): Promise<ComputerOutcome> => {
     await requireComputer(principal, machineId, runId);
     const user = requireUser(principal, READ_ACTION);
-    return await relay.clipboardSet(machineId, personOn(user, runId), {
-      selections: ["clipboard", "primary"],
-      text,
-    });
+    return await relay.clipboardSet(
+      machineId,
+      personOn(user, runId, browserProfile),
+      {
+        selections: ["clipboard", "primary"],
+        text,
+      }
+    );
   };
 
   return {

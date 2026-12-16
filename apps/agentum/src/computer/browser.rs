@@ -649,6 +649,7 @@ mod tests {
         let mut restored = launch().await.unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;
         f["payload"] = json!({"tool":"browser_tabs","input":{},"intent_id":null});
+        f["deadline_ms"] = json!(now() + 10000);
         let answer = restored.call(&f).await.unwrap();
         let tabs = answer["outcome"]["tabs"].as_array().unwrap();
         assert_eq!(tabs.len(), 2, "{answer}");
