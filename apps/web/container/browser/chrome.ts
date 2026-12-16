@@ -180,6 +180,7 @@ export async function launch() {
       "--no-first-run",
       "--disable-dev-shm-usage",
       "--disable-background-networking",
+      "--disable-component-extensions-with-background-pages",
       "--disable-component-update",
       "--disable-sync",
       "--disable-field-trial-config",

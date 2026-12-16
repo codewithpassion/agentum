@@ -3,7 +3,7 @@
 // browser supervisor, in the VM image, driven the way `vm-browser.ts` drives
 // it: one `node /opt/agentum-browser/helper.js` per call, JSON on stdin,
 // chunked replies. Going idle saves the state as the Worker does, sleeps the
-// supervisor and restarts the container, so nothing survives in memory or on
+// supervisor and replaces the container, so nothing survives in memory or on
 // disk; the next run opens with the saved state.
 //
 //   bun scripts/e2e/browser-vm.ts [--keep]
@@ -116,6 +116,30 @@ function cleanup() {
 
 const password = `pw-${crypto.randomUUID()}`;
 
+// A fresh container each time, as a VM that went to sleep comes back with
+// nothing of the old one in memory or on disk.
+function startVm() {
+  spawnSync(["docker", "rm", "-f", VM]);
+  run([
+    "docker",
+    "run",
+    "-d",
+    "--name",
+    VM,
+    "--network",
+    NETWORK,
+    "--add-host",
+    `${HOST}:${FIXTURE_IP}`,
+    "--security-opt",
+    "seccomp=unconfined",
+    "-v",
+    `${join(work, "ca.crt")}:${CA_IN_VM}:ro`,
+    IMAGE,
+    "sleep",
+    "infinity",
+  ]);
+}
+
 function start() {
   cleanup();
   run([
@@ -153,24 +177,7 @@ function start() {
     "bun",
     "/repo/scripts/e2e/browser/login-fixture.ts",
   ]);
-  run([
-    "docker",
-    "run",
-    "-d",
-    "--name",
-    VM,
-    "--network",
-    NETWORK,
-    "--add-host",
-    `${HOST}:${FIXTURE_IP}`,
-    "--security-opt",
-    "seccomp=unconfined",
-    "-v",
-    `${join(work, "ca.crt")}:${CA_IN_VM}:ro`,
-    IMAGE,
-    "sleep",
-    "infinity",
-  ]);
+  startVm();
 }
 
 interface Chunk {
@@ -286,6 +293,10 @@ let scope: DriverScope = {
 };
 let saved: SavedBrowserState | undefined;
 
+if (!spawnSync(["docker", "info"]).success) {
+  console.log("NOT RUN vm login flow: needs docker (`docker info` failed)");
+  process.exit(2);
+}
 let steps: Step[] = [];
 try {
   certificates();
@@ -334,8 +345,8 @@ try {
         if (left !== 0) {
           throw new Error(`${left} Chromium processes survived sleep`);
         }
-        run(["docker", "restart", "-t", "1", VM]);
-        return `saved ${saved.tabs.length} tabs and ${saved.origins.length} origins, supervisor slept, VM restarted`;
+        startVm();
+        return `saved ${saved.tabs.length} tabs and ${saved.origins.length} origins, supervisor slept, VM replaced`;
       },
       resume() {
         const state = saved;
