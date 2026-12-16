@@ -199,14 +199,22 @@ describe("takeover schemas", () => {
     );
   });
 
-  test("REQUEST_TAKEOVER_TOOL exports a plain JSON schema for a reason", () => {
+  test("REQUEST_TAKEOVER_TOOL exports a plain JSON schema for a reason and an optional target", () => {
     expect(REQUEST_TAKEOVER_TOOL.name).toBe("request_human_takeover");
     expect(REQUEST_TAKEOVER_TOOL.description).toContain("CAPTCHA");
     expect(
       JSON.parse(JSON.stringify(REQUEST_TAKEOVER_TOOL.inputSchema))
     ).toEqual({
       additionalProperties: false,
-      properties: { reason: { minLength: 1, type: "string" } },
+      properties: {
+        reason: { minLength: 1, type: "string" },
+        target: {
+          description:
+            "What to hand over: the computer (the default) or the agent's browser.",
+          enum: ["computer", "browser"],
+          type: "string",
+        },
+      },
       required: ["reason"],
       type: "object",
     });

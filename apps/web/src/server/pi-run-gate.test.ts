@@ -26,6 +26,7 @@ import {
   type ToolHookCall,
 } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
+import type { GateRequest, GateRequestKind } from "@repo/protocol/browser-gate";
 import { createMasker } from "@repo/protocol/masker";
 import type { RequestOutcome } from "@repo/protocol/requests";
 import { ServiceError } from "@repo/services/errors";
@@ -35,7 +36,6 @@ import {
   type GateRequests,
   gateExtension,
   type OpenRequest,
-  RULE_CACHE_MS,
 } from "./pi-run-gate.ts";
 import type { ToolOrigin } from "./pi-run-mcp.ts";
 
@@ -75,31 +75,57 @@ const until = async (check: () => boolean) => {
   }
 };
 
-/** The requests service, reduced to what the gate calls. Closing a request is the test's job. */
-const fakeRequests = (ruledKeys: readonly string[]) => {
+/**
+ * The requests service and the server's gate, reduced to what the run calls.
+ * The fake gate asks a person for the ruled keys and for every takeover, and
+ * finds the request of a tool call again, as the server does. `kinds` names
+ * the request a key waits on when it is not an approval. Closing a request is
+ * the test's job.
+ */
+const fakeRequests = (
+  ruledKeys: readonly string[],
+  kinds: Record<string, GateRequestKind> = {}
+) => {
   const rows: {
     id: string;
     outcome: RequestOutcome | null;
     toolUseId: string;
   }[] = [];
   const opens: OpenRequest[] = [];
+  /** Every call the gate was asked about. */
+  const evaluations: GateRequest[] = [];
+  /** The calls the gate answered with a wait. */
+  const waits: GateRequest[] = [];
   const ruleReads: string[] = [];
+  const rowFor = (toolUseId: string) => {
+    let row = rows.find((other) => other.toolUseId === toolUseId);
+    if (!row) {
+      row = { id: `req${rows.length + 1}`, outcome: null, toolUseId };
+      rows.push(row);
+    }
+    return row;
+  };
   const port: GateRequests = {
-    needsApproval: ({ toolKey }) => {
-      ruleReads.push(toolKey);
-      return Promise.resolve(ruledKeys.includes(toolKey));
+    evaluate: (request) => {
+      evaluations.push(request);
+      ruleReads.push(request.toolKey);
+      const takeover = request.kind === "custom_tool";
+      if (!(takeover || ruledKeys.includes(request.toolKey))) {
+        return Promise.resolve({ action: "allow" });
+      }
+      waits.push(request);
+      const row = rowFor(request.toolUseId ?? "");
+      return Promise.resolve({
+        action: "wait",
+        requestId: row.id,
+        requestKind: takeover
+          ? "takeover"
+          : (kinds[request.toolKey] ?? "approval"),
+      });
     },
     open: (input) => {
       opens.push(input);
-      let row = rows.find((other) => other.toolUseId === input.toolUseId);
-      if (!row) {
-        row = {
-          id: `req${rows.length + 1}`,
-          outcome: null,
-          toolUseId: input.toolUseId,
-        };
-        rows.push(row);
-      }
+      const row = rowFor(input.toolUseId);
       return Promise.resolve({ id: row.id, outcome: row.outcome });
     },
     outcome: (requestId) =>
@@ -113,7 +139,7 @@ const fakeRequests = (ruledKeys: readonly string[]) => {
       row.outcome = outcome;
     }
   };
-  return { close, opens, port, rows, ruleReads };
+  return { close, evaluations, opens, port, rows, ruleReads, waits };
 };
 
 interface DryRunOptions {
@@ -126,7 +152,6 @@ const gateOf = (
   requests: GateRequests,
   options: {
     dry?: DryRunOptions;
-    now?: () => number;
     origins?: Record<string, ToolOrigin>;
     serverKeys?: string[];
     skips?: { runId: string; summary: string; tool: string }[];
@@ -138,7 +163,6 @@ const gateOf = (
       Promise.resolve(
         options.dry?.secrets ? createMasker(options.dry.secrets) : null
       ),
-    now: options.now,
     originOf: (name) => options.origins?.[name],
     recordSkip: (runId, skip) => {
       if (options.dry?.recordFails) {
@@ -185,11 +209,19 @@ describe("the gate hook", () => {
     );
 
     expect(value).toBeUndefined();
-    expect(fake.opens).toEqual([]);
-    expect(fake.ruleReads).toEqual(["read"]);
+    expect(fake.waits).toEqual([]);
+    expect(fake.evaluations).toEqual([
+      {
+        input: {},
+        kind: "tool",
+        runId: RUN,
+        toolKey: "read",
+        toolUseId: "call1",
+      },
+    ]);
   });
 
-  test("opens one request for a ruled tool, waits, and lets the call through on allow", async () => {
+  test("sends the full input to the gate, waits on the request it names, and lets the call through on allow", async () => {
     const fake = fakeRequests(["bash"]);
     const gate = gateOf(fake.port);
 
@@ -200,16 +232,16 @@ describe("the gate hook", () => {
     );
 
     expect(await resultOf(hook)).toBe("pending");
-    expect(fake.opens).toEqual([
+    expect(fake.evaluations).toEqual([
       {
         input: { command: "ls" },
-        kind: "approval",
+        kind: "tool",
         runId: RUN,
         toolKey: "bash",
-        toolName: "bash",
         toolUseId: "call1",
       },
     ]);
+    expect(fake.opens).toEqual([]);
     fake.close("req1", ALLOW);
     gate.answered("req1");
     expect(await hook).toBeUndefined();
@@ -250,7 +282,7 @@ describe("the gate hook", () => {
     expect(
       await gate.beforeTool(callOf("bash"), HOOK_API, BACKGROUND_CONTEXT)
     ).toBeUndefined();
-    expect(fake.opens).toHaveLength(1);
+    expect(fake.waits).toHaveLength(1);
   });
 
   test("a gate built again after a restart finds the same request and waits for it", async () => {
@@ -345,10 +377,6 @@ describe("the gate hook", () => {
 
     expect(await resultOf(hook)).toBe("pending");
     expect(fake.ruleReads).toEqual(["my.server/Create Issue"]);
-    expect(fake.opens[0]).toMatchObject({
-      toolKey: "my.server/Create Issue",
-      toolName: "my.server/Create Issue",
-    });
   });
 
   test("keys a built-in tool by its shared name", async () => {
@@ -363,8 +391,7 @@ describe("the gate hook", () => {
 
   test("rechecks every negative rule decision so newly joined guests cannot bypass approval", async () => {
     const fake = fakeRequests([]);
-    let now = 0;
-    const gate = gateOf(fake.port, { now: () => now });
+    const gate = gateOf(fake.port);
 
     await gate.beforeTool(callOf("read", "a"), HOOK_API, BACKGROUND_CONTEXT);
     await gate.beforeTool(callOf("read", "b"), HOOK_API, BACKGROUND_CONTEXT);
@@ -374,13 +401,134 @@ describe("the gate hook", () => {
     await gate.beforeTool(callOf("read", "c"), HOOK_API, BACKGROUND_CONTEXT);
     expect(fake.ruleReads).toHaveLength(3);
 
-    now += RULE_CACHE_MS;
+    gate.checkOpen();
     await gate.beforeTool(callOf("read", "d"), HOOK_API, BACKGROUND_CONTEXT);
     expect(fake.ruleReads).toHaveLength(4);
+  });
 
-    gate.checkOpen();
-    await gate.beforeTool(callOf("read", "e"), HOOK_API, BACKGROUND_CONTEXT);
-    expect(fake.ruleReads).toHaveLength(5);
+  test("asks the gate about a browser tool on every call, with its full input", async () => {
+    const key = "harbourmaster/browser_navigate";
+    const allowed: string[] = [];
+    const fake = fakeRequests([]);
+    const gate = gateOf(
+      {
+        ...fake.port,
+        evaluate: (request) => {
+          allowed.push(request.toolUseId ?? "");
+          return fake.port.evaluate(request);
+        },
+      },
+      {
+        origins: {
+          harbourmaster_browser_navigate: {
+            name: "browser_navigate",
+            readOnly: false,
+            server: "harbourmaster",
+          },
+        },
+        serverKeys: ["harbourmaster"],
+      }
+    );
+    const url = "https://example.test/a";
+
+    for (const id of ["a", "b", "c"]) {
+      // biome-ignore lint/performance/noAwaitInLoops: one call after another, as a run makes them
+      await gate.beforeTool(
+        callOf("harbourmaster_browser_navigate", id, { url }),
+        HOOK_API,
+        BACKGROUND_CONTEXT
+      );
+    }
+
+    expect(allowed).toEqual(["a", "b", "c"]);
+    expect(fake.evaluations.map((request) => request.input)).toEqual([
+      { url },
+      { url },
+      { url },
+    ]);
+    expect(fake.ruleReads).toEqual([key, key, key]);
+  });
+
+  test("a browser call the gate allows once and then holds waits on the second call", async () => {
+    let calls = 0;
+    const fake = fakeRequests(["harbourmaster/browser_navigate"]);
+    const gate = gateOf(
+      {
+        ...fake.port,
+        evaluate: (request) => {
+          calls += 1;
+          return calls === 1
+            ? Promise.resolve({ action: "allow", intentId: "int1" })
+            : fake.port.evaluate(request);
+        },
+      },
+      { serverKeys: ["harbourmaster"] }
+    );
+    const call = (id: string) =>
+      gate.beforeTool(
+        callOf("harbourmaster_browser_navigate", id, {
+          url: "https://new.test",
+        }),
+        HOOK_API,
+        BACKGROUND_CONTEXT
+      );
+
+    expect(await call("a")).toBeUndefined();
+    const second = call("b");
+    expect(await resultOf(second)).toBe("pending");
+    fake.close("req1", DENY);
+    gate.answered("req1");
+    expect(await second).toEqual({ block: DENIED_TEXT });
+  });
+
+  test("a tab grant lets the call through when granted and blocks with its text when declined", async () => {
+    const key = "harbourmaster/browser_click";
+    const fake = fakeRequests([key], { [key]: "browser_grant" });
+    const gate = gateOf(fake.port, { serverKeys: ["harbourmaster"] });
+
+    const granted = gate.beforeTool(
+      callOf("harbourmaster_browser_click", "a"),
+      HOOK_API,
+      BACKGROUND_CONTEXT
+    );
+    await settle();
+    fake.close("req1", { answer: { granted: true }, status: "answered" });
+    gate.answered("req1");
+    expect(await granted).toBeUndefined();
+
+    const declined = gate.beforeTool(
+      callOf("harbourmaster_browser_click", "b"),
+      HOOK_API,
+      BACKGROUND_CONTEXT
+    );
+    await settle();
+    fake.close("req2", {
+      answer: { granted: false, note: "Not now." },
+      status: "answered",
+    });
+    gate.answered("req2");
+    expect(await declined).toEqual({
+      block: "A person declined to share a browser tab. Not now.",
+    });
+  });
+
+  test("a takeover the gate opens for a tool call blocks it with the takeover text", async () => {
+    const key = "harbourmaster/browser_fill_secret";
+    const fake = fakeRequests([key], { [key]: "takeover" });
+    const gate = gateOf(fake.port, { serverKeys: ["harbourmaster"] });
+
+    const hook = gate.beforeTool(
+      callOf("harbourmaster_browser_fill_secret", "a"),
+      HOOK_API,
+      BACKGROUND_CONTEXT
+    );
+    await settle();
+    fake.close("req1", { answer: { note: "Done." }, status: "answered" });
+    gate.answered("req1");
+
+    expect(await hook).toEqual({
+      block: "A person took over the computer and handed it back. Note: Done.",
+    });
   });
 
   test("guest joining after an unruled call requires approval before the next tool", async () => {
@@ -399,7 +547,7 @@ describe("the gate hook", () => {
       BACKGROUND_CONTEXT
     );
     expect(await resultOf(pending)).toBe("pending");
-    expect(fake.opens).toHaveLength(1);
+    expect(fake.waits).toHaveLength(1);
     fake.close("req1", ALLOW);
     gate.answered("req1");
     expect(await pending).toBeUndefined();
@@ -548,7 +696,7 @@ describe("a dry run", () => {
     );
 
     expect(await resultOf(value)).toBe("pending");
-    expect(fake.opens).toHaveLength(1);
+    expect(fake.waits).toHaveLength(1);
     expect(skips).toEqual([]);
   });
 });
@@ -659,7 +807,7 @@ describe("the request_human_takeover tool", () => {
     expect(gate.requestTakeover.replay).toBe("safe");
   });
 
-  test("opens a takeover request on the call id, waits, and resumes with the note", async () => {
+  test("asks the gate for a takeover on the call id, waits, and resumes with the note", async () => {
     const fake = fakeRequests([]);
     const gate = gateOf(fake.port);
     const run = gate.requestTakeover.execute(
@@ -669,14 +817,16 @@ describe("the request_human_takeover tool", () => {
     );
 
     expect(await resultOf(run)).toBe("pending");
-    expect(fake.opens).toEqual([
+    expect(fake.evaluations).toEqual([
       {
-        kind: "takeover",
-        reason: "Log in with the code on my phone.",
+        input: { reason: "Log in with the code on my phone." },
+        kind: "custom_tool",
         runId: RUN,
+        toolKey: "request_human_takeover",
         toolUseId: "call9",
       },
     ]);
+    expect(fake.opens).toEqual([]);
     fake.close("req1", HANDED_BACK);
     gate.answered("req1");
     expect(await run).toEqual({
@@ -690,10 +840,57 @@ describe("the request_human_takeover tool", () => {
     });
   });
 
+  test("passes the target on to the gate", async () => {
+    const fake = fakeRequests([]);
+    const gate = gateOf(fake.port);
+    const run = gate.requestTakeover.execute(
+      { reason: "Solve the CAPTCHA.", target: "browser" },
+      apiOf("call9"),
+      BACKGROUND_CONTEXT
+    );
+    run.catch(() => undefined);
+    await settle();
+
+    expect(fake.evaluations[0]?.input).toEqual({
+      reason: "Solve the CAPTCHA.",
+      target: "browser",
+    });
+  });
+
+  test("refuses a target that is not a takeover target", async () => {
+    const fake = fakeRequests([]);
+    const gate = gateOf(fake.port);
+
+    await expect(
+      gate.requestTakeover.execute(
+        { reason: "x", target: "vm" },
+        apiOf("call9"),
+        BACKGROUND_CONTEXT
+      )
+    ).rejects.toBeDefined();
+    expect(fake.evaluations).toEqual([]);
+  });
+
+  test("an allow from the gate opens no takeover and the run carries on", async () => {
+    const gate = gateOf({
+      ...fakeRequests([]).port,
+      evaluate: () => Promise.resolve({ action: "allow" }),
+    });
+
+    const result = await gate.requestTakeover.execute(
+      { reason: "CAPTCHA" },
+      apiOf("call9"),
+      BACKGROUND_CONTEXT
+    );
+
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.output)).toContain("No takeover was opened");
+  });
+
   test("a refused takeover comes back as an error result and the run carries on", async () => {
     const gate = gateOf({
       ...fakeRequests([]).port,
-      open: () =>
+      evaluate: () =>
         Promise.reject(
           new ServiceError("conflict", "A takeover can't be requested")
         ),
@@ -905,7 +1102,7 @@ describe("with Pi Durable", () => {
       { content: "go", type: "input" },
       BACKGROUND_CONTEXT
     );
-    await until(() => fake.opens.length > 0);
+    await until(() => fake.waits.length > 0);
     await settle();
     expect(effects.runs).toBe(0);
 
@@ -940,7 +1137,7 @@ describe("with Pi Durable", () => {
 
     expect(settled.status).toBe("done");
     expect(effects.runs).toBe(0);
-    expect(fake.opens).toEqual([]);
+    expect(fake.evaluations).toEqual([]);
     expect(skips).toEqual([{ runId: RUN, summary: "no input", tool: TOOL }]);
     expect(await finalText(root)).toContain(
       `Skipped in dry run: would call ${TOOL} with no input`
@@ -960,7 +1157,7 @@ describe("with Pi Durable", () => {
       { content: "go", type: "input" },
       BACKGROUND_CONTEXT
     );
-    await until(() => fake.opens.length > 0);
+    await until(() => fake.waits.length > 0);
 
     fake.close("req1", DENY);
     gate.answered("req1");
@@ -988,7 +1185,7 @@ describe("with Pi Durable", () => {
           { content: "go", type: "input" },
           BACKGROUND_CONTEXT
         );
-        await until(() => fake.opens.length > 0);
+        await until(() => fake.waits.length > 0);
         await settle();
         await first.harness.close(BACKGROUND_CONTEXT);
         if (answeredWhile === "down") {
@@ -1001,7 +1198,7 @@ describe("with Pi Durable", () => {
           effects
         );
         second.harness.resume();
-        await until(() => fake.opens.length > 1);
+        await until(() => fake.waits.length > 1);
         if (answeredWhile === "up") {
           await settle();
           expect(effects.runs).toBe(0);
