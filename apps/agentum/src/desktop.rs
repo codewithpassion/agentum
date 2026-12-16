@@ -644,6 +644,24 @@ impl Desktop {
         self.life.pids.lock().unwrap().clear();
         self.life.xvfb.store(0, Ordering::SeqCst);
     }
+    /// Drop both selection owners directly on the private X server, even on
+    /// read-only computers or when xclip is unavailable after hand-back.
+    pub(crate) fn clear_browser_clipboard(&self) -> OpResult<()> {
+        let conn = self.connect()?;
+        let clipboard = conn
+            .intern_atom(false, b"CLIPBOARD")
+            .map_err(failed)?
+            .reply()
+            .map_err(failed)?
+            .atom;
+        for selection in [clipboard, x11rb::protocol::xproto::AtomEnum::PRIMARY.into()] {
+            conn.set_selection_owner(x11rb::NONE, selection, x11rb::CURRENT_TIME)
+                .map_err(failed)?
+                .check()
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
     fn screenshot(&self, q: u8, budget: Duration) -> OpResult<Value> {
         let conn = self.connect_for(budget)?;
         let setup = conn.setup();

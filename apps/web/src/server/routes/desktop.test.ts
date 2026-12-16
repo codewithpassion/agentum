@@ -15,6 +15,7 @@ import { LEASE_REQUIRED_MESSAGE } from "../desktop-failure.ts";
 import {
   RELAY_HEADER_MACHINE_ID,
   RELAY_HEADER_ROLE,
+  RELAY_HEADER_VIEWER_PROFILE,
   RELAY_HEADER_VIEWER_RUN,
   RELAY_HEADER_VIEWER_USER,
   RELAY_HEADER_WORKSPACE_ID,
@@ -45,6 +46,8 @@ afterEach(() => {
 const relayRequests: Request[] = [];
 const relayIds: string[] = [];
 const relayStub = {
+  browserHeld: (profile: string, userId: string) =>
+    Promise.resolve(profile === "private" && userId === "user_1"),
   fetch: (request: Request) => {
     relayRequests.push(request);
     return Promise.resolve(new Response(null, { status: 200 }));
@@ -594,4 +597,32 @@ test("a ?run that is not a run on this computer is a 404, and no run header is f
   });
   expect(base.status).toBe(200);
   expect(relayRequests.at(-1)?.headers.get(RELAY_HEADER_VIEWER_RUN)).toBeNull();
+});
+
+test("a private display requires a matching browser takeover and ignores spoofed headers", async () => {
+  const id = await computerMachine();
+  const request = (query: string) =>
+    app.request(
+      streamUrl(id) + query,
+      { headers: { ...UPGRADE, [RELAY_HEADER_VIEWER_PROFILE]: "spoofed" } },
+      env
+    );
+  expect((await request("?browserProfile=other")).status).toBe(403);
+  expect((await request("?browserProfile=private&run=another")).status).toBe(
+    400
+  );
+  expect((await request("?browserProfile=private")).status).toBe(200);
+  expect(relayRequests.at(-1)?.headers.get(RELAY_HEADER_VIEWER_PROFILE)).toBe(
+    "private"
+  );
+  expect((await request("")).status).toBe(200);
+  expect(
+    relayRequests.at(-1)?.headers.get(RELAY_HEADER_VIEWER_PROFILE)
+  ).toBeNull();
+  session = { orgId: "org_a", userId: "other" };
+  expect((await request("?browserProfile=private")).status).toBe(403);
+  expect(
+    (await app.request(`${clipboardUrl(id)}?browserProfile=private`, {}, env))
+      .status
+  ).toBe(403);
 });

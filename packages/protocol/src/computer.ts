@@ -488,6 +488,8 @@ export const BrowserOpenRequestSchema = z.object({
     /** Origins the owner allowed with `--browser-origin`, intersected with the agent's. */
     allowed_origins: z.array(z.string().min(1).max(2048)).max(50),
     backend: z.enum(["machine", "shared_tab"]),
+    /** Drop only this run's claim. A release never launches or closes Chromium. */
+    release: z.literal(true).optional(),
   }),
 });
 export type BrowserOpenRequest = z.infer<typeof BrowserOpenRequestSchema>;

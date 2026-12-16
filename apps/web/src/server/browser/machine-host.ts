@@ -203,7 +203,13 @@ export function machineHost(env: Env): BrowserHost {
         };
       }
     },
-    release: () => Promise.resolve(),
+    async release(scope) {
+      await send(env, scope.machineId, {
+        ...envelope(scope),
+        op: "browser_open",
+        payload: { allowed_origins: [], backend: "machine", release: true },
+      }).catch(() => undefined);
+    },
     save: () => Promise.resolve({ reason: "unchanged", saved: false }),
   };
 }

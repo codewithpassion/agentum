@@ -735,49 +735,59 @@ export const createMachinesService = ({
     }
     const wasOnline = current.status === "online";
     const computerWasOnline = current.computerStatus === "online";
-    const [revoked] = await db
-      .update(machines)
-      .set({
-        status: "revoked",
-        ...(computerWasOnline ? { computerStatus: "offline" } : {}),
-      })
-      .where(
-        and(
-          eq(machines.id, machineId),
-          eq(machines.workspaceId, user.workspaceId),
-          ne(machines.status, "revoked")
-        )
-      )
-      .returning({ id: machines.id });
-    if (revoked && wasOnline) {
-      await events.append({
-        actor: { id: user.userId, kind: "user" },
-        payload: { machineId, name: current.name, reason: "revoked" },
-        type: "machine.offline",
-        workspaceId: user.workspaceId,
-      });
-    }
-    if (revoked && computerWasOnline) {
-      await events.append({
-        actor: { id: user.userId, kind: "user" },
-        payload: { machineId },
-        type: "computer.offline",
-        workspaceId: user.workspaceId,
-      });
-    }
-    try {
-      const detached = await db
-        .update(agents)
-        .set({
-          runtimeConfig: sql`json_remove(${agents.runtimeConfig}, '$.browserMachineId', '$.browserLocation', '$.browserMode')`,
-        })
-        .where(
-          and(
-            eq(agents.workspaceId, user.workspaceId),
-            sql`json_extract(${agents.runtimeConfig}, '$.browserMachineId') = ${machineId}`
+    let revoked = false;
+    let detached: { id: string }[] = [];
+    await atomic(
+      [
+        db
+          .update(machines)
+          .set({
+            status: "revoked",
+            ...(computerWasOnline ? { computerStatus: "offline" } : {}),
+          })
+          .where(
+            and(
+              eq(machines.id, machineId),
+              eq(machines.workspaceId, user.workspaceId),
+              ne(machines.status, "revoked")
+            )
           )
-        )
-        .returning({ id: agents.id });
+          .returning({ id: machines.id }),
+        db
+          .update(agents)
+          .set({
+            runtimeConfig: sql`json_remove(${agents.runtimeConfig}, '$.browserMachineId', '$.browserLocation', '$.browserMode')`,
+          })
+          .where(
+            and(
+              eq(agents.workspaceId, user.workspaceId),
+              sql`json_extract(${agents.runtimeConfig}, '$.browserMachineId') = ${machineId}`
+            )
+          )
+          .returning({ id: agents.id }),
+      ],
+      (results) => {
+        revoked = (results[0] as unknown[]).length > 0;
+        detached = results[1] as { id: string }[];
+      }
+    );
+    try {
+      if (revoked && wasOnline) {
+        await events.append({
+          actor: { id: user.userId, kind: "user" },
+          payload: { machineId, name: current.name, reason: "revoked" },
+          type: "machine.offline",
+          workspaceId: user.workspaceId,
+        });
+      }
+      if (revoked && computerWasOnline) {
+        await events.append({
+          actor: { id: user.userId, kind: "user" },
+          payload: { machineId },
+          type: "computer.offline",
+          workspaceId: user.workspaceId,
+        });
+      }
       await Promise.all(
         detached.map(({ id }) =>
           endMachineBrowsers?.(id, user.workspaceId, machineId)

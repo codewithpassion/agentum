@@ -157,5 +157,30 @@ export function machineBrowserLease(db: Database, port: MachineBrowserLease) {
     ) {
       throw new ServiceError("conflict", "The browser display is unavailable");
     }
+    if (userId) {
+      // Fence the agent before the viewer starts. The first open after
+      // hand-back carries the new generation, invalidating all old refs.
+      const [claimed] = await db
+        .update(browserStates)
+        .set({
+          generation: state.generation + 1,
+          loginUserId: userId,
+        })
+        .where(
+          and(
+            eq(browserStates.id, state.id),
+            eq(browserStates.generation, state.generation),
+            eq(browserStates.profileId, state.profileId)
+          )
+        )
+        .returning({ id: browserStates.id });
+      if (!claimed) {
+        await port(state.machineId, state.profileId, null, 0);
+        throw new ServiceError(
+          "conflict",
+          "The browser changed during takeover"
+        );
+      }
+    }
   };
 }

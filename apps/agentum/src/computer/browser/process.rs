@@ -11,8 +11,15 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
+pub(super) const PLATFORM: &str = if cfg!(target_arch = "aarch64") {
+    "linux-arm64"
+} else {
+    "linux64"
+};
 pub(super) fn binary(paths: &Paths) -> PathBuf {
-    paths.state_root.join("chromium-1248/chrome-linux64/chrome")
+    paths
+        .state_root
+        .join(format!("chromium-1248/chrome-{PLATFORM}/chrome"))
 }
 
 pub(super) fn sidecar(root: &Path) -> OpResult<PathBuf> {
@@ -109,7 +116,17 @@ impl Live {
             .find(|i| !Path::new(&format!("/tmp/.X{i}-lock")).exists())
             .ok_or_else(failed)?;
         let desktop = crate::desktop::Desktop::start(profile, display, false)?;
+        #[cfg(target_os = "linux")]
         let pipe = || nix::unistd::pipe2(nix::fcntl::OFlag::O_CLOEXEC).map_err(|_| failed());
+        #[cfg(not(target_os = "linux"))]
+        let pipe = || {
+            use nix::fcntl::{FcntlArg, FdFlag, fcntl};
+            let pair = nix::unistd::pipe().map_err(|_| failed())?;
+            for fd in [&pair.0, &pair.1] {
+                fcntl(fd, FcntlArg::F_SETFD(FdFlag::FD_CLOEXEC)).map_err(|_| failed())?;
+            }
+            Ok::<_, Fault>(pair)
+        };
         let (read, write) = pipe()?;
         let (out, reply) = pipe()?;
         let mut cmd = Command::new(side);
@@ -193,6 +210,13 @@ fn preferences(profile: &Path) -> OpResult<()> {
     } else {
         json!({})
     };
+    if !prefs.is_object()
+        || ["session", "profile"]
+            .iter()
+            .any(|key| !prefs[*key].is_null() && !prefs[*key].is_object())
+    {
+        return Err(failed());
+    }
     prefs["session"]["restore_on_startup"] = json!(1);
     prefs["profile"]["exit_type"] = json!("Normal");
     atomic_write(&file, &serde_json::to_vec(&prefs).map_err(|_| failed())?).map_err(|_| failed())

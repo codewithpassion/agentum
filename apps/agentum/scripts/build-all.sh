@@ -22,6 +22,5 @@ for arch in x86_64 aarch64; do
   else
     CROSS_CONTAINER_OPTS="-e AGENTUM_SIDECAR=$AGENTUM_SIDECAR" cross build --release --locked --target "$target"
   fi
-  case "$arch" in x86_64) name=x64 ;; aarch64) name=arm64 ;; esac
   cp "target/$target/release/agentum" "dist/agentum-linux-$name"
 done

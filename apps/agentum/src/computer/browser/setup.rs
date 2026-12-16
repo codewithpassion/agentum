@@ -3,27 +3,37 @@ use crate::Error;
 use std::io::Write;
 use std::process::{Command, Stdio};
 pub async fn setup(paths: &Paths) -> crate::Result<()> {
-    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    if !cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) {
         return Err(Error::new(
             5,
-            "Pinned Chrome for Testing requires Linux x64",
+            "Pinned Chrome for Testing requires Linux x64 or arm64",
         ));
     }
     paths.prepare_state_root()?;
     let chrome = process::binary(paths);
-    let install = |_| {
+    let install = || {
         Error::new(
             5,
             "Could not install Chromium 1248. Check connectivity, permissions and unzip.",
         )
     };
     if !chrome.is_file() {
-        let tmp = tempfile::tempdir_in(&paths.state_root).map_err(|_| install(()))?;
+        let tmp = tempfile::tempdir_in(&paths.state_root).map_err(|_| install())?;
         let zip = tmp.path().join("chrome.zip");
-        let mut response=reqwest::get("https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/linux64/chrome-linux64.zip").await.and_then(|r|r.error_for_status()).map_err(|_|install(()))?;
-        let mut file = fs::File::create(&zip).map_err(|_| install(()))?;
-        while let Some(chunk) = response.chunk().await.map_err(|_| install(()))? {
-            file.write_all(&chunk).map_err(|_| install(()))?;
+        let platform = process::PLATFORM;
+        let archive = format!(
+            "https://storage.googleapis.com/chrome-for-testing-public/156.0.8078.4/{platform}/chrome-{platform}.zip"
+        );
+        let mut response = reqwest::get(archive)
+            .await
+            .and_then(|r| r.error_for_status())
+            .map_err(|_| install())?;
+        let mut file = fs::File::create(&zip).map_err(|_| install())?;
+        while let Some(chunk) = response.chunk().await.map_err(|_| install())? {
+            file.write_all(&chunk).map_err(|_| install())?;
         }
         let dir = tmp.path().join("chromium");
         if !Command::new("unzip")
@@ -34,9 +44,9 @@ pub async fn setup(paths: &Paths) -> crate::Result<()> {
             .status()
             .is_ok_and(|s| s.success())
         {
-            return Err(install(()));
+            return Err(install());
         }
-        fs::rename(dir, paths.state_root.join("chromium-1248")).map_err(|_| install(()))?;
+        fs::rename(dir, paths.state_root.join("chromium-1248")).map_err(|_| install())?;
     }
     let os = fs::read_to_string("/etc/os-release").unwrap_or_default();
     if os.contains("ID=ubuntu") && os.contains("24.04") {

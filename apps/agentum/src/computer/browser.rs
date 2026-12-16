@@ -121,7 +121,10 @@ struct Profile {
 }
 impl Profile {
     fn matches(&self, r: &Request) -> bool {
-        self.conversation == r.conversation_id && self.generation == r.generation && !self.ended
+        self.conversation == r.conversation_id
+            && (self.generation == r.generation
+                || (r.op == "browser_open" && self.generation < r.generation))
+            && !self.ended
     }
 }
 #[derive(Default)]
@@ -267,7 +270,9 @@ impl Manager {
             if entry.conversation != r.conversation_id {
                 return Err(invalid());
             }
-            self.end(id).await?;
+            if r.generation >= entry.generation {
+                self.end(id).await?;
+            }
             return Ok(json!({"ended":true}));
         }
         self.sweep(now(), false).await?;
@@ -275,6 +280,17 @@ impl Manager {
             return Err(invalid());
         }
         if r.op == "browser_open" {
+            if p["release"] == true {
+                if self.claims.get(id).is_some_and(|c| c.run == r.run_id)
+                    && self
+                        .profiles
+                        .get(id)
+                        .is_some_and(|v| v.generation == r.generation)
+                {
+                    self.claims.remove(id);
+                }
+                return Ok(json!({"resumed":self.live.contains_key(id)}));
+            }
             return self.open(r).await;
         }
         let claim = self
@@ -333,7 +349,14 @@ impl Manager {
             let live = self
                 .live
                 .get(profile.as_str().ok_or_else(invalid)?)
-                .ok_or_else(failed)?;
+                .ok_or_else(|| Fault::new("desktop_unavailable", "Browser display closed"))?;
+            if frame["op"] == "desktop_clipboard_set"
+                && frame["text"] == ""
+                && frame["selections"] == json!(["clipboard", "primary"])
+            {
+                live.display.clear_browser_clipboard()?;
+                return Ok(json!({"ok":true}));
+            }
             if !matches!(
                 frame["op"].as_str(),
                 Some(
@@ -611,6 +634,7 @@ mod tests {
             fs::metadata(&profile).unwrap().permissions().mode() & 0o777,
             0o700
         );
+        live.display.clear_browser_clipboard().unwrap();
         let mut f = frame();
         f["op"] = json!("browser_command");
         f["payload"] = json!({"tool":"browser_tabs","input":{},"intent_id":null});
@@ -624,8 +648,14 @@ mod tests {
             "http://fixture.example:{}/",
             listener.local_addr().unwrap().port()
         );
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let first = Arc::new(AtomicBool::new(true));
         tokio::spawn(async move {
             while let Ok((mut socket, _)) = listener.accept().await {
+                let first = first.clone();
                 tokio::spawn(async move {
                     let mut data = [0; 8192];
                     let n = socket.read(&mut data).await.unwrap_or(0);
@@ -634,7 +664,18 @@ mod tests {
                     } else {
                         "first"
                     };
-                    let _=socket.write_all(format!("HTTP/1.1 200 OK\r\nSet-Cookie: session=yes; Path=/\r\nContent-Type: text/html\r\nConnection: close\r\n\r\n<title>{title}</title>").as_bytes()).await;
+                    if n == 0 {
+                        return;
+                    }
+                    let cookie = if first.swap(false, Ordering::SeqCst) {
+                        "Set-Cookie: session=yes; Path=/\r\n"
+                    } else {
+                        ""
+                    };
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\n{cookie}Content-Type: text/html\r\nConnection: close\r\n\r\n<title>{title}</title>"
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
                 });
             }
         });
@@ -643,6 +684,7 @@ mod tests {
             let answer = live.call(&f).await.unwrap();
             assert_eq!(answer["outcome"]["ok"], true, "{answer}");
         }
+        // Chrome batches cookie writes. Wait for the session cookie to reach disk.
         tokio::time::sleep(Duration::from_secs(35)).await;
         live.chrome.as_mut().unwrap().kill().await.unwrap();
         drop(live);
