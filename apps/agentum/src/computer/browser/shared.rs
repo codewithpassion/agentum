@@ -689,7 +689,8 @@ mod tests {
         Arc<Shared>,
         mpsc::UnboundedReceiver<Value>,
     ) {
-        let tmp = tempfile::tempdir().unwrap();
+        // A Unix socket path has a 108-byte limit, and a test runner may set a long TMPDIR.
+        let tmp = tempfile::tempdir_in("/tmp").unwrap();
         let (s, rx) = Shared::new(tmp.path().into(), vec![A.into(), B.into()]);
         (tmp, s, rx)
     }

@@ -1558,7 +1558,7 @@ export const createRequestsService = ({
     return { ...scrubbedRecord(held, null), sendError: null };
   };
   const grantListeners: ((record: RequestRecord) => Promise<void>)[] = [];
-  /** Tells the listeners a tab grant opened or a member allowed it, so the machine gets the offer. */
+  /** Tells the listeners a tab grant opened, was allowed or was closed, so the machine shows or withdraws the offer. */
   const notifyGrant = async (row: RequestRow) => {
     if (row.kind !== "browser_grant") {
       return;
@@ -1602,26 +1602,12 @@ export const createRequestsService = ({
       grantEpoch: input.grantEpoch,
       granted: true,
     });
+    const pending = sql`exists (select 1 from ${runRequests} where ${runRequests.id} = ${input.requestId} and ${runRequests.workspaceId} = ${input.workspaceId} and ${runRequests.kind} = 'browser_grant' and ${runRequests.status} = 'pending' and ${runRequests.answeredBy} is not null)`;
     let closed: RequestRow | undefined;
+    // The state takes the epoch first; the request closes only if it did, so
+    // a grant is never answered without the state that fences its calls.
     await atomic(
       [
-        db
-          .update(runRequests)
-          .set({
-            answer: answered,
-            answeredAt: clock.now().toISOString(),
-            status: "answered",
-          })
-          .where(
-            and(
-              eq(runRequests.id, input.requestId),
-              eq(runRequests.workspaceId, input.workspaceId),
-              eq(runRequests.kind, "browser_grant"),
-              eq(runRequests.status, "pending"),
-              isNotNull(runRequests.answeredBy)
-            )
-          )
-          .returning(),
         db
           .update(browserStates)
           .set({
@@ -1636,12 +1622,30 @@ export const createRequestsService = ({
               eq(browserStates.workspaceId, input.workspaceId),
               eq(browserStates.profileId, input.profileId),
               sql`${browserStates.grantEpoch} < ${input.grantEpoch}`,
-              sql`exists (select 1 from ${runRequests} where ${runRequests.id} = ${input.requestId} and ${runRequests.status} = 'answered' and ${runRequests.answer} = ${answered})`
+              pending
             )
           ),
+        db
+          .update(runRequests)
+          .set({
+            answer: answered,
+            answeredAt: clock.now().toISOString(),
+            status: "answered",
+          })
+          .where(
+            and(
+              eq(runRequests.id, input.requestId),
+              eq(runRequests.workspaceId, input.workspaceId),
+              eq(runRequests.kind, "browser_grant"),
+              eq(runRequests.status, "pending"),
+              isNotNull(runRequests.answeredBy),
+              sql`exists (select 1 from ${browserStates} where ${browserStates.id} = ${input.stateId} and ${browserStates.grantEpoch} = ${input.grantEpoch} and ${browserStates.claimRunId} = ${runRequests.runId})`
+            )
+          )
+          .returning(),
       ],
       (results) => {
-        closed = (results[0] as RequestRow[] | undefined)?.[0];
+        closed = (results[1] as RequestRow[] | undefined)?.[0];
       }
     );
     if (!closed) {
@@ -1757,6 +1761,7 @@ export const createRequestsService = ({
       },
       principal.userId
     );
+    await notifyGrant(closed);
     await resume(closed);
     // The mail release ran inside `announce`, so a failure is stored by now.
     return {
@@ -1901,7 +1906,8 @@ export const createRequestsService = ({
               .where(
                 await visibleSessions(db, principal, clock.now().toISOString())
               )
-          )
+          ),
+          routedToMember(principal.userId, clock.now().toISOString())
         )
       )
       .returning();
@@ -1909,6 +1915,8 @@ export const createRequestsService = ({
       throw new ServiceError("conflict", "Already answered");
     }
     await announce(closed, "request.cancelled", {}, principal.userId);
+    // A tab grant nobody will finish is withdrawn from the extension's popup.
+    await notifyGrant(closed);
     await resume(closed);
   };
   /**

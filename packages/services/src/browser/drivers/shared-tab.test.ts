@@ -6,7 +6,7 @@ import { createBrowserStateStore } from "../browser-state.ts";
 import { fixture, input } from "../browser-state-fixture.ts";
 import { createSharedTabDriver, navigationAllowed } from "./shared-tab.ts";
 
-const setup = async () => {
+const setup = async (lost = false) => {
   const deps = fixture();
   const { db, clock } = deps;
   const states = createBrowserStateStore(deps);
@@ -67,7 +67,9 @@ const setup = async () => {
         calls.push(`execute:${bound.profileId}`);
         return Promise.resolve({
           newOrigins: [],
-          outcome: { ok: true, tabs: [] },
+          outcome: lost
+            ? { code: "session_lost", message: "gone", ok: false }
+            : { ok: true, tabs: [] },
         } as never);
       },
       open: (bound) => {
@@ -158,4 +160,12 @@ test("release ends the grant, so the next call needs a new one", async () => {
   const [row] = await db.select().from(browserStates);
   expect(row).toMatchObject({ grantEpoch: 0, grantedByUserId: null });
   expect(await driver.open(scope)).toMatchObject({ code: "offline" });
+});
+
+test("a grant the machine lost is ended on the server, so the gate asks again", async () => {
+  const { db, driver, scope } = await setup(true);
+  const result = await driver.execute(scope, command("browser_tabs"));
+  expect(result.outcome).toMatchObject({ code: "session_lost" });
+  const [row] = await db.select().from(browserStates);
+  expect(row).toMatchObject({ grantEpoch: 0, grantedByUserId: null });
 });

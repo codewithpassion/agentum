@@ -86,6 +86,7 @@ export class MachineRelay extends DurableObject<Env> {
     this.#core = createMachineRelayCore<WebSocket>({
       background: (work) => this.ctx.waitUntil(work),
       browserEvent: services.browserGrants.onMachineEvent,
+      browserOffline: services.browserGrants.machineOffline,
       heartbeatAt: (socket) =>
         this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? null,
       machines: services.machines,

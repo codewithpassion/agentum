@@ -192,8 +192,15 @@ const buildCore = (store: RelayStorage = storage, statusChanged?: () => void) =>
     background: (work) => {
       background.push(work);
     },
-    browserEvent: (who, event) => {
+    browserEvent: async (who, event) => {
+      // A slow D1 write: a later event must still wait for this one.
+      await new Promise((resolve) => {
+        setTimeout(resolve, event.kind === "granted" ? 5 : 0);
+      });
       browserEvents.push({ event, machineId: who.machineId });
+    },
+    browserOffline: (who) => {
+      browserEvents.push({ event: "offline", machineId: who.machineId });
       return Promise.resolve();
     },
     heartbeatAt: (socket) => heartbeats.get(socket) ?? null,
@@ -1753,4 +1760,39 @@ test("a shared-tab event from the current connection reaches the grants, and one
   expect(browserEvents).toHaveLength(1);
   await core.message(replacement, JSON.stringify(ended));
   expect(browserEvents).toHaveLength(2);
+});
+
+test("shared-tab events apply in arrival order, and the last connection closing ends the grants", async () => {
+  const { identity, socket } = await connectOnline();
+  const granted = {
+    conversation_id: "c1",
+    grant_epoch: 7,
+    kind: "granted",
+    origin: "https://example.com",
+    profile_id: "p1",
+    request_id: "r1",
+  };
+  const ended = {
+    conversation_id: "c1",
+    grant_epoch: 7,
+    kind: "grant_ended",
+    profile_id: "p1",
+    reason: "stop",
+  };
+  await Promise.all([
+    core.message(
+      socket,
+      JSON.stringify({ event: granted, type: "browser_event" })
+    ),
+    core.message(
+      socket,
+      JSON.stringify({ event: ended, type: "browser_event" })
+    ),
+  ]);
+  expect(browserEvents.map((entry) => entry.event)).toEqual([granted, ended]);
+  await hangUp(socket);
+  expect(browserEvents.at(-1)).toEqual({
+    event: "offline",
+    machineId: identity.machineId,
+  });
 });

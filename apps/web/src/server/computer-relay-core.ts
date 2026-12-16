@@ -373,6 +373,8 @@ export interface ComputerRelayDeps<S extends RelaySocket = RelaySocket> {
   background: (work: Promise<unknown>) => void;
   /** A shared-tab grant started or ended in the machine's Chrome. */
   browserEvent?: (who: MachinePrincipal, event: BrowserEvent) => Promise<void>;
+  /** The machine's last connection closed: its shared-tab grants end. */
+  browserOffline?: (who: MachinePrincipal) => Promise<void>;
   /** When the platform last answered a heartbeat for the socket, in epoch milliseconds. */
   heartbeatAt: (socket: S) => number | null;
   machines: Pick<MachinesService, "markComputerOffline" | "markComputerOnline">;
@@ -401,6 +403,7 @@ const logFailure = (what: string, error: unknown) => {
 export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
   background,
   browserEvent,
+  browserOffline,
   heartbeatAt,
   machines,
   newId = () => crypto.randomUUID(),
@@ -1009,8 +1012,19 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     currentLease(at);
   };
 
+  /**
+   * Browser events run one at a time, in the order they arrived. Each waits
+   * on D1, and the object takes the next message meanwhile, so without this a
+   * Stop pressed right after Grant could be applied before the grant.
+   */
+  let browserEvents: Promise<void> = Promise.resolve();
+  const onBrowserEvent = (socket: S, event: BrowserEvent): Promise<void> => {
+    const next = browserEvents.then(() => applyBrowserEvent(socket, event));
+    browserEvents = next.catch(() => undefined);
+    return next;
+  };
   /** Only the current connection speaks for the machine's Chrome. */
-  const onBrowserEvent = async (socket: S, event: BrowserEvent) => {
+  const applyBrowserEvent = async (socket: S, event: BrowserEvent) => {
     await load();
     const attachment = socket.deserializeAttachment();
     if (
@@ -1104,6 +1118,11 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     // It was alive until this moment, so "last seen" is now.
     await noteSeen(now());
     await markOffline(who);
+    try {
+      await browserOffline?.(who);
+    } catch (error) {
+      logFailure("ending the shared-tab grants", error);
+    }
   };
 
   /**

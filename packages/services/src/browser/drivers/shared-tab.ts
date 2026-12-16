@@ -93,6 +93,16 @@ export const createSharedTabDriver = ({
       )
     );
 
+  /**
+   * The machine lost the grant without telling the server (a restart, or a
+   * stop it could not report). Ending it here lets the gate ask for a new one.
+   */
+  const revokeIfLost = async (scope: DriverScope, outcome: object) => {
+    if ("code" in outcome && outcome.code === "session_lost") {
+      await revoke(scope);
+    }
+  };
+
   return {
     backend: "shared_tab",
     capabilities: async (scope) => {
@@ -128,13 +138,21 @@ export const createSharedTabDriver = ({
         return { newOrigins: [], outcome: outsideOrigins };
       }
       const bound = host ? await resolve(scope) : null;
-      return bound && host
-        ? host.execute(bound, command)
-        : { newOrigins: [], outcome: noGrant };
+      if (!(bound && host)) {
+        return { newOrigins: [], outcome: noGrant };
+      }
+      const result = await host.execute(bound, command);
+      await revokeIfLost(scope, result.outcome);
+      return result;
     },
     open: async (scope) => {
       const bound = host ? await resolve(scope) : null;
-      return bound && host ? host.open(bound) : noGrant;
+      if (!(bound && host)) {
+        return noGrant;
+      }
+      const opened = await host.open(bound);
+      await revokeIfLost(scope, opened);
+      return opened;
     },
     release: async (scope) => {
       const bound = await resolve(scope);

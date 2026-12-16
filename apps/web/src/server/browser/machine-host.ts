@@ -5,6 +5,7 @@ import type {
 } from "@repo/browser-engine";
 import {
   BROWSER_TOOL_NAMES,
+  type BrowserError,
   browserErrorSchema,
   browserResultSchemas,
 } from "@repo/protocol/browser";
@@ -40,6 +41,22 @@ export function envelope(
     run_id: scope.runId,
   };
 }
+/** The machine refused an operation. `code` is the daemon's fault code, or null for the relay's own refusal. */
+export class RelayFault extends Error {
+  readonly code: string | null;
+  constructor(code: string | null) {
+    super("Browser relay unavailable");
+    this.code = code;
+  }
+}
+/** The machine has no grant at that epoch any more: the shared tab ended without the server hearing of it. */
+const grantLost = (error: unknown): boolean =>
+  error instanceof RelayFault && error.code === "grant_missing";
+const GRANT_LOST: BrowserError = {
+  code: "session_lost",
+  message: "The shared tab grant ended. The next call asks for a new one.",
+  ok: false,
+};
 export const send = async (
   env: Env,
   machineId: string | null,
@@ -47,7 +64,7 @@ export const send = async (
 ) => {
   const response = await relay(env, machineId).browserRequest(message);
   if (!response.ok) {
-    throw new Error("Browser relay unavailable");
+    throw new RelayFault(response.code);
   }
   return JSON.parse(response.resultJson) as unknown;
 };
@@ -169,7 +186,10 @@ export function relayHost(
           newOrigins: result.new_origins,
           outcome: check(),
         } as EngineResult;
-      } catch {
+      } catch (error) {
+        if (grantLost(error)) {
+          return { newOrigins: [], outcome: GRANT_LOST };
+        }
         return {
           newOrigins: [],
           outcome: {
@@ -192,7 +212,10 @@ export function relayHost(
             },
           })
         );
-      } catch {
+      } catch (error) {
+        if (grantLost(error)) {
+          return GRANT_LOST;
+        }
         return {
           code: "offline",
           message:

@@ -373,6 +373,29 @@ export const createBrowserGrants = ({
     }
   };
 
+  /**
+   * The machine's last connection closed. Its grants live in the daemon's
+   * memory and the person can't see the agent act, so they end here; a call
+   * after the machine is back asks for a new grant.
+   */
+  const machineOffline = async (machine: MachineCaller): Promise<void> => {
+    try {
+      await revokeSharedTabGrants(
+        db,
+        clock,
+        and(
+          eq(browserStates.workspaceId, machine.workspaceId),
+          eq(browserStates.machineId, machine.machineId)
+        )
+      );
+    } catch (error) {
+      console.error(
+        "Ending shared-tab grants of an offline machine failed",
+        error
+      );
+    }
+  };
+
   /** Ends the shared-tab grants a list of runs hold, and tells their machines. */
   const revokeForRuns = async (
     workspaceId: string,
@@ -421,7 +444,7 @@ export const createBrowserGrants = ({
     }
   };
 
-  return { granted, offer, onEvent, onMachineEvent };
+  return { granted, machineOffline, offer, onEvent, onMachineEvent };
 };
 
 export type BrowserGrants = ReturnType<typeof createBrowserGrants>;

@@ -371,6 +371,10 @@ test("browser approvals in a granted conversation go only to the granting member
       via: "web",
     })
   ).rejects.toBeDefined();
+  await expect(
+    requests.cancel(member("u2"), approval.id)
+  ).rejects.toBeDefined();
+  expect((await request(approval.id))?.status).toBe("pending");
   // Once the grant ends, any member may answer again.
   await db.update(browserStates).set({ grantEpoch: 0 });
   expect(await pendingFor("u2")).toContain(approval.id);

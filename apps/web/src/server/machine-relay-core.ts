@@ -30,6 +30,7 @@ export const DAEMON_TAG = "daemon";
 export interface MachineRelayCoreDeps<S extends RelaySocket> {
   background: ComputerRelayDeps<S>["background"];
   browserEvent?: ComputerRelayDeps<S>["browserEvent"];
+  browserOffline?: ComputerRelayDeps<S>["browserOffline"];
   heartbeatAt: ComputerRelayDeps<S>["heartbeatAt"];
   machines: RelayCoreDeps["machines"] & ComputerRelayDeps<S>["machines"];
   newId?: ComputerRelayDeps<S>["newId"];
@@ -56,6 +57,7 @@ export const createMachineRelayCore = <S extends RelaySocket>({
   storage,
   tagsOf,
   browserEvent,
+  browserOffline,
 }: MachineRelayCoreDeps<S>) => {
   // The object has one alarm. Each core arms and clears its own through a view.
   const alarms = createAlarmMux({
@@ -76,6 +78,7 @@ export const createMachineRelayCore = <S extends RelaySocket>({
   const computer = createComputerRelayCore<S>({
     background,
     browserEvent,
+    browserOffline,
     heartbeatAt,
     machines,
     newId,
