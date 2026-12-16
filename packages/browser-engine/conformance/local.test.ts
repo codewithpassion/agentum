@@ -19,6 +19,11 @@ function launch() {
       "--headless=new",
       "--no-sandbox",
       "--site-per-process",
+      "--password-store=basic",
+      "--disable-component-extensions-with-background-pages",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--no-proxy-server",
       "--disable-background-networking",
       "--disable-popup-blocking",
       "--remote-debugging-pipe",
@@ -84,7 +89,7 @@ function launch() {
   };
   return {
     async dispose() {
-      child.kill();
+      await transport.send("Browser.close").catch(() => child.kill());
       await child.exited;
       await done;
       await globalThis.Bun.$`rm -rf ${profile}`.quiet();

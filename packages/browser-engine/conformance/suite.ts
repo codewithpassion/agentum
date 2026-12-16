@@ -33,7 +33,7 @@ export async function runConformance(launch: Launch) {
   let restoring = false;
   const hits: string[] = [];
   const server = globalThis.Bun.serve({
-    fetch(request) {
+    fetch(request): Response {
       const path = new URL(request.url).pathname;
       hits.push(path);
       if (path === "/redirect") {
