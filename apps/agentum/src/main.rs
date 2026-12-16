@@ -175,6 +175,18 @@ async fn execute(cli: Cli, environment_code: Option<&str>) -> Result<()> {
             agentum::computer::browser::setup(&Paths::discover(system)).await?
         }
         Command::Version => println!("{}", agentum::VERSION),
+        Command::BrowserPair => {
+            let (paths, name) = select(cli.instance.as_deref())?;
+            let code = agentum::computer::browser::shared::pair(&paths, &name)?;
+            println!("Pairing code: {code}");
+            println!("Type it into the Agentum extension popup in Chrome within 5 minutes.");
+        }
+        Command::NativeHost { origin, .. } => {
+            let name = cli
+                .instance
+                .ok_or_else(|| Error::new(2, "native-host needs --instance"))?;
+            agentum::computer::browser::native::run(&name, &origin).await?
+        }
         Command::Enroll(mut args) => {
             args.name = args.name.or(cli.instance.clone());
             if args.replace {

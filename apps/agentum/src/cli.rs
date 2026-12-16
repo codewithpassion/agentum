@@ -65,6 +65,21 @@ pub enum Command {
     #[command(after_help = "Example: agentum version")]
     /// Print the client version
     Version,
+    #[command(after_help = "Example: agentum browser-pair --instance office")]
+    /// Pair the Agentum Chrome extension with this machine
+    BrowserPair,
+    /// Chrome starts this to reach the daemon for the shared tab
+    #[command(
+        hide = true,
+        after_help = "Example: agentum native-host --instance office chrome-extension://<id>/"
+    )]
+    NativeHost {
+        /// The calling extension's origin, from Chrome
+        origin: String,
+        /// Further arguments from Chrome, ignored
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        rest: Vec<String>,
+    },
 }
 #[derive(Debug, Args)]
 pub struct EnrollArgs {
@@ -171,10 +186,10 @@ pub enum ServiceCommand {
 #[derive(Debug, Default, Args)]
 #[command(next_help_heading = "Computer options")]
 pub struct ComputerArgs {
-    /// Enable conversation-private Chromium (Linux, after agentum setup)
-    #[arg(long,value_parser=["private"])]
+    /// Enable browser modes: private (Chromium per conversation, Linux, after agentum setup), shared-tab (a tab in your Google Chrome, Linux and macOS), or private,shared-tab
+    #[arg(long,value_parser=crate::computer::browser::parse_modes)]
     pub allow_browser: Option<String>,
-    /// Limit private Chromium to this HTTP(S) origin (repeatable)
+    /// Limit the browser to this HTTP(S) origin (repeatable)
     #[arg(long,value_parser=crate::computer::browser::origin)]
     pub browser_origin: Vec<String>,
     /// Set the computer working directory

@@ -1,6 +1,8 @@
 //! The daemon owns private profiles, even when a different uid runs computer commands.
+pub mod native;
 mod process;
 mod setup;
+pub mod shared;
 use super::{Fault, OpResult, Reply, Shutdown, encode_reply};
 use crate::instance::{ComputerConfig, Paths, atomic_write, private_dir};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -48,14 +50,27 @@ fn safe_id(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
 }
+/// Which of private and shared-tab mode `--allow-browser` turns on.
+pub fn modes(config: &ComputerConfig) -> (bool, bool) {
+    let list = config.allow_browser.as_deref().unwrap_or_default();
+    let on = |mode| list.split(',').any(|m| m == mode);
+    (on("private"), on("shared-tab"))
+}
+/// `private`, `shared-tab` or both, comma separated, stored in that order.
+pub fn parse_modes(s: &str) -> Result<String, String> {
+    let list: Vec<&str> = s.split(',').map(str::trim).collect();
+    if list.is_empty() || list.iter().any(|m| !["private", "shared-tab"].contains(m)) {
+        return Err("use private, shared-tab or private,shared-tab".into());
+    }
+    Ok(["private", "shared-tab"]
+        .into_iter()
+        .filter(|m| list.contains(m))
+        .collect::<Vec<_>>()
+        .join(","))
+}
 /// Private mode needs the owner's origin list. Without one it stays off.
 fn configured(config: &ComputerConfig) -> bool {
-    config.allow_browser.as_deref() == Some("private")
-        && !config.browser_origin.is_empty()
-        && config
-            .browser_origin
-            .iter()
-            .all(|o| origin(o).as_ref() == Ok(o))
+    modes(config).0 && shared::owner(config).is_some()
 }
 fn separate(daemon: u32, agent: Option<u32>) -> bool {
     agent.is_some_and(|uid| uid != daemon)
@@ -571,6 +586,19 @@ mod tests {
         assert!(!configured(&open));
         open.browser_origin = vec!["https://example.org/path".into()];
         assert!(!configured(&open));
+        assert_eq!(
+            parse_modes("shared-tab,private").unwrap(),
+            "private,shared-tab"
+        );
+        assert_eq!(parse_modes("shared-tab").unwrap(), "shared-tab");
+        assert!(parse_modes("public").is_err());
+        let mut both = cfg.clone();
+        both.allow_browser = Some("private,shared-tab".into());
+        assert_eq!(modes(&both), (true, true));
+        assert!(configured(&both));
+        both.allow_browser = Some("shared-tab".into());
+        assert_eq!(modes(&both), (false, true));
+        assert!(!configured(&both));
         assert!(separate(100, Some(101)));
         assert!(!separate(100, None));
         assert!(!separate(100, Some(100)));

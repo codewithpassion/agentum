@@ -11,6 +11,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "serd
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = { version = "0.3", features = ["sink"] }
 hex = "0.4"
+hmac = "0.12"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 nix = { version = "0.30", features = ["fs", "process", "signal", "user", "hostname"] }
 notify = "8"

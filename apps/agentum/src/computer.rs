@@ -406,6 +406,8 @@ struct Computer {
     capabilities: OnceLock<ComputerCapabilities>,
     worker: OnceLock<worker::Worker>,
     browser: OnceLock<browser::Host>,
+    shared: OnceLock<Arc<browser::shared::Shared>>,
+    relay: tokio::sync::watch::Sender<Option<Reply>>,
 }
 pub fn role(paths: &Paths, name: &str, config: &Config) -> Arc<dyn Role> {
     Arc::new(Computer {
@@ -424,6 +426,8 @@ pub fn role(paths: &Paths, name: &str, config: &Config) -> Arc<dyn Role> {
         capabilities: OnceLock::new(),
         worker: OnceLock::new(),
         browser: OnceLock::new(),
+        shared: OnceLock::new(),
+        relay: tokio::sync::watch::channel(None).0,
     })
 }
 #[async_trait]
@@ -442,9 +446,17 @@ impl Role for Computer {
                 &self.name,
             )?;
         }
-        if cfg!(target_os = "linux")
-            && self.config.computer.allow_browser.as_deref() == Some("private")
-        {
+        let (private, shared) = browser::modes(&self.config.computer);
+        if cfg!(any(target_os = "linux", target_os = "macos")) && shared {
+            match browser::shared::start(&self.paths, &self.name, &self.config.computer) {
+                Ok((host, events)) => {
+                    tokio::spawn(browser::shared::forward(events, self.relay.subscribe()));
+                    let _ = self.shared.set(host);
+                }
+                Err(fault) => tracing::warn!(reason = %fault.message, "Shared tab disabled"),
+            }
+        }
+        if cfg!(target_os = "linux") && private {
             match browser::Host::start(self) {
                 Ok(host) => {
                     let _ = self.browser.set(host);
@@ -550,8 +562,13 @@ impl Role for Computer {
             capabilities,
         ))
         .expect("encode hello");
+        let shared = self.shared.get().is_some();
         if let Some(host) = self.browser.get() {
             value["capabilities"]["browser"] = host.capability.clone();
+            value["capabilities"]["browser"]["shared_tab"] = json!(shared);
+        } else if shared {
+            value["capabilities"]["browser"] =
+                json!({"version":1,"private":false,"shared_tab":true,"separate_uid":false});
         }
         value
     }
@@ -561,7 +578,12 @@ impl Role for Computer {
             .is_some_and(|op| op.starts_with("browser_"))
             || frame.get("browser_profile").is_some()
         {
-            if let Some(host) = self.browser.get() {
+            if let Some(shared) = self.shared.get()
+                && frame.get("browser_profile").is_none()
+                && (self.browser.get().is_none() || shared.owns(&frame))
+            {
+                shared.frame(frame, reply)
+            } else if let Some(host) = self.browser.get() {
                 host.frame(frame, reply)
             } else {
                 browser::refuse(&frame, reply)
@@ -613,7 +635,15 @@ impl Role for Computer {
         });
         Ok(())
     }
+    fn on_connect(&self, reply: Reply) {
+        self.relay.send_replace(Some(reply));
+    }
     async fn shutdown(&self, reason: Shutdown) {
+        if let Some(shared) = self.shared.get()
+            && matches!(reason, Shutdown::Stopped | Shutdown::Revoked)
+        {
+            shared.stop();
+        }
         if let Some(host) = self.browser.get() {
             host.stop(reason).await;
         }
