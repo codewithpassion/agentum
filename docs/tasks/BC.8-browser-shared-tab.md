@@ -3,9 +3,9 @@ id: BC.8
 title: "Shared Chrome tab: extension, native host, grant handshake"
 milestone: BC
 size: L
-status: todo
+status: in_progress
 depends_on: [BC.7]
-branch: null
+branch: task/BC.8-browser-shared-tab
 lane: daemon
 executor: claude
 ---
@@ -18,7 +18,11 @@ Spec: `docs/v4/browser-control.md`, section "Shared tab on a machine" in full, "
 - Server: `browser_grant` requests opened by the gate (BC.3), pushed over the relay, completed with the grant epoch and granting member; grant ends at run end, Stop, detach, tab replacement, disallowed navigation or lost heartbeat; answers routed only to the granting member. `new_tab`/`close_tab` answer `unsupported`; popups unattached and reported in capabilities; download blocking at the Response stage and `a[download]` refusal.
 - The shared-tab driver in the browser service registry (its stub file from BC.1, plus its line in `apps/web/src/server/browser/hosts.ts`).
 
+- From the BC.7 review (spec requirements): accept hand back of a browser takeover only from the member holding the lease; pin the downloaded Chromium archive to a SHA-256 per revision and refuse a mismatch; re-validate owner origins read from the config file; stop the private Chromium processes when the daemon is replaced.
+- From BC.3: route `browser_grant` answers and approvals touching a shared tab only to the granting member, and make a call that waited for a grant usable once the extension reports the new grant epoch.
+
 ## Check
 `cargo test`: pairing, replay, uid check, chunking, lost heartbeat. `scripts/e2e/browser-extension.ts` with Chrome for Testing and a throwaway profile: sign-in reuse on a fixture, the two-step grant with code, Stop, origin change ends the grant, popups unattached, approvals routed to the granting member (record as not run what needs a live deployment). `bun run check`, `bun run test`, `bun run build`.
 
 ## Log
+- 17 Dec 2026: dispatched (Opus)

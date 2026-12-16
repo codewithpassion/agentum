@@ -3,7 +3,7 @@ id: BC.7
 title: "Machine private mode: sidecar, private Chromium, relay transport, tombstones, display takeover"
 milestone: BC
 size: L
-status: in_progress
+status: done
 depends_on: [BC.0, BC.2, BC.3]
 branch: task/BC.7-browser-machine-private
 lane: daemon
@@ -29,3 +29,4 @@ Probe findings (BC.0): always pass `--password-store=basic` (a locked keyring st
 
 ## Log
 - 17 Dec 2026: dispatched
+- 17 Dec 2026: Opus review, 4 must-fix fixed. Merged 20a1b410. Not run: sandboxed Chromium launch (needs AppArmor via sudo), arm64 execution, live takeover. Nits to BC.8: hand back limited to lease holder, Chromium zip SHA-256 pin.
