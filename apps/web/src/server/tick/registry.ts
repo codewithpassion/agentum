@@ -2,11 +2,14 @@
 // `runTick` with every registered job. Each lane registers its jobs from its
 // own file (tick/runtime.ts, tick/access.ts, tick/automation.ts) and
 // tick/jobs.ts lists them, so lanes never edit the same file.
+import type { QueueTombstone } from "@repo/services/browser/browser-state";
 import type { Clock } from "@repo/services/runs/types";
 import type { Services } from "../compose.ts";
 
 export interface TickDeps {
   clock: Clock;
+  /** BC.7 delivers private browser ends through MachineRelay. */
+  queueBrowserTombstone?: QueueTombstone;
   services: Services;
 }
 

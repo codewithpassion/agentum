@@ -4,6 +4,7 @@
 // "/", so that would apply to every request.
 import { getAuth } from "@clerk/hono";
 import { Hono } from "hono";
+import { captureRoutes } from "./captures.ts";
 import { desktopRoutes } from "./desktop.ts";
 import { filesRoutes } from "./files.ts";
 import type { AppEnv } from "./groups.ts";
@@ -17,6 +18,10 @@ import { uploadRoutes } from "./uploads.ts";
 
 export const runtimeRoutes = new Hono<AppEnv>();
 
+runtimeRoutes.route(
+  "/api/browser/captures",
+  captureRoutes({ session: (c) => getAuth(c) })
+);
 runtimeRoutes.route("/api/machines", machineRoutes());
 runtimeRoutes.route(
   "/api/machines/:id/desktop",
