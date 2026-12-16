@@ -54,12 +54,44 @@ export interface BrowserConversationStatus {
   lastCallAt: string;
 }
 
+/** A browser call's answer: the tool's result or a stable error, plus the screenshot the agent sees. */
+export interface BrowserCallResult<Name extends BrowserToolName> {
+  /** `browser_screenshot` only: the PNG, also stored behind the outcome's capture handle. */
+  image?: { bytes: Uint8Array; mimeType: "image/png" };
+  outcome: BrowserOutcome<Name>;
+}
+
+/** A browser takeover's target, as `takeoverDisplaySchema` stores it. */
+export interface BrowserTakeoverTarget {
+  backend: BrowserBackend;
+  conversationId: string;
+}
+
+/**
+ * Browser takeover (spec "Human handoff"), called by the takeover lease and
+ * the takeover service. Only Browser Run has a takeover here; other backends
+ * refuse with a conflict.
+ */
+export interface BrowserTakeovers {
+  /** A member claimed the pending request: opens or restores the browser and binds the claim. Throws a conflict when it can't. */
+  claim: (target: BrowserTakeoverTarget, userId: string) => Promise<void>;
+  /** The member who holds the claim, or null. Hand back is accepted only from them. */
+  claimant: (target: BrowserTakeoverTarget) => Promise<string | null>;
+  /** Hand back, cancel or expiry: saves, closes the session, rotates the generation, records the login user. Idempotent. */
+  handBack: (target: BrowserTakeoverTarget) => Promise<void>;
+  /** The Live View link for the claimant only; a ForbiddenError for anyone else. */
+  liveView: (
+    principal: Principal,
+    target: BrowserTakeoverTarget
+  ) => Promise<{ expiresAt: string; url: string }>;
+}
+
 export interface BrowserSessions {
   /** One browser tool call from a run. Answers the tool's result or a stable error code. */
   call: <Name extends BrowserToolName>(
     principal: Principal,
     call: { input: BrowserToolInput<Name>; tool: Name }
-  ) => Promise<BrowserOutcome<Name>>;
+  ) => Promise<BrowserCallResult<Name>>;
   /**
    * Ends a conversation's browsers and deletes their saved state at once.
    * Called by the sessions service when a conversation is archived; must not
@@ -84,8 +116,19 @@ export interface BrowserSessions {
     principal: Principal,
     conversationId: string
   ) => Promise<BrowserConversationStatus | null>;
+  /** Browser takeover through Live View. */
+  takeovers: BrowserTakeovers;
   /** The tick job: finishes run ends a listener missed. Sweeps run in the state store and captures. */
   tick: () => Promise<void>;
+  /**
+   * Whether an approval, tab grant or takeover of the conversation is
+   * pending. The Browser Run object keeps the session past the idle deadline
+   * while it is, for at most 30 minutes after the last call.
+   */
+  waitsPending: (key: {
+    conversationId: string;
+    workspaceId: string;
+  }) => Promise<boolean>;
 }
 
 export const createBrowserSessions = (
@@ -97,14 +140,19 @@ export const createBrowserSessions = (
     clock: deps.clock,
     db: deps.db,
     events: deps.events,
-    host: deps.hosts[backend],
+    ...(backend === "browser_run"
+      ? { browserRun: deps.hosts.browser_run }
+      : {}),
+    host: backend === "browser_run" ? undefined : deps.hosts[backend],
     objects: deps.objects,
     states: deps.states,
   }));
   return {
     // BC.5: checks, pinning, the driver call and audit.
     call: <Name extends BrowserToolName>() =>
-      Promise.resolve(unsupported("BC.5") as BrowserOutcome<Name>),
+      Promise.resolve({
+        outcome: unsupported("BC.5") as BrowserOutcome<Name>,
+      }),
     drivers,
     // BC.5: ends the browsers and forgets their state. A no-op until then, so archiving never fails on it.
     endConversation: () => Promise.resolve(),
@@ -114,7 +162,16 @@ export const createBrowserSessions = (
     onEvent: () => Promise.resolve(),
     // BC.5: the capability line. No conversation has a browser state until then.
     status: () => Promise.resolve(null),
+    takeovers: {
+      claim: () =>
+        Promise.reject(new NotImplementedError("Browser takeover", "BC.5")),
+      claimant: () => Promise.resolve(null),
+      handBack: () => Promise.resolve(),
+      liveView: () =>
+        Promise.reject(new NotImplementedError("Browser takeover", "BC.5")),
+    },
     // BC.5: compares live claims with durable run status.
     tick: () => Promise.resolve(),
+    waitsPending: () => Promise.resolve(false),
   };
 };

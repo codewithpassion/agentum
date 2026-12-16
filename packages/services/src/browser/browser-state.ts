@@ -115,6 +115,16 @@ export interface BrowserStateStore {
   origins: (row: BrowserStateRow) => Promise<string[]>;
   /** Rewraps current and previous data keys and `origins_enc` when the previous key wrapped them. */
   rewrap: (row: BrowserStateRow) => Promise<void>;
+  /**
+   * A takeover hand back or a lost controller: a new random generation, so a
+   * stale writer is fenced and refs die, keeping every committed version.
+   * `loginUserId` records the member who took over. Answers the new row, or
+   * null when the row moved on (another rotation, Forget, expiry).
+   */
+  rotate: (
+    row: BrowserStateRow,
+    input?: { loginUserId?: string }
+  ) => Promise<BrowserStateRow | null>;
   /** Inserts a pending version, puts the object, then promotes if the generation is unchanged. */
   save: (
     row: BrowserStateRow,
@@ -167,6 +177,9 @@ const live = (row: BrowserStateRow, now: string) =>
     eq(states.generation, row.generation),
     gt(states.expiresAt, now)
   );
+
+const randomGeneration = () =>
+  1 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) % 2 ** 30);
 
 export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
   const { db, atomic, clock, objects, secretsKey } = deps;
@@ -323,8 +336,7 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
         ...touch,
         createdAt: timestamp,
         // Random, so a browser reopened after Forget never reuses the generation a stale writer holds.
-        generation:
-          1 + ((crypto.getRandomValues(new Uint32Array(1))[0] ?? 0) % 2 ** 30),
+        generation: randomGeneration(),
         id: crypto.randomUUID(),
       })
       .onConflictDoUpdate({
@@ -569,6 +581,18 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
       return row ? decodeOrigins(row) : [];
     },
     rewrap,
+    rotate: async (row, input) => {
+      const [rotated] = await db
+        .update(states)
+        .set({
+          generation: randomGeneration(),
+          ...(input?.loginUserId ? { loginUserId: input.loginUserId } : {}),
+          updatedAt: now(),
+        })
+        .where(live(row, now()))
+        .returning();
+      return rotated ?? null;
+    },
     save,
     sweep,
   };

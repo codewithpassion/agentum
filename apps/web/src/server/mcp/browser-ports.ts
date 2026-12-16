@@ -43,7 +43,10 @@ export const createBrowserPorts = ({
 }): BrowserPort => {
   const { browser, browserSessions } = services;
   return {
-    call: (call) => guarded(() => browserSessions.call(principal, call)),
+    call: (call) =>
+      guarded(
+        async () => (await browserSessions.call(principal, call)).outcome
+      ),
     click: ({ selector }) =>
       settle(async () => ({
         snapshot: await browser.click(principal, selector),
