@@ -25,7 +25,7 @@ import {
 import { migrated } from "@repo/db/test-db";
 import { BROWSER_GATEABLE_TOOLS } from "@repo/protocol/browser";
 import type { GateRequest } from "@repo/protocol/browser-gate";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import {
   ARTIFACT_INSTRUCTIONS,
   HANDOFF_NO_WAIT,
@@ -796,6 +796,15 @@ beforeEach(async () => {
   });
   managed = buildManaged(BASE);
 });
+
+/** Turns the browser off the way the browser settings do; `agents.update` refuses it. */
+const browserOff = () =>
+  db
+    .update(agentRows)
+    .set({
+      runtimeConfig: sql`json_set(${agentRows.runtimeConfig}, '$.browser', json('false'))`,
+    })
+    .where(eq(agentRows.id, agentId));
 
 describe("dispatch", () => {
   test("marks the run offered and wakes its poller, without calling Anthropic", async () => {
@@ -3019,7 +3028,7 @@ describe("the agent's computer", () => {
 
   test("a takeover the agent cannot have becomes a text result, not a failed run", async () => {
     // No computer, and no browser a person could take over.
-    await agents.update(dom, agentId, { runtimeConfig: { browser: false } });
+    await browserOff();
     const { runId } = await callTool("request_human_takeover", {
       reason: "log in",
     });
@@ -3510,7 +3519,7 @@ describe("the browser gate", () => {
     expect(gateway.askKeysSent.at(-1)).toEqual(withBrowserAsks([]));
     expect(BROWSER_ASKS).toContain("harbourmaster/browser_navigate");
 
-    await agents.update(dom, agentId, { runtimeConfig: { browser: false } });
+    await browserOff();
     await finishRun();
 
     expect(gateway.askKeysSent.at(-1)).toEqual([]);
@@ -3644,9 +3653,7 @@ describe("the browser gate", () => {
 
   test("an agent whose browser allows takeover gets the takeover tool without a desktop", async () => {
     await finishRun();
-    await agents.update(dom, agentId, {
-      runtimeConfig: { browser: false },
-    });
+    await browserOff();
     await finishRun();
 
     expect(gateway.desktopsSent).toEqual([false, false]);
