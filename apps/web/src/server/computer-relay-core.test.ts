@@ -1676,3 +1676,43 @@ test("only a browser lease holder can address its display and hand-back clears b
   await answer(socket, idOf(clear), { ok: true });
   expect(await release).toBe(true);
 });
+test("a tombstone the computer refuses as invalid is dropped, so later opens still go through", async () => {
+  const socket = await dial(await enrolComputer());
+  await core.message(socket, browserHello());
+  await core.browser.request({
+    ...browserFields,
+    op: "browser_end",
+    payload: { reason: "expired" },
+  });
+  await settle();
+  await answerError(socket, idOf(lastOp(socket, "browser_end")), "bad_request");
+  await settle();
+  const opening = core.browser.request(browserOpen);
+  await settle();
+  expect(opFrames(socket, "browser_end")).toHaveLength(1);
+  await answer(socket, idOf(lastOp(socket, "browser_open")), {
+    resumed: false,
+  });
+  expect((await opening).ok).toBe(true);
+});
+test("a tombstone that fails in transit stays queued and blocks opens", async () => {
+  const socket = await dial(await enrolComputer());
+  await core.message(socket, browserHello());
+  await core.browser.request({
+    ...browserFields,
+    op: "browser_end",
+    payload: { reason: "expired" },
+  });
+  await settle();
+  await answerError(socket, idOf(lastOp(socket, "browser_end")), "op_failed");
+  await settle();
+  const opening = core.browser.request(browserOpen);
+  await settle();
+  expect(opFrames(socket, "browser_open")).toHaveLength(0);
+  await answer(socket, idOf(lastOp(socket, "browser_end")), { ended: true });
+  await settle();
+  await answer(socket, idOf(lastOp(socket, "browser_open")), {
+    resumed: false,
+  });
+  expect((await opening).ok).toBe(true);
+});

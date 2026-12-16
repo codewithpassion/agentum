@@ -48,6 +48,15 @@ fn safe_id(s: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
 }
+/// Private mode needs the owner's origin list. Without one it stays off.
+fn configured(config: &ComputerConfig) -> bool {
+    config.allow_browser.as_deref() == Some("private")
+        && !config.browser_origin.is_empty()
+        && config
+            .browser_origin
+            .iter()
+            .all(|o| origin(o).as_ref() == Ok(o))
+}
 fn separate(daemon: u32, agent: Option<u32>) -> bool {
     agent.is_some_and(|uid| uid != daemon)
 }
@@ -155,15 +164,20 @@ impl Manager {
             live.close().await
         }
     }
+    /// Fences the profile, closes it and deletes its folder. Once `ended` is
+    /// on disk the profile is refused for good, so a folder that will not go
+    /// is left to the next sweep instead of failing the end.
     async fn end(&mut self, id: &str) -> OpResult<()> {
         self.profiles.get_mut(id).ok_or_else(invalid)?.ended = true;
         self.persist()?;
         self.close(id).await;
         match fs::remove_dir_all(self.root.join(id)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                tracing::warn!(profile = id, "Private browser folder not deleted yet")
+            }
+            _ => {}
         }
+        Ok(())
     }
     async fn sweep(&mut self, at: i64, revoked: bool) -> OpResult<()> {
         let ids: Vec<_> = self
@@ -403,6 +417,12 @@ pub(super) struct Host {
 impl Host {
     pub fn start(computer: &super::Computer) -> OpResult<Self> {
         let config = computer.config.computer.clone();
+        if !configured(&config) {
+            return Err(Fault::new(
+                "browser_unavailable",
+                "Private browser needs at least one --browser-origin",
+            ));
+        }
         let root = computer.paths.state(&computer.name).join("browser");
         private_dir(&root).map_err(|_| failed())?;
         let chrome = process::binary(&computer.paths);
@@ -544,7 +564,13 @@ mod tests {
             cfg.browser_origin,
             ["https://example.com", "https://foo.org"]
         );
+        assert!(configured(&cfg));
         assert!(origin("https://example.org/secret").is_err());
+        let mut open = cfg.clone();
+        open.browser_origin.clear();
+        assert!(!configured(&open));
+        open.browser_origin = vec!["https://example.org/path".into()];
+        assert!(!configured(&open));
         assert!(separate(100, Some(101)));
         assert!(!separate(100, None));
         assert!(!separate(100, Some(100)));

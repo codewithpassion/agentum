@@ -66,7 +66,15 @@ export function browserRelay({
         ...item.frame,
         deadline_ms: now() + 30_000,
       });
-      if (!result.ok) {
+      // Rust refuses an end it can never accept as `bad_request`. Retrying it
+      // would block every later open on this machine, so drop it. Any other
+      // failure keeps it queued.
+      if (
+        !(
+          result.ok ||
+          (result.reason === "client_error" && result.code === "bad_request")
+        )
+      ) {
         return false;
       }
       if (item.next) {

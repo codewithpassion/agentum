@@ -449,8 +449,9 @@ impl Role for Computer {
                 Ok(host) => {
                     let _ = self.browser.set(host);
                 }
-                Err(_) => tracing::warn!(
-                    "Private browser disabled: setup or Chromium sandbox self-test failed"
+                Err(fault) => tracing::warn!(
+                    reason = %fault.message,
+                    "Private browser disabled: no origin list, setup missing or Chromium sandbox self-test failed"
                 ),
             }
         }
