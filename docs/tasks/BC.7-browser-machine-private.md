@@ -3,9 +3,9 @@ id: BC.7
 title: "Machine private mode: sidecar, private Chromium, relay transport, tombstones, display takeover"
 milestone: BC
 size: L
-status: todo
+status: in_progress
 depends_on: [BC.0, BC.2, BC.3]
-branch: null
+branch: task/BC.7-browser-machine-private
 lane: daemon
 executor: codex
 ---
@@ -28,3 +28,4 @@ Probe findings (BC.0): always pass `--password-store=basic` (a locked keyring st
 `cargo test` in `apps/agentum`: flags, profile paths, survival across run end, LRU cap, sweep, tombstones, uid classification, relay validation. Run private Chromium on this Linux host with the sidecar and the conformance suite; kill and relaunch restores a session cookie and two tabs. Unit test: reassigning the machine ends the old browser. `bun run check`, `bun run test`, `bun run build`.
 
 ## Log
+- 17 Dec 2026: dispatched

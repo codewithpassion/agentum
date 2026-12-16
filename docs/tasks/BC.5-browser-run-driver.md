@@ -3,9 +3,9 @@ id: BC.5
 title: "Browser Run driver: conversation Durable Object, browser service, MCP tools, Live View takeover"
 milestone: BC
 size: L
-status: todo
+status: in_progress
 depends_on: [BC.0, BC.2, BC.3, BC.4]
-branch: null
+branch: task/BC.5-browser-run-driver
 lane: browser-run
 executor: claude
 ---
@@ -24,7 +24,10 @@ Probe findings (BC.0): a Live View link gives full control while it lives, not a
 - Live View takeover: claim, `getLiveView(sessionId, {mode:"full", ...})`, shown only to the claiming member on an Agentum page, hand back closes the session and restores on the next call.
 - "Forget browser" and the capability line on the conversation; grant, takeover and approval items reach Needs you through `desk.railSources`.
 
+- From BC.3 (merged): wire the gate's session-loss voiding, the late-discovery request a page jump opens, and intent consumption at dispatch into the service. New agents get `browserNewDestinations: true` on create; `agents.update` keeps `browser*` keys a patch does not name instead of refusing the save, and still refuses changing them. Put the 30-second rule cache in `pi-run-gate.ts` back for non-browser tool keys (BC.3 removed it for every key; only browser keys skip it).
+
 ## Check
 Unit tests: idle close, heartbeat keeping control past 15 minutes of fake time, eviction recovery (uncontrolled, restore), crash at each save step, run end through the runs service, peer refusal. Run the conformance suite against a local Chromium through the Durable Object host wrapper. If `BROWSER` is reachable from `wrangler dev --remote`, run legacy flows and a two-tab form across two runs, a break and a modal; otherwise record that as not run. `bun run check`, `bun run test`, `bun run build`, client bundle grep for `drizzle`.
 
 ## Log
+- 17 Dec 2026: dispatched

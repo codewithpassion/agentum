@@ -3,7 +3,7 @@ id: BC.3
 title: "Browser gate contract on all runtimes, intents, ask keys, settings procedure"
 milestone: BC
 size: L
-status: in_progress
+status: done
 depends_on: [BC.1]
 branch: task/BC.3-browser-gate-settings
 lane: gate
@@ -30,3 +30,4 @@ Unit tests for: gate allow and wait, flagged and unflagged reply shapes, intents
 
 ## Log
 - 16 Dec 2026: dispatched
+- 17 Dec 2026: internal Opus review, 7 of 8 must-fix fixed. Merged 9e7bf0dd. Finding 8 (new-agent default) moved to BC.5. Follow-ups for BC.5: session loss, late-discovery request, intent consumption at dispatch; BC.8: grant answers to the granting member. Deploy server before the new Rust binary.
