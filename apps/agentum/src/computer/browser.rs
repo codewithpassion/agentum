@@ -158,6 +158,12 @@ impl Manager {
         )
         .map_err(|_| failed())
     }
+    /// Closes every live browser without ending its profile, so the next open
+    /// relaunches from the folder.
+    async fn close_live(&mut self) {
+        self.claims.retain(|id, _| !self.live.contains_key(id));
+        futures_util::future::join_all(self.live.drain().map(|(_, live)| live.close())).await;
+    }
     async fn close(&mut self, id: &str) {
         self.claims.remove(id);
         if let Some(live) = self.live.remove(id) {
@@ -409,6 +415,7 @@ fn victim<'a>(
 enum Message {
     Frame(Value, Reply),
     Stop(bool, oneshot::Sender<()>),
+    Close(oneshot::Sender<()>),
 }
 pub(super) struct Host {
     tx: mpsc::Sender<Message>,
@@ -502,6 +509,10 @@ impl Host {
                             let _=audit.record(json!({"op":op,"request_id":id,"ok":result.is_ok()}));
                             let _=reply.send(encode_reply(&id,result)).await;
                         }
+                        Some(Message::Close(done))=>{
+                            manager.close_live().await;
+                            let _=done.send(());
+                        }
                         Some(Message::Stop(revoked,done))=>{
                             if revoked{let _=manager.sweep(now(),true).await;}
                             futures_util::future::join_all(manager.live.drain().map(|(_,live)|live.close())).await;
@@ -523,14 +534,18 @@ impl Host {
         }
     }
     pub async fn stop(&self, reason: Shutdown) {
-        if matches!(reason, Shutdown::Stopped | Shutdown::Revoked) {
-            let (tx, rx) = oneshot::channel();
-            let _ = self
-                .tx
-                .send(Message::Stop(reason == Shutdown::Revoked, tx))
-                .await;
-            let _ = rx.await;
-        }
+        let (tx, rx) = oneshot::channel();
+        let message = match reason {
+            Shutdown::Stopped | Shutdown::Revoked => Message::Stop(reason == Shutdown::Revoked, tx),
+            // Another daemon took over the machine. Close the Chromium
+            // processes but keep the profiles and keep serving, because this
+            // daemon reconnects and may own the machine again.
+            Shutdown::Replaced => Message::Close(tx),
+            // The socket comes back, so runs keep their browsers.
+            Shutdown::Disconnected => return,
+        };
+        let _ = self.tx.send(message).await;
+        let _ = rx.await;
     }
 }
 pub(super) fn refuse(frame: &Value, reply: Reply) {
@@ -658,6 +673,62 @@ mod tests {
         v["profile_id"] = json!("item1");
         v["generation"] = json!(3);
         assert_eq!(m.dispatch(v).await.unwrap_err().code, "bad_request");
+    }
+
+    #[tokio::test]
+    async fn stop_by_shutdown_reason() {
+        for (reason, expected) in [
+            (Shutdown::Disconnected, None),
+            (Shutdown::Replaced, Some("close")),
+            (Shutdown::Stopped, Some("stop")),
+            (Shutdown::Revoked, Some("revoke")),
+        ] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let host = Host {
+                tx,
+                capability: json!({}),
+            };
+            let answer = tokio::spawn(async move {
+                let got = match rx.recv().await {
+                    Some(Message::Close(done)) => done.send(()).map(|_| "close"),
+                    Some(Message::Stop(true, done)) => done.send(()).map(|_| "revoke"),
+                    Some(Message::Stop(false, done)) => done.send(()).map(|_| "stop"),
+                    _ => return None,
+                };
+                got.ok()
+            });
+            timeout(Duration::from_secs(5), host.stop(reason))
+                .await
+                .unwrap();
+            drop(host);
+            assert_eq!(answer.await.unwrap(), expected, "{reason:?}");
+        }
+    }
+    #[tokio::test]
+    async fn close_live_keeps_profiles() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut m = Manager {
+            root: tmp.path().into(),
+            chrome: "".into(),
+            side: "".into(),
+            config: Default::default(),
+            profiles: Default::default(),
+            live: Default::default(),
+            claims: Default::default(),
+        };
+        m.profiles.insert(
+            "kept".into(),
+            Profile {
+                last: now(),
+                generation: 1,
+                conversation: "c".into(),
+                ended: false,
+            },
+        );
+        fs::create_dir(m.root.join("kept")).unwrap();
+        m.close_live().await;
+        assert!(!m.profiles["kept"].ended);
+        assert!(m.root.join("kept").is_dir());
     }
 
     #[tokio::test(flavor = "multi_thread")]
