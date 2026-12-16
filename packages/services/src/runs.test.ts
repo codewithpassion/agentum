@@ -20,7 +20,7 @@ import { migrated } from "@repo/db/test-db";
 import type { GuestGrant } from "@repo/protocol/live";
 import { eventsRequestSchema } from "@repo/protocol/machine";
 import { file } from "bun";
-import { eq, inArray } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { type AgentsService, createAgentsService } from "./agents.ts";
 import { ForbiddenError } from "./authz.ts";
 import { CLOUD_LEASE_MS } from "./cloud/lease.ts";
@@ -2686,7 +2686,18 @@ test("a throwing onEvent listener does not fail completeRun or cancelRun", async
   logged.mockRestore();
 });
 
+/** These tests cover the switches, so the browser's own ask defaults stay out. */
+const browserOff = () =>
+  db
+    .update(agentRows)
+    .set({
+      runtimeConfig: sql`json_set(${agentRows.runtimeConfig}, '$.browser', json('false'))`,
+    })
+    .where(eq(agentRows.id, spyAgentId))
+    .run();
+
 test("machine claim includes only ask keys when the daemon supports requests", async () => {
+  browserOff();
   await db.insert(agentToolRules).values([
     {
       agentId: spyAgentId,
@@ -2741,6 +2752,7 @@ describe("machine claim ask keys from the switches", () => {
   const claimWithRules = async (
     rules: { mode: "ask" | "allow"; toolKey: string }[]
   ) => {
+    browserOff();
     await db.insert(agentToolRules).values(
       rules.map(({ mode, toolKey }) => ({
         agentId: spyAgentId,
