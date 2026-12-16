@@ -56,8 +56,11 @@ const accepts = (name: keyof typeof VALID, input: unknown) =>
   browserInputSchemas[name].safeParse(input).success;
 
 describe("browser tool registry", () => {
-  test("one registry entry per schema, in the same order", () => {
-    expect(BROWSER_TOOLS.map((tool) => tool.name)).toEqual(BROWSER_TOOL_NAMES);
+  test("one registry entry per schema", () => {
+    expect<string[]>([...BROWSER_TOOL_NAMES].sort()).toEqual(
+      Object.keys(browserInputSchemas).sort()
+    );
+    expect(new Set(BROWSER_TOOL_NAMES).size).toBe(BROWSER_TOOL_NAMES.length);
     expect(Object.keys(browserResultSchemas).sort()).toEqual(
       [...BROWSER_TOOL_NAMES].sort()
     );

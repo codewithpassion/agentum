@@ -661,9 +661,9 @@ export const BROWSER_TOOLS: readonly BrowserToolSpec[] = [
   },
 ];
 
-export const BROWSER_TOOL_NAMES = Object.keys(
-  browserInputSchemas
-) as BrowserToolName[];
+export const BROWSER_TOOL_NAMES: readonly BrowserToolName[] = BROWSER_TOOLS.map(
+  (tool) => tool.name
+);
 
 export const browserToolSpec = (name: BrowserToolName): BrowserToolSpec => {
   const spec = BROWSER_TOOLS.find((tool) => tool.name === name);
