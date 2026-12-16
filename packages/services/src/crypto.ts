@@ -124,6 +124,17 @@ export const splitKeySpec = (
 /** The key a stored value falls back to, by the current key that carries it. */
 const previousKeys = new WeakMap<CryptoKey, CryptoKey>();
 
+const fingerprints = new WeakMap<CryptoKey, string>();
+
+/** SHA-256 of the raw key, retained alongside the non-extractable CryptoKey. */
+export const keyFingerprint = (key: CryptoKey): string => {
+  const fingerprint = fingerprints.get(key);
+  if (!fingerprint) {
+    throw new CryptoError("Unknown secrets key.");
+  }
+  return fingerprint;
+};
+
 const importAesKey = async (
   base64: string,
   name: string
@@ -140,10 +151,12 @@ const importAesKey = async (
   if (raw.byteLength !== KEY_BYTES) {
     throw new CryptoError(INVALID_KEY.replace("SECRETS_KEY", name));
   }
-  return await crypto.subtle.importKey("raw", raw, ALGORITHM, false, [
+  const key = await crypto.subtle.importKey("raw", raw, ALGORITHM, false, [
     "decrypt",
     "encrypt",
   ]);
+  fingerprints.set(key, await sha256Bytes(raw));
+  return key;
 };
 
 /**
@@ -182,11 +195,11 @@ export const encryptSecret = async (
  * imported with one. Throws a CryptoError for anything else:
  * another key, another binding, a changed byte, a bad format.
  */
-export const decryptSecret = async (
+const decryptWithKey = async (
   key: CryptoKey,
   binding: SecretBinding,
   stored: string
-): Promise<string> => {
+): Promise<{ plaintext: string; key: CryptoKey }> => {
   const parts = stored.split(":");
   const [version, ivText, dataText] = parts;
   if (parts.length !== 3 || version !== VERSION || !ivText || !dataText) {
@@ -203,14 +216,20 @@ export const decryptSecret = async (
     name: ALGORITHM,
   };
   try {
-    return decoder.decode(await crypto.subtle.decrypt(params, key, data));
+    return {
+      key,
+      plaintext: decoder.decode(await crypto.subtle.decrypt(params, key, data)),
+    };
   } catch (error: unknown) {
     const previous = previousKeys.get(key);
     if (previous) {
       try {
-        return decoder.decode(
-          await crypto.subtle.decrypt(params, previous, data)
-        );
+        return {
+          key: previous,
+          plaintext: decoder.decode(
+            await crypto.subtle.decrypt(params, previous, data)
+          ),
+        };
       } catch {
         // Neither key opens it: report the current key's failure.
       }
@@ -220,9 +239,33 @@ export const decryptSecret = async (
   }
 };
 
+export const decryptSecretWithFingerprint = async (
+  key: CryptoKey,
+  binding: SecretBinding,
+  stored: string
+) => {
+  const result = await decryptWithKey(key, binding, stored);
+  return {
+    keyFingerprint: keyFingerprint(result.key),
+    plaintext: result.plaintext,
+  };
+};
+
+export const decryptSecret = async (
+  key: CryptoKey,
+  binding: SecretBinding,
+  stored: string
+): Promise<string> => (await decryptWithKey(key, binding, stored)).plaintext;
+
 /** SHA-256 of the UTF-8 text, lowercase hex. */
-export const sha256Hex = async (text: string): Promise<string> => {
-  const digest = await crypto.subtle.digest("SHA-256", encoder.encode(text));
+export const sha256Hex = (text: string): Promise<string> =>
+  sha256Bytes(encoder.encode(text));
+
+export const sha256Bytes = async (bytes: Uint8Array): Promise<string> => {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    bytes as Uint8Array<ArrayBuffer>
+  );
   return [...new Uint8Array(digest)]
     .map((byte) => byte.toString(16).padStart(2, "0"))
     .join("");
