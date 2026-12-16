@@ -23,11 +23,8 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { browserStates } from "@repo/db/schema/browser";
-import { runs } from "@repo/db/schema/runs";
 import type { BrowserRunPolicy } from "@repo/services/browser/ports";
 import { env, file, type Subprocess, spawn, spawnSync } from "bun";
-import { eq } from "drizzle-orm";
 import { createBrowserRunCore } from "../../apps/web/src/server/browser/browser-run-core.ts";
 import {
   createEngine,
@@ -185,12 +182,7 @@ const core = createBrowserRunCore({
 });
 
 const row = await states.open(input);
-const claim = (runId: string) =>
-  deps.db
-    .update(browserStates)
-    .set({ claimRunId: runId })
-    .where(eq(browserStates.id, row.id))
-    .run();
+const claim = (runId: string) => deps.claim(row.id, runId);
 let scope: DriverScope = {
   ...input,
   allowedOrigins: [],
@@ -250,11 +242,7 @@ try {
       async idle() {
         // The run ends, then nothing calls the browser past the idle deadline.
         await core.release(scope);
-        deps.db
-          .update(runs)
-          .set({ status: "completed" })
-          .where(eq(runs.id, "r"))
-          .run();
+        deps.finishRun("r");
         skew += IDLE_MS + 60_000;
         await runAlarms();
         if (sessions.size !== 0 || closed !== 1) {
@@ -266,20 +254,7 @@ try {
         return `run released, idle alarm saved state version ${current?.currentVersion} and closed the session`;
       },
       async resume() {
-        deps.db
-          .insert(runs)
-          .values({
-            actorId: "u",
-            actorKind: "user",
-            agentId: "a",
-            createdAt: new Date().toISOString(),
-            id: "r2",
-            inputText: "again",
-            sessionId: "s",
-            status: "running",
-            workspaceId: input.workspaceId,
-          })
-          .run();
+        deps.startRun("r2");
         claim("r2");
         scope = { ...scope, runId: "r2" };
         const reopened = await core.open(scope, policy);
