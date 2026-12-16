@@ -3,7 +3,7 @@ id: BC.9
 title: "Browser tools B7 and B8: input rules, late discovery, diagnostics, uploads, GIF, evaluate, fill_secret"
 milestone: BC
 size: L
-status: in_progress
+status: done
 depends_on: [BC.5]
 branch: task/BC.9-browser-tools-complete
 lane: engine
@@ -22,3 +22,4 @@ Conformance suite on local Chromium and the Browser Run host wrapper: hostile pa
 
 ## Log
 - 17 Dec 2026: dispatched (Astra)
+- 17 Dec 2026: Opus review 1 must-fix (secret prefix in capped text) fixed; merge conflict with BC.8 resolved on branch, shared-tab fill_secret and upload guards added. Merged 4e47ad44. Nits: hidden file inputs not targetable, VM staged files 0644, late approval consumed per request on VM/machine but per command on Browser Run.
