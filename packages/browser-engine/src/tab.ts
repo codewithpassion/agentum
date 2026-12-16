@@ -10,6 +10,11 @@ type Dialog = NonNullable<
 >;
 export class Tab {
   readonly sensitiveLoaders = new Set<string>();
+  /** Both loaders, so a navigation that has not committed yet can't clear it. */
+  markSensitive() {
+    this.sensitiveLoaders.add(this.loader);
+    this.sensitiveLoaders.add(this.committedLoader);
+  }
   get sensitive() {
     return (
       this.sensitiveLoaders.has(this.loader) ||

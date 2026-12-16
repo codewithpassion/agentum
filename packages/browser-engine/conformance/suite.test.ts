@@ -401,6 +401,75 @@ export async function runConformance(launch: Launch) {
       ).toMatchObject({ ok: true });
       expect(engine.controlled()).toBe(true);
       await tools(call, base, `https://127.0.0.1:${tls.port}/`, () => digest);
+      // An approved new origin covers the whole navigation, including a
+      // redirect within that origin, and nothing after the command.
+      const hop = globalThis.Bun.serve({
+        fetch: (request) =>
+          new URL(request.url).pathname === "/hop"
+            ? Response.redirect("/landed")
+            : new Response(form, { headers: { "Content-Type": "text/html" } }),
+        hostname: "127.0.0.1",
+        port: 0,
+      });
+      try {
+        const approvedOrigin = `http://127.0.0.1:${hop.port}`;
+        const policy = {
+          approvedOrigins: [approvedOrigin],
+          newDestinations: true,
+          visitedOrigins: [base],
+        };
+        const run = (url: string, approvedOrigins: string[]) =>
+          engine.execute(
+            {
+              deadlineMs: Date.now() + 10_000,
+              input: { url },
+              operationId: crypto.randomUUID(),
+              scope: {
+                backend: "browser_run",
+                conversationId: "test",
+                generation: 1,
+                grantEpoch: 0,
+                runId: "run",
+              },
+              tool: "browser_navigate",
+            },
+            { ...policy, approvedOrigins }
+          );
+        expect(
+          (await run(`${approvedOrigin}/hop`, [approvedOrigin])).outcome
+        ).toMatchObject({
+          ok: true,
+          origin: approvedOrigin,
+        });
+        expect((await run(`${base}/tools`, [])).outcome.ok).toBe(true);
+        const lateOrigin = `http://localhost:${hop.port}`;
+        expect((await run(`${lateOrigin}/hop`, [])).outcome).toMatchObject({
+          code: "approval_required",
+          origin: lateOrigin,
+        });
+        expect(
+          (
+            await engine.execute(
+              {
+                deadlineMs: Date.now() + 10_000,
+                input: {},
+                operationId: crypto.randomUUID(),
+                scope: {
+                  backend: "browser_run",
+                  conversationId: "test",
+                  generation: 1,
+                  grantEpoch: 0,
+                  runId: "run",
+                },
+                tool: "browser_tabs",
+              },
+              { ...policy, approvedOrigins: [], newDestinations: false }
+            )
+          ).outcome.ok
+        ).toBe(true);
+      } finally {
+        hop.stop(true);
+      }
       await navigate("/frame");
       const resume = commands.indexOf("iframe:Runtime.runIfWaitingForDebugger");
       expect(commands.slice(0, resume)).toContain(
@@ -468,7 +537,8 @@ export async function runConformance(launch: Launch) {
         (await call({ input: {}, tool: "browser_new_tab" })).outcome
       ).toMatchObject({ code: "busy" });
       expect((await tabs()).tabs).toHaveLength(8);
-      expect((await engine.exportState([base])).state.origins).toHaveLength(2);
+      // One more since the approved redirect origin above was visited.
+      expect((await engine.exportState([base])).state.origins).toHaveLength(3);
     } finally {
       await first.close();
     }

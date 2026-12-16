@@ -134,7 +134,7 @@ async function dispatch(
       return result(
         await act(tab, cmd, (value) => {
           c.secrets.add(value);
-          tab.sensitiveLoaders.add(tab.loader);
+          tab.markSensitive();
           c.recorder.invalidate(tab);
         })
       );

@@ -1025,6 +1025,14 @@ test("upload checks library visibility, etag, MIME and exact approved bytes", as
   expect((await upload("agents/other/fixture.txt")).outcome).toMatchObject({
     code: "denied",
   });
+  for (const outside of [
+    "agents/browser/../other/fixture.txt",
+    "/agents/other/fixture.txt",
+    "agents/browser/%2e%2e/other/fixture.txt",
+  ]) {
+    // biome-ignore lint/performance/noAwaitInLoops: one refusal per path form
+    expect((await upload(outside)).outcome).toMatchObject({ code: "denied" });
+  }
   expect((await upload("agents/browser/fixture.exe")).outcome).toMatchObject({
     code: "denied",
   });

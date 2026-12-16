@@ -14,6 +14,20 @@ const fields = new Set([
   "method",
   "role",
 ]);
+// Text caps (console 512 bytes, AX names 256, titles, text snapshots) cut
+// a value that straddles the cap, leaving its first characters at the end.
+const MIN_TAIL = 4;
+function cutTail(text: string, value: string) {
+  const head = value.slice(0, MIN_TAIL);
+  let at = text.indexOf(head, Math.max(0, text.length - value.length + 1));
+  while (at >= 0) {
+    if (value.startsWith(text.slice(at))) {
+      return `${text.slice(0, at)}*`;
+    }
+    at = text.indexOf(head, at + 1);
+  }
+  return text;
+}
 export function redact(answer: EngineResult, secrets: Set<string>) {
   if (!secrets.size) {
     return answer;
@@ -21,7 +35,7 @@ export function redact(answer: EngineResult, secrets: Set<string>) {
   function clean(text: string) {
     let safe = text;
     for (const value of secrets) {
-      safe = safe.replaceAll(value, "*");
+      safe = cutTail(safe.replaceAll(value, "*"), value);
     }
     return safe;
   }
