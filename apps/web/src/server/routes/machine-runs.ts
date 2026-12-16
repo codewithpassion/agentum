@@ -2,6 +2,12 @@
 // Every call carries the machine credential (`hm_mach_`). The services decide
 // who may act on the run, so this file maps what they refuse to a status.
 // Mount with `machines.route("/runs", machineRunRoutes())`.
+
+import {
+  BROWSER_GATE_CAPABILITY,
+  gateReplyFor,
+  gateRequestBodySchema,
+} from "@repo/protocol/browser-gate";
 import {
   claimResponseSchema,
   completeRequestSchema,
@@ -173,17 +179,25 @@ export const machineRunRoutes = () => {
   routes.post(
     "/:runId/needs-approval",
     withMachine(async ({ c, principal, runId }) => {
-      const body = z
-        .strictObject({ toolKey: z.string().min(1).max(200) })
-        .parse(await readJson(c));
-      return c.json({
-        required: await c
-          .get("composed")
-          .services.requests.needsApproval(principal, {
-            runId,
-            toolKey: body.toolKey,
-          }),
-      });
+      const body = gateRequestBodySchema.safeParse(await readJson(c));
+      if (!body.success) {
+        return c.json({ error: "The gate body is not valid." }, BAD_REQUEST);
+      }
+      const { capability, ...request } = body.data;
+      const gate = c.get("composed").services.browserGate;
+      // An unflagged (older) client opens its own request after `required`,
+      // so it gets the side-effect-free answer and nothing is opened here.
+      if (capability !== BROWSER_GATE_CAPABILITY) {
+        return c.json({
+          required: await gate.required(principal, { ...request, runId }),
+        });
+      }
+      return c.json(
+        gateReplyFor(
+          await gate.evaluate(principal, { ...request, runId }),
+          true
+        )
+      );
     })
   );
 

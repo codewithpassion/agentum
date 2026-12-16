@@ -35,7 +35,7 @@ import { requireUser } from "./guards.ts";
 import { agentGrants } from "./library/access.ts";
 import { agentHomePath } from "./library/home.ts";
 import type { MachinesService } from "./machines.ts";
-import { desktopAsksByDefault } from "./requests/ask-keys.ts";
+import { asksByDefault } from "./requests/ask-keys.ts";
 import { askLevelSetInputSchema, type RequestsService } from "./requests.ts";
 import type { RoutinesService } from "./routines.ts";
 import type { SecretsService } from "./secrets.ts";
@@ -467,7 +467,7 @@ export const createAgentProfileService = ({
       connectors.agentTools(user, { agentId: agent.id }),
       requests.listRules(user, { agentId: agent.id }),
       requests.askLevel(user, { agentId: agent.id }),
-      desktopAsksByDefault(db, {
+      asksByDefault(db, {
         id: agent.id,
         workspaceId: agent.workspaceId,
       }),
@@ -533,7 +533,7 @@ export const createAgentProfileService = ({
     const [assignedConnectors, level, always] = await Promise.all([
       connectors.agentTools(user, { agentId: agent.id }),
       requests.askLevel(user, { agentId: agent.id }),
-      desktopAsksByDefault(db, {
+      asksByDefault(db, {
         id: agent.id,
         workspaceId: agent.workspaceId,
       }),

@@ -27,7 +27,7 @@ it.
 
 | File | Owner |
 | --- | --- |
-| `gate.ts` (`evaluateBrowserGate`), `intents.ts`, `settings.ts` | BC.3 |
+| `gate.ts` (`createBrowserGate`), `intents.ts`, `settings.ts` | BC.3 |
 | `browser-state.ts`, `captures.ts`, the tick sweeps | BC.4 |
 | `session.ts`, `drivers/browser-run.ts`, `apps/web/src/server/browser/browser-run-object.ts`, retiring `service.ts` | BC.5 |
 | `drivers/vm.ts` | BC.6 |
