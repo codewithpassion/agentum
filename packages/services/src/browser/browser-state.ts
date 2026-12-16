@@ -1,14 +1,34 @@
 // Saved browser state (docs/v4/browser-control.md, "Saved browser state"):
 // envelope-encrypted blobs in the BROWSER_STATE bucket, versions in D1,
-// rotation, expiry and the sweep. BC.1 fixes the types; BC.4 fills every body.
+// rotation, expiry and the sweep.
 
 import type { SavedBrowserState } from "@repo/browser-engine";
+import { SAVED_STATE_LIMITS } from "@repo/browser-engine";
 import type { Database } from "@repo/db";
-import type { Atomic } from "@repo/db/atomic";
+import type { Atomic, Statement } from "@repo/db/atomic";
 import type { BrowserStateKey, BrowserStateRow } from "@repo/db/browser";
+import {
+  findBrowserStateVersion,
+  nextBrowserStateVersion,
+} from "@repo/db/browser";
+import {
+  browserStates as states,
+  browserStateVersions as versions,
+} from "@repo/db/schema/browser";
+import { BROWSER_STATE_TTL_MS } from "@repo/db/shared";
 import type { BrowserLocation, BrowserMode } from "@repo/protocol/browser";
+import { and, eq, exists, gt, isNull, lt, lte, sql } from "drizzle-orm";
+import {
+  decryptSecret,
+  encryptSecret,
+  importSecretsKey,
+  isCryptoError,
+  keyFingerprint,
+  splitKeySpec,
+} from "../crypto.ts";
 import type { Clock } from "../runs/types.ts";
-import { NotImplementedError } from "./not-implemented.ts";
+import { createEnvelopeCipher } from "./browser-state-cipher.ts";
+import { createMaintenance } from "./browser-state-sweep.ts";
 import type { BrowserObjectStore } from "./ports.ts";
 
 /** Most visited origins `origins_enc` holds; older ones drop and count in `trimmed`. */
@@ -96,27 +116,412 @@ export interface BrowserStateStore {
     state: SavedBrowserState
   ) => Promise<SaveStateResult>;
   /** Deletes expired states, versions and objects, pending versions older than an hour and orphan objects. */
-  sweep: () => Promise<SweepCounts>;
+  sweep: (queueTombstone?: QueueTombstone) => Promise<SweepCounts>;
 }
 
-export const createBrowserStateStore = (_deps: {
+export type QueueTombstone = (row: BrowserStateRow) => Promise<void>;
+export interface StateDeps {
   atomic: Atomic;
   clock: Pick<Clock, "now">;
   db: Database;
   objects: BrowserObjectStore;
-  /** `SECRETS_KEY`, as a `current,previous` spec. Without it no state is saved. */
+  queueTombstone?: QueueTombstone;
   secretsKey: string | undefined;
-}): BrowserStateStore => {
-  const todo = (what: string) => () =>
-    Promise.reject(new NotImplementedError(`browser state ${what}`, "BC.4"));
+}
+
+const matches = (key: BrowserStateKey) =>
+  and(
+    eq(states.workspaceId, key.workspaceId),
+    eq(states.agentId, key.agentId),
+    eq(states.backend, key.backend),
+    eq(states.conversationId, key.conversationId)
+  );
+const binding = ({ workspaceId, id }: BrowserStateRow) => ({
+  field: "origins_enc",
+  rowId: id,
+  table: "browser_states",
+  workspaceId,
+});
+const retained = (row: BrowserStateRow) =>
+  [row.currentVersion, row.previousVersion].filter(
+    (v): v is number => v !== null
+  );
+const originsMatch = (row: BrowserStateRow) =>
+  row.originsEnc === null
+    ? isNull(states.originsEnc)
+    : eq(states.originsEnc, row.originsEnc);
+const versionKey = (row: BrowserStateRow, version: number) => ({
+  stateId: row.id,
+  version,
+  workspaceId: row.workspaceId,
+});
+const live = (row: BrowserStateRow, now: string) =>
+  and(
+    eq(states.id, row.id),
+    eq(states.workspaceId, row.workspaceId),
+    eq(states.generation, row.generation),
+    gt(states.expiresAt, now)
+  );
+
+export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
+  const { db, atomic, clock, objects, secretsKey } = deps;
+  const now = () => clock.now().toISOString();
+  const cipher = createEnvelopeCipher(secretsKey ?? "");
+  const { remove, sweep } = createMaintenance(deps);
+  const fresh = async (row: BrowserStateRow) =>
+    (await db.select().from(states).where(live(row, now())))[0];
+  const decodeOrigins = async (row: BrowserStateRow): Promise<string[]> =>
+    row.originsEnc
+      ? JSON.parse(
+          await decryptSecret(
+            await importSecretsKey(secretsKey ?? ""),
+            binding(row),
+            row.originsEnc
+          )
+        )
+      : [];
+
+  const addOrigins: BrowserStateStore["addOrigins"] = async (
+    stateId,
+    origins
+  ) => {
+    if (!(secretsKey && origins.length)) {
+      return;
+    }
+    const key = await importSecretsKey(secretsKey);
+    // Concurrent calls can observe the same list. Only replace the ciphertext we read.
+    const merge = async (retries: number): Promise<void> => {
+      const [row] = await db
+        .select()
+        .from(states)
+        .where(and(eq(states.id, stateId), gt(states.expiresAt, now())));
+      if (!row) {
+        return;
+      }
+      const before = await decodeOrigins(row);
+      const all = [...new Set([...before, ...origins])];
+      if (all.length === before.length) {
+        return;
+      }
+      const kept = all.slice(-MAX_SAVED_ORIGINS);
+      const originsEnc = await encryptSecret(
+        key,
+        binding(row),
+        JSON.stringify(kept)
+      );
+      const [updated] = await db
+        .update(states)
+        .set({
+          originsEnc,
+          originsKeyFingerprint: keyFingerprint(key),
+          trimmed: sql`${states.trimmed} + ${all.length - kept.length}`,
+          updatedAt: now(),
+        })
+        .where(and(live(row, now()), originsMatch(row)))
+        .returning({ id: states.id });
+      if (!updated) {
+        if (!retries) {
+          throw new Error("Concurrent browser origin update");
+        }
+        return merge(retries - 1);
+      }
+    };
+    await merge(4);
+  };
+
+  const rewrap: BrowserStateStore["rewrap"] = async (snapshot) => {
+    const { previous } = splitKeySpec(secretsKey ?? "");
+    if (!previous) {
+      return;
+    }
+    const row = await fresh(snapshot);
+    if (!row) {
+      return;
+    }
+    const old = keyFingerprint(await importSecretsKey(previous));
+    const writes = await Promise.all(
+      retained(row).map(async (version) => {
+        const v = await findBrowserStateVersion(db, versionKey(row, version));
+        if (v?.status !== "committed" || v.keyFingerprint !== old) {
+          return [];
+        }
+        const wrapped = await cipher.rewrap({ ...v, rowId: row.id });
+        return [
+          db
+            .update(versions)
+            .set(wrapped)
+            .where(
+              and(
+                eq(versions.stateId, row.id),
+                eq(versions.version, version),
+                eq(versions.wrappedKey, v.wrappedKey)
+              )
+            ),
+        ];
+      })
+    );
+    const updates: Statement[] = writes.flat();
+    if (row.originsEnc && row.originsKeyFingerprint === old) {
+      const key = await importSecretsKey(secretsKey ?? "");
+      const originsEnc = await encryptSecret(
+        key,
+        binding(row),
+        JSON.stringify(await decodeOrigins(row))
+      );
+      updates.push(
+        db
+          .update(states)
+          .set({ originsEnc, originsKeyFingerprint: keyFingerprint(key) })
+          .where(and(live(row, now()), originsMatch(row)))
+      );
+    }
+    await atomic(updates);
+  };
+
+  const open: BrowserStateStore["open"] = async (input) => {
+    const at = clock.now();
+    const timestamp = at.toISOString();
+    const touch = {
+      expiresAt: new Date(at.getTime() + BROWSER_STATE_TTL_MS).toISOString(),
+      lastCallAt: timestamp,
+      updatedAt: timestamp,
+    };
+    const [existing] = await db.select().from(states).where(matches(input));
+    if (existing && existing.expiresAt <= timestamp) {
+      await remove(existing, lte(states.expiresAt, timestamp));
+    } else if (existing) {
+      await rewrap(existing);
+    }
+    const { workspaceId, agentId, backend, conversationId, location, mode } =
+      input;
+    const [row] = await db
+      .insert(states)
+      .values({
+        agentId,
+        backend,
+        conversationId,
+        location,
+        mode,
+        workspaceId,
+        ...touch,
+        createdAt: timestamp,
+        id: crypto.randomUUID(),
+      })
+      .onConflictDoUpdate({
+        set: touch,
+        setWhere: gt(states.expiresAt, timestamp),
+        target: [
+          states.workspaceId,
+          states.agentId,
+          states.conversationId,
+          states.backend,
+        ],
+      })
+      .returning();
+    if (!row) {
+      throw new Error("Browser state expired");
+    }
+    return row;
+  };
+
+  const promote = async (
+    row: BrowserStateRow,
+    version: number,
+    r2Key: string,
+    trimmed: number
+  ) => {
+    const at = now();
+    // The highest reserved version owns the promotion, even if an older upload finishes later.
+    const pending = and(
+      eq(versions.stateId, row.id),
+      eq(versions.version, version),
+      eq(versions.generation, row.generation),
+      eq(versions.status, "pending"),
+      eq(versions.r2Key, r2Key)
+    );
+    const promoted = exists(
+      db
+        .select({ id: states.id })
+        .from(states)
+        .where(and(eq(states.id, row.id), eq(states.currentVersion, version)))
+    );
+    let saved = false;
+    let obsolete: { r2Key: string }[] = [];
+    await atomic(
+      [
+        db
+          .update(states)
+          .set({
+            currentVersion: version,
+            durabilityDegradedAt: null,
+            lastCheckpointAt: at,
+            previousVersion: states.currentVersion,
+            trimmed,
+            updatedAt: at,
+          })
+          .where(
+            and(
+              live(row, at),
+              exists(
+                db
+                  .select({ version: versions.version })
+                  .from(versions)
+                  .where(pending)
+              ),
+              sql`${version} = (select max(version) from browser_state_versions where state_id = ${row.id})`
+            )
+          )
+          .returning({ id: states.id }),
+        db
+          .update(versions)
+          .set({ status: "committed" })
+          .where(and(pending, promoted))
+          .returning({ version: versions.version }),
+        db
+          .delete(versions)
+          .where(
+            and(
+              eq(versions.stateId, row.id),
+              eq(versions.status, "committed"),
+              promoted,
+              lt(
+                versions.version,
+                db
+                  .select({ previous: states.previousVersion })
+                  .from(states)
+                  .where(eq(states.id, row.id))
+              )
+            )
+          )
+          .returning({ r2Key: versions.r2Key }),
+      ],
+      (results) => {
+        saved = (results[0] as unknown[]).length === 1;
+        obsolete = results[2] as { r2Key: string }[];
+      }
+    );
+    // D1 is authoritative. Failed R2 cleanup is retried by the orphan sweep.
+    if (obsolete.length) {
+      await objects.delete(obsolete.map((v) => v.r2Key)).catch(() => undefined);
+    }
+    return saved;
+  };
+
+  const save: BrowserStateStore["save"] = async (snapshot, state) => {
+    try {
+      const row = await fresh(snapshot);
+      if (!row) {
+        return { reason: "fenced", saved: false };
+      }
+      if (
+        !secretsKey ||
+        row.backend === "machine" ||
+        row.backend === "shared_tab"
+      ) {
+        return { reason: "failed", saved: false };
+      }
+      const plaintext = new TextEncoder().encode(JSON.stringify(state));
+      if (plaintext.length > SAVED_STATE_LIMITS.maxBlobBytes) {
+        return { reason: "too_large", saved: false };
+      }
+      const version = await nextBrowserStateVersion(db, row.id);
+      const { bytes, ...sealed } = await cipher.seal({
+        plaintext,
+        rowId: row.id,
+        version,
+        workspaceId: row.workspaceId,
+      });
+      // A swept pending number can be reused. A delayed upload must never overwrite its replacement.
+      const r2Key = `browser-states/${row.workspaceId}/${row.id}/${version}-${crypto.randomUUID()}`;
+      await db.insert(versions).values({
+        ...versionKey(row, version),
+        ...sealed,
+        byteSize: bytes.length,
+        createdAt: now(),
+        generation: row.generation,
+        r2Key,
+        status: "pending",
+      });
+      await objects.put(r2Key, bytes);
+      if (await promote(row, version, r2Key, state.trimmed)) {
+        return { saved: true, version };
+      }
+      return { reason: "fenced", saved: false };
+    } catch {
+      return { reason: "failed", saved: false };
+    }
+  };
+
+  const readVersion = async (
+    row: BrowserStateRow,
+    version: number
+  ): Promise<SavedBrowserState | null> => {
+    const v = await findBrowserStateVersion(db, versionKey(row, version));
+    if (v?.status !== "committed") {
+      throw new Error("Browser checkpoint unavailable");
+    }
+    const bytes = await objects.get(v.r2Key);
+    if (!bytes) {
+      throw new Error("Browser object unavailable");
+    }
+    try {
+      const plaintext = await cipher.open({ ...v, bytes, rowId: row.id });
+      return JSON.parse(new TextDecoder().decode(plaintext));
+    } catch (error) {
+      if (!isCryptoError(error)) {
+        throw error;
+      }
+      // A temporarily missing rotation key is not evidence of a damaged checkpoint.
+      const { previous } = splitKeySpec(secretsKey ?? "");
+      if (
+        v.keyFingerprint !== (await cipher.currentFingerprint()) &&
+        (!previous ||
+          v.keyFingerprint !== keyFingerprint(await importSecretsKey(previous)))
+      ) {
+        throw error;
+      }
+      return null;
+    }
+  };
+  const load: BrowserStateStore["load"] = async (snapshot) => {
+    try {
+      const row = await fresh(snapshot);
+      if (!row || row.currentVersion === null) {
+        return { kind: "none" };
+      }
+
+      for (const version of retained(row)) {
+        // biome-ignore lint/performance/noAwaitInLoops: read previous only after current fails authentication
+        const state = await readVersion(row, version);
+        if (state) {
+          return (await fresh(row))
+            ? { kind: "state", state, version }
+            : { kind: "none" };
+        }
+      }
+      await remove(row, eq(states.currentVersion, row.currentVersion));
+      return { kind: "none" };
+    } catch {
+      return { kind: "session_lost" };
+    }
+  };
+
   return {
-    addOrigins: todo("addOrigins"),
-    forget: todo("forget"),
-    load: todo("load"),
-    open: todo("open"),
-    origins: todo("origins"),
-    rewrap: todo("rewrap"),
-    save: todo("save"),
-    sweep: todo("sweep"),
+    addOrigins,
+    forget: async (key) => {
+      const [row] = await db.select().from(states).where(matches(key));
+      if (row) {
+        await remove(row);
+      }
+    },
+    load,
+    open,
+    origins: async (snapshot) => {
+      const row = await fresh(snapshot);
+      return row ? decodeOrigins(row) : [];
+    },
+    rewrap,
+    save,
+    sweep,
   };
 };
