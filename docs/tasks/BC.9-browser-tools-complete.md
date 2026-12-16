@@ -3,9 +3,9 @@ id: BC.9
 title: "Browser tools B7 and B8: input rules, late discovery, diagnostics, uploads, GIF, evaluate, fill_secret"
 milestone: BC
 size: L
-status: todo
+status: in_progress
 depends_on: [BC.5]
-branch: null
+branch: task/BC.9-browser-tools-complete
 lane: engine
 executor: codex
 ---
@@ -21,3 +21,4 @@ Spec: `docs/v4/browser-control.md`, phases B7 and B8 of "Delivery and acceptance
 Conformance suite on local Chromium and the Browser Run host wrapper: hostile page instructions stay data, changed forms give `stale_ref`, denied download, dialog during an action and between runs, upload by path and digest with a real multipart submission, `fill_secret` grant, scope, mode and host checks, element replacement fails, `sensitive` captures after a fill, capture expiry on read and Keep. `bun run check`, `bun run test`, `bun run build`.
 
 ## Log
+- 17 Dec 2026: dispatched (Astra)
