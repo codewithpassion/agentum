@@ -100,7 +100,11 @@ export interface SweepCounts {
 
 export interface BrowserStateStore {
   /** Adds origins first visited to `origins_enc`, bounded to MAX_SAVED_ORIGINS. */
-  addOrigins: (stateId: string, origins: readonly string[]) => Promise<void>;
+  addOrigins: (
+    stateId: string,
+    origins: readonly string[],
+    generation?: number
+  ) => Promise<void>;
   /** Background host checkpoints must never extend TTL or recreate forgotten rows. */
   current: (key: BrowserStateKey) => Promise<BrowserStateRow | null>;
   /** The host crashed or failed before it could hand the store an export. */
@@ -201,7 +205,8 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
 
   const addOrigins: BrowserStateStore["addOrigins"] = async (
     stateId,
-    origins
+    origins,
+    generation
   ) => {
     if (!(secretsKey && origins.length)) {
       return;
@@ -212,7 +217,15 @@ export const createBrowserStateStore = (deps: StateDeps): BrowserStateStore => {
       const [row] = await db
         .select()
         .from(states)
-        .where(and(eq(states.id, stateId), gt(states.expiresAt, now())));
+        .where(
+          and(
+            eq(states.id, stateId),
+            generation === undefined
+              ? undefined
+              : eq(states.generation, generation),
+            gt(states.expiresAt, now())
+          )
+        );
       if (!row) {
         return;
       }

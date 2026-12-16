@@ -36,10 +36,7 @@ import {
   type ToolRegistration,
   ToolTask,
 } from "@earendil-works/pi-durable";
-import {
-  browserToolOfKey,
-  TAKEOVER_TARGET_KINDS,
-} from "@repo/protocol/browser";
+import { TAKEOVER_TARGET_KINDS } from "@repo/protocol/browser";
 import type {
   GateDecision,
   GateRequest,
@@ -68,9 +65,6 @@ import type { ToolOrigin } from "./pi-run-mcp.ts";
 
 /** The extension's name in the registry. */
 export const GATE_EXTENSION = "hm-request-gate";
-
-/** How long a denial is trusted for a key that is not a browser key. An answer, or the lease beat, clears it at once. */
-export const RULE_CACHE_MS = 30_000;
 
 const takeoverArgsSchema = z.object({
   reason: z.string().min(1),
@@ -111,8 +105,6 @@ export interface GateDeps {
   isDryRun: () => Promise<boolean>;
   /** The masker for the secrets of the run's agent, or null when it has none. */
   maskerOf: () => Promise<Masker | null>;
-  /** The clock for the denial cache, in milliseconds. Defaults to `Date.now`. */
-  now?: () => number;
   /** The MCP server and tool a Pi tool name came from, or undefined for any other tool. */
   originOf: (piName: string) => ToolOrigin | undefined;
   /** Writes the `run.dry_run_skipped` event for a call a dry run did not make. */
@@ -165,35 +157,9 @@ const createWaiters = () => {
   return { wake, wakeAll, watch };
 };
 
-/**
- * Denials by run and tool key, kept for `RULE_CACHE_MS`. Only a denial is
- * kept: an allow is read again every time, so a guest who joined since is still
- * asked. A browser key is never kept, because its rule depends on the input and
- * the tab.
- */
-const createDenials = (now: () => number) => {
-  const kept = new Map<string, { at: number; reason: string }>();
-  const idOf = (runId: string, key: string) => `${runId}\u0000${key}`;
-  return {
-    clear: () => kept.clear(),
-    recall: (runId: string, key: string): string | undefined => {
-      const found = kept.get(idOf(runId, key));
-      return found && now() - found.at < RULE_CACHE_MS
-        ? found.reason
-        : undefined;
-    },
-    remember: (runId: string, key: string, reason: string) => {
-      if (browserToolOfKey(key) === null) {
-        kept.set(idOf(runId, key), { at: now(), reason });
-      }
-    },
-  };
-};
-
 export const createGate = ({
   isDryRun,
   maskerOf,
-  now = Date.now,
   originOf,
   recordSkip,
   requests,
@@ -201,7 +167,6 @@ export const createGate = ({
   serverKeys,
 }: GateDeps) => {
   const waiters = createWaiters();
-  const denials = createDenials(now);
 
   /** How the tool is named in rules. An MCP tool carries the server and name it was listed with. */
   const keyOf = (call: ToolHookCall): string => {
@@ -293,10 +258,8 @@ export const createGate = ({
     if (dryRun) {
       return await skipInDryRun(call, runId, key);
     }
-    const denied = denials.recall(runId, key);
-    if (denied !== undefined) {
-      return { block: denied };
-    }
+    // Asked on every call, with no cache: a browser rule depends on the input,
+    // and a rule set or a guest who joined since must hold on the next call.
     const decision = await requests.evaluate({
       // Pi's arguments are parsed JSON, so they are JSON values.
       input: call.arguments as GateRequest["input"],
@@ -309,7 +272,6 @@ export const createGate = ({
       return;
     }
     if (decision.action === "deny") {
-      denials.remember(runId, key, decision.reason);
       return { block: decision.reason };
     }
     const text = await waitedText(decision, context);
@@ -402,17 +364,14 @@ export const createGate = ({
   };
 
   return {
-    /** A request was closed: wakes its waiter and drops the cached denials. */
+    /** A request was closed: wakes its waiter. */
     answered: (requestId: string) => {
-      // An answer can set a rule.
-      denials.clear();
       waiters.wake(requestId);
     },
     askUser,
     beforeTool,
-    /** Makes every waiting call read its request again and drops the cached denials. The lease beat calls it. */
+    /** Makes every waiting call read its request again. The lease beat calls it. */
     checkOpen: () => {
-      denials.clear();
       waiters.wakeAll();
     },
     requestTakeover,

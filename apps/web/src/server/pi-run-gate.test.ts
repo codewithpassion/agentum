@@ -36,7 +36,6 @@ import {
   type GateRequests,
   gateExtension,
   type OpenRequest,
-  RULE_CACHE_MS,
 } from "./pi-run-gate.ts";
 import type { ToolOrigin } from "./pi-run-mcp.ts";
 
@@ -153,7 +152,6 @@ const gateOf = (
   requests: GateRequests,
   options: {
     dry?: DryRunOptions;
-    now?: () => number;
     origins?: Record<string, ToolOrigin>;
     serverKeys?: string[];
     skips?: { runId: string; summary: string; tool: string }[];
@@ -165,7 +163,6 @@ const gateOf = (
       Promise.resolve(
         options.dry?.secrets ? createMasker(options.dry.secrets) : null
       ),
-    now: options.now,
     originOf: (name) => options.origins?.[name],
     recordSkip: (runId, skip) => {
       if (options.dry?.recordFails) {
@@ -407,60 +404,6 @@ describe("the gate hook", () => {
     gate.checkOpen();
     await gate.beforeTool(callOf("read", "d"), HOOK_API, BACKGROUND_CONTEXT);
     expect(fake.ruleReads).toHaveLength(4);
-  });
-
-  test("caches a denial for a non-browser key for 30 seconds and never for a browser key", async () => {
-    const asked: string[] = [];
-    const fake = fakeRequests([]);
-    let now = 0;
-    const gate = gateOf(
-      {
-        ...fake.port,
-        evaluate: (request) => {
-          asked.push(request.toolKey);
-          return Promise.resolve({ action: "deny", reason: "Never." });
-        },
-      },
-      {
-        now: () => now,
-        origins: {
-          harbourmaster_browser_navigate: {
-            name: "browser_navigate",
-            readOnly: false,
-            server: "harbourmaster",
-          },
-        },
-        serverKeys: ["harbourmaster"],
-      }
-    );
-    const run = (name: string, id: string) =>
-      gate.beforeTool(callOf(name, id), HOOK_API, BACKGROUND_CONTEXT);
-
-    expect(await run("bash", "a")).toEqual({ block: "Never." });
-    expect(await run("bash", "b")).toEqual({ block: "Never." });
-    expect(asked).toEqual(["bash"]);
-
-    now += RULE_CACHE_MS - 1;
-    await run("bash", "c");
-    expect(asked).toEqual(["bash"]);
-
-    now += 1;
-    await run("bash", "d");
-    expect(asked).toEqual(["bash", "bash"]);
-
-    await run("bash", "e");
-    gate.checkOpen();
-    await run("bash", "f");
-    expect(asked).toEqual(["bash", "bash", "bash"]);
-
-    asked.length = 0;
-    const browser = "harbourmaster_browser_navigate";
-    await run(browser, "g");
-    await run(browser, "h");
-    expect(asked).toEqual([
-      "harbourmaster/browser_navigate",
-      "harbourmaster/browser_navigate",
-    ]);
   });
 
   test("asks the gate about a browser tool on every call, with its full input", async () => {

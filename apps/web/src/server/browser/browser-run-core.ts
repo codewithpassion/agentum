@@ -26,7 +26,11 @@ import {
   type SavedBrowserState,
   TRANSPORT_CLOSED,
 } from "@repo/browser-engine";
-import { BROWSER_TOOL_NAMES, type BrowserError } from "@repo/protocol/browser";
+import {
+  BROWSER_LIMITS,
+  BROWSER_TOOL_NAMES,
+  type BrowserError,
+} from "@repo/protocol/browser";
 import type { BrowserStateStore } from "@repo/services/browser/browser-state";
 import type {
   BrowserConversationKey,
@@ -35,6 +39,7 @@ import type {
   BrowserRunPolicy,
 } from "@repo/services/browser/ports";
 import { validateUrl } from "@repo/services/browser/rules";
+import type { BrowserLifecycle } from "@repo/services/browser/session";
 import { matchesHost } from "../../../container/browser/policy.ts";
 import { type CdpSocket, cdpWebSocket } from "./cdp-websocket.ts";
 
@@ -77,6 +82,7 @@ interface WaitKey {
 }
 
 export interface BrowserRunCoreDeps {
+  audit: (entry: BrowserLifecycle) => Promise<void>;
   binding: BrowserRunBinding;
   clock: { now: () => number };
   createEngine: (transport: CdpTransport, deps: EngineDeps) => Engine;
@@ -141,6 +147,10 @@ const unknown = error("outcome_unknown", "Check the page before retrying.");
 
 /** A Browser Run quota or concurrency limit on acquire. Untested against the live binding's error shape. */
 export const isQuotaError = (cause: unknown): boolean =>
+  (typeof cause === "object" &&
+    cause !== null &&
+    (("status" in cause && cause.status === 429) ||
+      ("statusCode" in cause && cause.statusCode === 429))) ||
   QUOTA.test(cause instanceof Error ? cause.message : String(cause));
 
 const rowMatches = (
@@ -265,11 +275,21 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
   const takeover = new Set<string>();
   /** The origin a gated `navigate` or `new_tab` may reach, for that command only. */
   let authorized: string | null = null;
-  let inFlight = 0;
+  let running = false;
+  let heartbeatAt = 0;
+  let queued = 0;
+  let retrySave = false;
+  const audit = async (reason: BrowserLifecycle["reason"], source = state) => {
+    if (source) {
+      await deps
+        .audit({ ...source.key, mode: "private", reason, runId: source.runId })
+        .catch(() => undefined);
+    }
+  };
   let attemptAt = 0;
   let chain: Promise<unknown> = Promise.resolve();
 
-  /** Lifecycle work runs one at a time; `execute` only waits for it to settle. */
+  /** Lifecycle changes and ordinary commands share one queue. Dialog decisions can unblock it. */
   const serial = <T>(work: () => Promise<T>): Promise<T> => {
     const run = chain.then(work, work);
     chain = run.catch(() => undefined);
@@ -283,7 +303,7 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
   };
   const persist = async () => {
     if (state) {
-      state.dirty = live?.tracker.dirty ?? false;
+      state.dirty = retrySave || !!live?.tracker.dirty;
       await storage.put(STORAGE_KEY, state);
     }
   };
@@ -327,9 +347,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       await (marked ? setAlarm(now) : deleteAlarm());
       return;
     }
-    const busy = live?.tracker.dirty || state.runId !== null;
+    // Cookies can change without a CDP event, even between runs.
     const due = [
-      now + (busy ? DIRTY_MS : HEARTBEAT_MS),
+      now + DIRTY_MS,
+      heartbeatAt,
       state.lastCallAt + IDLE_MS,
       state.lastCallAt + HOLD_CAP_MS,
     ].filter((at) => at > now);
@@ -373,8 +394,12 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       await current.engine.close().catch(() => undefined);
     }
     if (sessionId) {
-      // Keep-alive is the backstop if this fails. Never close twice.
-      await binding.closeSession(sessionId).catch(() => undefined);
+      // A Live View link retains control until closure succeeds. Keep the marker for retry.
+      if (state?.claim) {
+        await binding.closeSession(sessionId);
+      } else {
+        await binding.closeSession(sessionId).catch(() => undefined);
+      }
     }
     if (state) {
       state.sessionId = null;
@@ -383,13 +408,22 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
 
   /** Exports and saves. A failed export or save degrades and keeps the last checkpoint. */
   const checkpoint = async (dismiss = false): Promise<DriverSaveOutcome> => {
+    const result = await saveCheckpoint(dismiss);
+    if (!result.saved && result.reason !== "unchanged") {
+      retrySave = true;
+      await audit(result.reason === "too_large" ? "too_large" : "save_failed");
+    }
+    return result;
+  };
+
+  const saveCheckpoint = async (
+    dismiss: boolean
+  ): Promise<DriverSaveOutcome> => {
     const engine = live?.controlled ? live : null;
     if (!(engine && state)) {
       return { reason: "failed", saved: false };
     }
-    if (inFlight > 0) {
-      return { reason: "unchanged", saved: false };
-    }
+
     const row = await currentRow().catch(() => null);
     if (!row) {
       return { reason: "failed", saved: false };
@@ -411,6 +445,7 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       if (result.saved) {
         // Only a stored export clears the dirty signal; a failed save retries.
         commit();
+        retrySave = false;
         state.lastCheckpointAt = clock.now();
         await persist();
         return result;
@@ -438,10 +473,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       return;
     }
     const claimant = state.claim.userId;
-    const row = await currentRow().catch(() => null);
+    const row = await currentRow();
     if (live?.controlled) {
       await checkpoint();
-    } else if (row) {
+    } else if (row && state.sessionId && !state.handingBack) {
       await deps
         .states()
         .degrade(row)
@@ -450,16 +485,24 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     if (row && takeover.size) {
       await deps
         .states()
-        .addOrigins(row.id, [...takeover])
+        .addOrigins(row.id, [...takeover], row.generation)
         .catch(() => undefined);
     }
     // Closing the whole session ends every Live View viewer.
     await closeLive(state.sessionId);
     if (row) {
+      await deps.states().rotate(row, { loginUserId: claimant });
+    }
+    if (!state.handingBack) {
       await deps
-        .states()
-        .rotate(row, { loginUserId: claimant })
-        .catch(() => null);
+        .audit({
+          ...state.key,
+          mode: "private",
+          reason: "handed_back",
+          runId: state.runId,
+          userId: claimant,
+        })
+        .catch(() => undefined);
     }
     takeover.clear();
     state.claim = null;
@@ -476,9 +519,7 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     if (!state) {
       return;
     }
-    const holding =
-      state.claim !== null ||
-      (await deps.waitsPending(waitKey(state)).catch(() => true));
+    await audit("control_lost");
     if (state.claim) {
       await handOver();
     } else {
@@ -491,15 +532,14 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       }
       await closeLive(state.sessionId);
     }
-    if (holding) {
-      await deps.loseSession(waitKey(state)).catch(() => undefined);
-    }
+    await deps.loseSession(waitKey(state)).catch(() => undefined);
     state.runId = state.releasing ? null : state.runId;
     state.releasing = false;
     await persist();
   };
 
   const idleClose = async (holding: boolean) => {
+    await audit("idle");
     if (!state) {
       return;
     }
@@ -522,6 +562,7 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     live.engine.controlled() &&
     state?.sessionId === live.sessionId &&
     state.generation === scope.generation &&
+    state.stateId === scope.stateId &&
     sameHosts(state.allowedHosts, next.allowedHosts);
 
   const acquire = async (
@@ -559,6 +600,14 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     }
     const saved = await store.load(row);
     if (saved.kind === "session_lost") {
+      await deps
+        .audit({
+          ...key,
+          mode: scope.mode,
+          reason: "restore_failed",
+          runId: scope.runId,
+        })
+        .catch(() => undefined);
       return lost;
     }
     const origins = await store.origins(row).catch(() => []);
@@ -567,6 +616,9 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       return acquired;
     }
     const sessionId = acquired;
+    retrySave = false;
+    attemptAt = 0;
+    heartbeatAt = clock.now() + HEARTBEAT_MS;
     const previous = state;
     state = {
       allowedHosts: next.allowedHosts,
@@ -598,9 +650,13 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
         saved.kind === "state" ? saved.state : null
       );
     } catch {
+      await audit("restore_failed");
       await closeLive(sessionId);
       await persist();
       return lost;
+    }
+    if (state.restore === "restored" || state.restore === "partial") {
+      await audit(state.restore);
     }
     await persist();
     await schedule();
@@ -649,29 +705,48 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     return trimmed || saved.trimmed ? "partial" : "restored";
   };
 
+  const finishRelease = async () => {
+    if (state?.releasing && live?.controlled) {
+      await checkpoint();
+      state.releasing = false;
+      state.runId = null;
+    }
+  };
+
+  const mayOpen = async (scope: DriverScope) => {
+    const row = await deps.states().current(scope);
+    return row && rowMatches(row, scope) && row.claimRunId === scope.runId;
+  };
+
   const open = async (
     scope: DriverScope,
     next: BrowserRunPolicy,
     claiming: boolean
   ): Promise<DriverOpened | BrowserError> => {
     await load();
+    // A delayed open must never displace a newer browser.
+    if (!(await mayOpen(scope))) {
+      return lost;
+    }
     // The alarm finishes a marked hand back first; it is due at once.
     if (state?.handingBack) {
       return error("busy", "The browser is being handed back. Try again.");
     }
     if (state?.claim && state.claim.generation !== scope.generation) {
+      await closeLive(state.sessionId);
       state.claim = null;
     }
     if (state?.claim && !claiming) {
       return error("busy", "A member has taken over the browser.");
     }
-    policy = next;
+    await finishRelease();
+    policy = { ...next, approvedOrigins: [] };
     for (const origin of next.visitedOrigins) {
       visited.add(origin);
     }
     if (state && usable(scope, next)) {
       if (!claiming) {
-        // Only agent calls move the idle deadline; claim() sets it for a new claim.
+        // Only agent calls move the idle deadline of a live session.
         state.runId = scope.runId;
         state.releasing = false;
         state.lastCallAt = clock.now();
@@ -702,6 +777,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
   const fenced = (scope: DriverScope, command: EngineCommand) =>
     !state ||
     state.generation !== scope.generation ||
+    state.stateId !== scope.stateId ||
+    state.runId !== scope.runId ||
+    state.releasing ||
+    command.scope.grantEpoch !== scope.grantEpoch ||
     command.scope.backend !== "browser_run" ||
     command.scope.conversationId !== scope.conversationId ||
     command.scope.generation !== scope.generation ||
@@ -712,8 +791,6 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     current: Live,
     command: EngineCommand
   ): Promise<EngineResult> => {
-    inFlight += 1;
-    authorized = authorizedOrigin(command);
     try {
       const result = await current.engine.execute(command);
       return current.dropped && !result.outcome.ok
@@ -721,18 +798,32 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
         : result;
     } catch {
       return { newOrigins: [], outcome: unknown };
-    } finally {
-      inFlight -= 1;
-      authorized = null;
     }
   };
 
-  const execute = async (
+  const runWithPolicy = async (
+    current: Live,
+    command: EngineCommand,
+    next: BrowserRunPolicy
+  ): Promise<EngineResult> => {
+    running = true;
+    authorized = authorizedOrigin(command);
+    policy = next;
+    try {
+      return await run(current, command);
+    } finally {
+      // Never leave a command's approval available to background navigation.
+      authorized = null;
+      policy = { ...next, approvedOrigins: [] };
+      running = false;
+    }
+  };
+
+  const dispatch = async (
     scope: DriverScope,
     next: BrowserRunPolicy,
     command: EngineCommand
   ): Promise<EngineResult> => {
-    await chain;
     await load();
     if (fenced(scope, command) || !state) {
       return { newOrigins: [], outcome: lost };
@@ -744,40 +835,75 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       };
     }
     const current = live;
-    if (!(current?.controlled && state.sessionId === current.sessionId)) {
+    const row = await currentRow();
+    if (
+      !(current && usable(scope, next)) ||
+      row?.claimRunId !== scope.runId ||
+      state.releasing
+    ) {
       return { newOrigins: [], outcome: lost };
     }
-    policy = next;
+
     state.lastCallAt = clock.now();
     state.runId = scope.runId;
     state.releasing = false;
     await persist();
-    const result = await run(current, command);
+    if (state.releasing) {
+      return { newOrigins: [], outcome: lost };
+    }
+    const result = await runWithPolicy(current, command, next);
     for (const origin of result.newOrigins) {
       visited.add(origin);
     }
     if (
       result.outcome.ok &&
       (command.tool === "browser_navigate" ||
+        command.tool === "browser_new_tab" ||
+        command.tool === "browser_history" ||
+        result.newOrigins.length > 0 ||
         command.tool === "browser_close_tab")
     ) {
-      await serial(() => checkpoint());
+      await checkpoint();
     }
     await schedule();
     return result;
+  };
+
+  const execute: BrowserRunHost["execute"] = async (scope, next, command) => {
+    // A dialog can unblock the running command. It shares that command's
+    // navigation policy without changing it or admitting another command.
+    if (command.tool === "browser_dialog" && running) {
+      if (!live || fenced(scope, command) || !usable(scope, next)) {
+        return { newOrigins: [], outcome: lost };
+      }
+      return run(live, command);
+    }
+    if (queued >= BROWSER_LIMITS.maxQueuedOperations + 1) {
+      return {
+        newOrigins: [],
+        outcome: error("busy", "Browser queue is full."),
+      };
+    }
+    queued += 1;
+    try {
+      return await serial(() => dispatch(scope, next, command));
+    } finally {
+      queued -= 1;
+    }
   };
 
   /** The heartbeat: the session is ours, controlled, and answers a CDP ping. */
   const alive = async (current: Live) =>
     current.controlled &&
     current.sessionId === state?.sessionId &&
-    (await withTimeout(
-      current.tracker.transport.send("Browser.getVersion"),
-      PING_TIMEOUT_MS
-    ).then(
-      () => true,
-      () => false
-    ));
+    (clock.now() < heartbeatAt ||
+      (await withTimeout(
+        current.tracker.transport.send("Browser.getVersion"),
+        PING_TIMEOUT_MS
+      ).then(
+        () => true,
+        () => false
+      )));
 
   /** Every 2 minutes during a run, or after 30 seconds when cookies or localStorage changed. */
   const saveDue = async (current: Live, now: number) => {
@@ -787,7 +913,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     }
     return (
       now - since >= DIRTY_MS &&
-      (await current.tracker.changed().catch(() => false))
+      (retrySave ||
+        (await withTimeout(current.tracker.changed(), PING_TIMEOUT_MS).catch(
+          () => false
+        )))
     );
   };
 
@@ -827,14 +956,17 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
         }
         const current = live;
         if (current && (await alive(current))) {
+          if (clock.now() >= heartbeatAt) {
+            heartbeatAt = clock.now() + HEARTBEAT_MS;
+          }
           await tick(current);
         } else {
           await dropControl(current);
         }
         await schedule();
       } catch {
-        // The platform retries a throwing alarm. The next one reschedules.
-        await schedule().catch(() => undefined);
+        // Retry a failed close or rotation without spinning an immediate alarm.
+        await setAlarm(clock.now() + DIRTY_MS);
       }
     });
   };
@@ -844,11 +976,14 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
     if (!state) {
       return;
     }
-    if (state.releasing) {
-      await checkpoint();
-      state.runId = null;
-      state.releasing = false;
+    // Recover a run-end notice lost after the D1 fence committed.
+    if (state.runId && !state.claim && !state.releasing) {
+      const row = await currentRow();
+      if (row && row.claimRunId !== state.runId) {
+        state.releasing = true;
+      }
     }
+    await finishRelease();
     const now = clock.now();
     const holding =
       state.claim !== null ||
@@ -900,10 +1035,10 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
         if (!state) {
           return lost;
         }
-        // A re-claim by the same member (a page reload) keeps the cap running.
+        // A pending request and its claim share the cap from the last agent call.
         if (state.claim?.userId !== userId) {
           takeover.clear();
-          state.lastCallAt = clock.now();
+          state.runId = scope.runId;
         }
         state.claim = { generation: scope.generation, userId };
         await persist();
@@ -914,10 +1049,16 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
       await load();
       return holder();
     },
-    end: (_scope: DriverScope, _reason: DriverEndReason) =>
+    end: (scope: DriverScope, _reason: DriverEndReason) =>
       serial(async () => {
         await load();
-        await closeLive(state?.sessionId ?? null);
+        if (
+          state?.generation !== scope.generation ||
+          state.stateId !== scope.stateId
+        ) {
+          return;
+        }
+        await closeLive(state.sessionId);
         await storage.delete(STORAGE_KEY);
         await deleteAlarm();
         state = null;
@@ -944,7 +1085,7 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
         if (!state || holder() !== userId) {
           return error("denied", "Only the member who took over can view it.");
         }
-        if (!(state.sessionId && live?.controlled)) {
+        if (!(state.sessionId && live?.controlled && (await currentRow()))) {
           return lost;
         }
         try {
@@ -952,6 +1093,9 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
             expiresInMs: LIVE_VIEW_MS,
             mode: "full",
           });
+          if (holder() !== userId) {
+            return lost;
+          }
           return {
             expiresAt: new Date(clock.now() + LIVE_VIEW_MS).toISOString(),
             url: view.devtoolsFrontendUrl,
@@ -960,13 +1104,25 @@ export function createBrowserRunCore(deps: BrowserRunCoreDeps): BrowserRunCore {
           return error("offline", "The Live View link could not be made.");
         }
       }),
-    open: (scope, next) => serial(() => open(scope, next, false)),
+    open: (scope, next) => {
+      // A dialog decision still goes through open while its command is running.
+      if (
+        running &&
+        state?.runId === scope.runId &&
+        !state.releasing &&
+        usable(scope, next)
+      ) {
+        return Promise.resolve({ resumed: true });
+      }
+      return serial(() => open(scope, next, false));
+    },
     release: async (scope) => {
       await load();
       if (
         !state ||
         state.generation !== scope.generation ||
-        state.runId !== scope.runId
+        state.runId !== scope.runId ||
+        state.releasing
       ) {
         return;
       }

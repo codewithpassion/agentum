@@ -117,7 +117,10 @@ const fakeHost = () => {
       calls.push({ method: "release", scope });
       return Promise.resolve();
     },
-    save: () => Promise.resolve({ reason: "unchanged", saved: false }),
+    save: () => {
+      calls.push({ method: "save" });
+      return Promise.resolve({ reason: "unchanged", saved: false });
+    },
   };
   return { calls, host, state };
 };
@@ -128,6 +131,7 @@ let agentId: string;
 let runs: ReturnType<typeof createRunsService>;
 let requests: ReturnType<typeof createRequestsService>;
 let sessionsApi: ReturnType<typeof createBrowserSessions>;
+let events: ReturnType<typeof createEventsService>;
 let fake: ReturnType<typeof fakeHost>;
 
 beforeEach(async () => {
@@ -151,7 +155,7 @@ beforeEach(async () => {
     get: () => Promise.resolve(null),
     put: () => Promise.resolve(),
   };
-  const events = createEventsService({ blobs, db });
+  events = createEventsService({ blobs, db });
   const adapter = (kind: "cloud" | "managed"): RuntimeAdapter => ({
     cancel: () => Promise.resolve(),
     dispatch: () => Promise.resolve(),
@@ -766,6 +770,16 @@ test("archiving the agent ends its browsers", async () => {
 test("a takeover claims through the host and shows Live View to the claimant only", async () => {
   const { conversationId, principal } = await start();
   const target = { backend: "browser_run", conversationId } as const;
+  await expect(sessionsApi.takeovers.claim(target, "u1")).rejects.toThrow(
+    ServiceError
+  );
+  await requests.open(principal, {
+    kind: "takeover",
+    reason: "Sign in",
+    runId: principal.runId,
+    target: "browser",
+    toolUseId: "take",
+  });
   await sessionsApi.takeovers.claim(target, "u1");
   expect(callsOf("claim")).toHaveLength(1);
   expect(await sessionsApi.takeovers.claimant(target)).toBe("u1");
@@ -784,4 +798,117 @@ test("a takeover claims through the host and shows Live View to the claimant onl
   ).rejects.toThrow(ServiceError);
   await sessionsApi.takeovers.handBack(target);
   expect(await sessionsApi.takeovers.claimant(target)).toBeNull();
+  const records = await audits();
+  expect(records[0]?.runId).toBe(principal.runId);
+  expect(records.map((r) => JSON.parse(r.payload ?? "{}").reason)).toEqual([
+    "claimed",
+    "handed_back",
+  ]);
+  expect(JSON.stringify(records)).not.toContain("live.example");
+});
+
+test("a click with an ask rule consumes one approval and audits the decision without page data", async () => {
+  const { principal } = await start();
+  await requests.setRule(member, {
+    agentId,
+    mode: "ask",
+    toolKey: "harbourmaster/browser_click",
+  });
+  const click = () =>
+    sessionsApi.call(principal, {
+      input: { selector: "#private-selector" },
+      tool: "browser_click",
+    });
+  const first = await click();
+  expect(first.outcome).toMatchObject({ code: "approval_required" });
+  expect(callsOf("open")).toHaveLength(0);
+  await requests.answer(member, {
+    answer: { decision: "allow_once" },
+    requestId: (first.outcome as { requestId: string }).requestId,
+    via: "web",
+  });
+  expect((await click()).outcome.ok).toBe(true);
+  const again = await click();
+  expect(again.outcome).toMatchObject({ code: "approval_required" });
+  await requests.answer(member, {
+    answer: { decision: "deny", note: "private-note" },
+    requestId: (again.outcome as { requestId: string }).requestId,
+    via: "web",
+  });
+  expect(callsOf("execute")).toHaveLength(1);
+  const records = await audits();
+  expect(records.map((row) => JSON.parse(row.payload ?? "{}").action)).toEqual([
+    "browser_click",
+    "grant",
+    "browser_click",
+    "browser_click",
+    "denial",
+  ]);
+  expect(JSON.stringify(records)).not.toContain("private-");
+});
+
+test("session loss at open cancels outstanding browser waits", async () => {
+  await setConfig({ browserNewDestinations: true });
+  const { principal } = await start();
+  await navigate(principal, "https://new.example/path");
+  fake.host.open = async () => ({
+    code: "session_lost",
+    message: "lost",
+    ok: false,
+  });
+  await snapshot(principal);
+  expect((await db.select().from(runRequests))[0]?.status).toBe("cancelled");
+});
+
+test("a run ending during open prevents dispatch", async () => {
+  const { principal, runId } = await start();
+  fake.host.open = async () => {
+    await runs.completeRun(system, runId, { status: "done" });
+    return { resumed: true };
+  };
+  expect((await snapshot(principal)).outcome.ok).toBe(false);
+  expect(callsOf("execute")).toHaveLength(0);
+});
+
+test("a Guardrails change closes the session but keeps the conversation checkpoint", async () => {
+  const { principal, conversationId } = await start();
+  await snapshot(principal);
+  const [before] = await stateRows();
+  await sessionsApi.endConversation({
+    cause: "guardrails_changed",
+    conversationId,
+    workspaceId: "w1",
+  });
+  const [after] = await stateRows();
+  expect(after?.id).toBe(before?.id);
+  expect(after?.generation).not.toBe(before?.generation);
+  expect(callsOf("save")).toHaveLength(1);
+  expect(callsOf("end")).toHaveLength(1);
+});
+
+test("a missing machine assignment is refused and the uninstalled machine driver answers offline", async () => {
+  const { principal } = await start();
+  await setConfig({ browserLocation: "machine", browserMachineId: "other" });
+  expect((await snapshot(principal)).outcome).toMatchObject({ code: "denied" });
+  expect(await stateRows()).toHaveLength(0);
+  expect(
+    await sessionsApi.drivers("machine").open({} as DriverScope)
+  ).toMatchObject({ code: "offline" });
+});
+
+test("an appended interruption releases and audits the claim once across both listeners", async () => {
+  const { principal, runId } = await start();
+  await snapshot(principal);
+  const event = await events.append({
+    actor: { id: "system", kind: "system" },
+    agentId,
+    runId,
+    type: "run.interrupted",
+    workspaceId: "w1",
+  });
+  await sessionsApi.onEvent(event);
+  expect(callsOf("release")).toHaveLength(1);
+  expect(
+    (await audits()).map((row) => JSON.parse(row.payload ?? "{}").reason)
+  ).toEqual(["dispatched", "run_ended"]);
 });

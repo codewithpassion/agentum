@@ -28,6 +28,7 @@ export class BrowserRunConversation extends DurableObject<Env> {
       return services;
     };
     this.#core = createBrowserRunCore({
+      audit: (entry) => composed().browserSessions.auditLifecycle(entry),
       binding: {
         acquire: (options) => env.BROWSER.acquire(options),
         closeSession: (sessionId) => env.BROWSER.closeSession(sessionId),

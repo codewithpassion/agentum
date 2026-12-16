@@ -362,7 +362,7 @@ export const createBrowserSettingsService = ({
       if (placementChanged || guardrailsChanged) {
         await endBrowsers({
           agentId: input.agentId,
-          cause: "settings_changed",
+          cause: placementChanged ? "settings_changed" : "guardrails_changed",
           workspaceId,
         });
       }

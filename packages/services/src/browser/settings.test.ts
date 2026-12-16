@@ -331,7 +331,7 @@ test("endBrowsers runs on a location, mode or Browser Run allowlist change only"
     agentId: agent.id,
     allowedHosts: ["example.com"],
   });
-  expect(ended).toHaveLength(1);
+  expect(ended).toEqual([{ agentId: agent.id, cause: "guardrails_changed" }]);
   // Setting the stored values again changes nothing.
   await service.update(owner, {
     agentId: agent.id,

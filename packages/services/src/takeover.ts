@@ -107,16 +107,16 @@ export const createTakeoverService = ({
     note?: string
   ) => {
     const { row, user, display } = await load(principal, requestId);
-    const browserTarget = browserTargetOf(display.target);
-    // Only the member who claimed a browser hands it back; checked before the request is answered.
-    if (browserTarget && (await claimantOf(browserTarget)) !== user.userId) {
-      throw new ForbiddenError("takeover.handBack");
-    }
-    const answered = await requests.answer(user, {
-      answer: note ? { note } : {},
-      requestId,
-      via: "web",
-    });
+
+    const answered = await requests.answer(
+      user,
+      {
+        answer: note ? { note } : {},
+        requestId,
+        via: "web",
+      },
+      claimantOf
+    );
     await lease?.release(display.target);
     if (display.target.kind !== "computer") {
       return;

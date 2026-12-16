@@ -79,9 +79,11 @@ function setup(
   let now = START;
   let alarmAt: number | null = null;
   const calls: string[] = [];
+  const audits: Parameters<BrowserRunCoreDeps["audit"]>[0][] = [];
   const sockets: ReturnType<typeof fakeSocket>[] = [];
   let row = {
     agentId: "agent",
+    claimRunId: "run-1",
     generation: 7,
     id: "state-1",
     workspaceId: "ws",
@@ -131,6 +133,10 @@ function setup(
     sweep: async () => ({ objects: 0, pendingVersions: 0, states: 0 }),
   };
   const deps: BrowserRunCoreDeps = {
+    audit: (entry) => {
+      audits.push(entry);
+      return Promise.resolve();
+    },
     binding: {
       acquire: async (input) => {
         calls.push(
@@ -202,6 +208,7 @@ function setup(
     get alarmAt() {
       return alarmAt;
     },
+    audits,
     behaviour,
     calls,
     core,
@@ -306,6 +313,7 @@ describe("open", () => {
       Promise.reject(new Error("Rate limit exceeded: 429"));
     expect(await t.core.open(scope, policy)).toMatchObject({ code: "busy" });
     expect(isQuotaError(new Error("socket hang up"))).toBe(false);
+    expect(isQuotaError({ status: 429 })).toBe(true);
   });
 
   test("eviction: a fresh instance closes the stored session and restores into a new one", async () => {
@@ -375,17 +383,18 @@ describe("execute", () => {
 
   test("destination policy", async () => {
     const t = setup();
-    await t.core.open(scope, {
+    const restricted = {
       ...policy,
       allowedHosts: ["*.example.com", "seen.example"],
       approvedOrigins: ["https://ok.example.com"],
-    });
+    };
+    await t.core.open(scope, restricted);
     const destination = (
       origin: string,
       kind: DestinationKind = "navigation"
     ) => t.engines[0]?.deps.destination(origin, kind);
     expect(destination("https://seen.example")).toBe("allow");
-    expect(destination("https://ok.example.com")).toBe("allow");
+    expect(destination("https://ok.example.com")).toBe("approval");
     expect(destination("https://new.example.com")).toBe("approval");
     expect(destination("https://new.example.com", "subresource")).toBe("allow");
     expect(destination("https://other.test")).toBe("deny");
@@ -400,7 +409,7 @@ describe("execute", () => {
         outcome: { ok: true } as EngineResult["outcome"],
       });
     };
-    await t.core.execute(scope, policy, {
+    await t.core.execute(scope, restricted, {
       ...command("browser_navigate"),
       input: { tabId: "t", url: "https://new.example.com/x" },
       navigationAuthorized: true,
@@ -513,7 +522,7 @@ describe("alarm", () => {
     expect(count(t.calls, "save")).toBe(1);
     t.sockets[0]?.setCookies([{ name: "sid" }]);
     t.behaviour.save = async () => ({ reason: "failed", saved: false });
-    await t.runUntil(START + 90_000);
+    await t.runUntil(START + 30_000);
     expect(count(t.calls, "save")).toBe(2);
     t.behaviour.save = async () => ({ saved: true, version: 2 });
     await t.runUntil(START + 3 * MINUTE);
@@ -542,6 +551,9 @@ describe("crash at each save step", () => {
     await t.runUntil(START + IDLE_MS);
     expect(t.calls).toContain("degrade");
     expect(t.calls).not.toContain("save");
+    expect(t.audits.map((a) => a.reason)).toContain("restored");
+    expect(t.audits.map((a) => a.reason)).toContain("save_failed");
+    expect(JSON.stringify(t.audits)).not.toContain("export");
     expect(count(t.calls, "close")).toBe(1);
   });
 
@@ -615,8 +627,10 @@ describe("takeover", () => {
   });
 
   test("a claim at the 30-minute cap hands back and voids the waits", async () => {
-    const t = setup();
+    const t = setup({ waits: true });
     await t.core.open(scope, policy);
+    // Time waiting for a member is part of the same 30-minute cap.
+    await t.runUntil(START + 12 * MINUTE);
     await t.core.claim(scope, policy, "user-a");
     await t.runUntil(START + 20 * MINUTE);
     // A re-claim after a page reload does not extend the cap.
@@ -643,4 +657,139 @@ test("end closes the session and deletes storage", async () => {
   expect(t.storage.size).toBe(0);
   expect(t.alarmAt).toBeNull();
   expect((await t.core.capabilities(scope)).enforcement).toBe("enforced");
+});
+
+test("parallel commands and opens cannot borrow or overwrite navigation permissions", async () => {
+  const t = setup();
+  await t.core.open(scope, policy);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const decisions: string[] = [];
+  const destination = () =>
+    t.engines[0]?.deps.destination("https://new.example", "navigation");
+  t.behaviour.execute = async (cmd) => {
+    if (cmd.tool === "browser_navigate") {
+      entered.resolve();
+      await resume.promise;
+    }
+    decisions.push(String(destination()));
+    return { newOrigins: [], outcome: { ok: true } as EngineResult["outcome"] };
+  };
+  const first = t.core.execute(
+    scope,
+    { ...policy, approvedOrigins: ["https://new.example"] },
+    command("browser_navigate", { navigationAuthorized: true })
+  );
+  await entered.promise;
+  const opening = t.core.open(scope, policy);
+  const second = t.core.execute(scope, policy, command("browser_click"));
+  await Promise.resolve();
+  resume.resolve();
+  await Promise.all([opening, first, second]);
+  expect(decisions).toEqual(["allow", "approval"]);
+  expect(destination()).toBe("approval");
+});
+
+test("a stale open or end cannot evict the current generation, and release fences commands", async () => {
+  const t = setup();
+  await t.core.open(scope, policy);
+  const stale = { ...scope, generation: 6 };
+  expect(await t.core.open(stale, policy)).toMatchObject({
+    code: "session_lost",
+  });
+  await t.core.end(stale, "forgotten");
+  expect(count(t.calls, "close")).toBe(0);
+  await t.core.release(scope);
+  expect(
+    (await t.core.execute(scope, policy, command("browser_click"))).outcome
+  ).toMatchObject({ code: "session_lost" });
+});
+
+test("failed run-end saves retry after 30 seconds even with unchanged cookies", async () => {
+  const t = setup();
+  await t.core.open(scope, policy);
+  await t.runUntil(START + 30_000);
+  t.behaviour.save = async () => ({ reason: "failed", saved: false });
+  await t.core.release(scope);
+  await t.runUntil(t.now);
+  t.behaviour.save = async () => ({ saved: true, version: 2 });
+  await t.runUntil(t.now + 30_000);
+  expect(count(t.calls, "save")).toBe(3);
+});
+
+test("a failed Live View close keeps agent calls blocked until retry", async () => {
+  const t = setup();
+  await t.core.claim(scope, policy, "user-a");
+  t.behaviour.closeSession = () => Promise.reject(new Error("binding"));
+  await t.core.handBack(key);
+  await t.runUntil(START);
+  expect(await t.core.open(scope, policy)).toMatchObject({ code: "busy" });
+  expect(t.calls).not.toContain("rotate:user-a");
+  t.behaviour.closeSession = () => Promise.resolve({});
+  await t.runUntil(START + MINUTE);
+  expect(count(t.calls, "close")).toBe(2);
+  expect(t.calls).toContain("rotate:user-a");
+});
+
+test("a heartbeat recovers a missed owner notice after the claim was cleared", async () => {
+  const t = setup();
+  await t.core.open(scope, policy);
+  const store = t.deps.states();
+  const row = await store.current(scope);
+  if (!row) {
+    throw new Error("missing state");
+  }
+  store.current = () => Promise.resolve({ ...row, claimRunId: null });
+  await t.runUntil(START + 4 * MINUTE);
+  expect(count(t.calls, "save")).toBe(1);
+  expect(t.storage.get("browser-run")).toMatchObject({ runId: null });
+});
+
+test("a dialog bypasses a full queue without changing the running policy", async () => {
+  const t = setup();
+  await t.core.open(scope, policy);
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  t.behaviour.execute = async (cmd) => {
+    if (cmd.tool === "browser_navigate") {
+      entered.resolve();
+      await resume.promise;
+    }
+    if (cmd.tool === "browser_dialog") {
+      resume.resolve();
+    }
+    return { newOrigins: [], outcome: { ok: true } as EngineResult["outcome"] };
+  };
+  const first = t.core.execute(
+    scope,
+    policy,
+    command("browser_navigate", { navigationAuthorized: true })
+  );
+  await entered.promise;
+  const pending = Array.from({ length: 8 }, () =>
+    t.core.execute(scope, policy, command("browser_click"))
+  );
+  expect(
+    (await t.core.execute(scope, policy, command("browser_click"))).outcome
+  ).toMatchObject({ code: "busy" });
+  expect(await t.core.open(scope, policy)).toEqual({ resumed: true });
+  const dialog = await t.core.execute(scope, policy, {
+    ...command("browser_click"),
+    input: { action: "inspect" },
+    tool: "browser_dialog",
+  } as EngineCommand);
+  expect(dialog.outcome.ok).toBe(true);
+  await Promise.all([first, ...pending]);
+  expect(
+    t.engines[0]?.deps.destination("https://new.example", "navigation")
+  ).toBe("approval");
+});
+
+test("the cookie poll runs at 30 seconds and the heartbeat pings at 60", async () => {
+  const t = setup();
+  await t.core.open(scope, policy);
+  await t.runUntil(START + MINUTE - 1);
+  expect(t.sockets[0]?.pings()).toBe(0);
+  await t.runUntil(START + MINUTE);
+  expect(t.sockets[0]?.pings()).toBe(1);
 });

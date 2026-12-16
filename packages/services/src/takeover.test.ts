@@ -617,3 +617,13 @@ test("liveView refuses a computer takeover", async () => {
     code: "conflict",
   });
 });
+
+test("the generic answer route cannot hand back a claimed browser", async () => {
+  const request = await openBrowser();
+  const { takeover } = browserFake();
+  await takeover.take(user, request.id);
+  await expect(
+    requests.answer(other, { answer: {}, requestId: request.id, via: "web" })
+  ).rejects.toMatchObject({ code: "forbidden" });
+  await takeover.handBack(user, request.id);
+});

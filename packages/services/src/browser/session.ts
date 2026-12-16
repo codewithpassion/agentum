@@ -32,10 +32,11 @@ import {
   browserBackendOf,
   browserEnabled,
   browserToolKey,
+  browserToolOfKey,
   browserToolSpec,
 } from "@repo/protocol/browser";
 import type { GateRequest } from "@repo/protocol/browser-gate";
-import { and, eq, inArray, notInArray, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import { ulid } from "ulidx";
 import { findAgent } from "../agents.ts";
 import { authorize, can, ForbiddenError } from "../authz.ts";
@@ -86,6 +87,7 @@ export type BrowserEndCause =
   | "agent_archived"
   | "forgotten"
   | "settings_changed"
+  | "guardrails_changed"
   | "machine_changed";
 
 /** The capability line a conversation shows, or null when it has no browser. */
@@ -128,7 +130,38 @@ export interface BrowserTakeovers {
   ) => Promise<{ expiresAt: string; url: string }>;
 }
 
+const lifecycleActions = {
+  approval_denied: "denial",
+  approval_granted: "grant",
+  claim_denied: "denial",
+  claimed: "takeover",
+  control_lost: "end",
+  ended: "end",
+  expired: "end",
+  forgotten: "end",
+  grant_revoked: "revocation",
+  handed_back: "revocation",
+  idle: "end",
+  machine_changed: "end",
+  partial: "restore",
+  restore_failed: "restore",
+  restored: "restore",
+  revoked: "revocation",
+  run_ended: "end",
+  save_failed: "save_failure",
+  settings_changed: "end",
+  too_large: "save_failure",
+} as const;
+
+export interface BrowserLifecycle extends BrowserConversationKey {
+  mode: DriverScope["mode"];
+  reason: keyof typeof lifecycleActions;
+  runId: string | null;
+  userId?: string;
+}
+
 export interface BrowserSessions {
+  auditLifecycle: (entry: BrowserLifecycle) => Promise<void>;
   /** One browser tool call from a run. Answers the tool's result or a stable error code. */
   call: <Name extends BrowserToolName>(
     principal: Principal,
@@ -187,12 +220,14 @@ const END_REASONS: Readonly<Record<BrowserEndCause, DriverEndReason>> = {
   agent_archived: "ended",
   conversation_archived: "ended",
   forgotten: "forgotten",
+  guardrails_changed: "settings_changed",
   machine_changed: "machine_changed",
   settings_changed: "settings_changed",
 };
 
 /** Fixed audit reason codes. Never page material or a driver error. */
 type AuditReason =
+  | "assignment_changed"
   | "agent_inactive"
   | "approval_pending"
   | "browser_off"
@@ -307,8 +342,8 @@ const durabilityOf = (
     : "none";
 };
 
-const log = (what: string) => (error: unknown) => {
-  console.error(what, error instanceof Error ? error.name : "non-error thrown");
+const log = (what: string) => (_error: unknown) => {
+  console.error(what);
 };
 
 interface Checked {
@@ -362,6 +397,82 @@ export const createBrowserSessions = (
     };
   };
 
+  const auditLifecycle = async ({
+    agentId,
+    workspaceId,
+    conversationId,
+    runId,
+    mode,
+    reason,
+    userId,
+  }: BrowserLifecycle) => {
+    const action = lifecycleActions[reason];
+    const outcome = action === "denial" ? "denied" : "success";
+    const failed = action === "save_failure" || reason === "restore_failed";
+    await deps.events
+      .append({
+        actor: userId
+          ? { id: userId, kind: "user" }
+          : { id: "system", kind: "system" },
+        agentId,
+        payload: {
+          action,
+          host: null,
+          mode,
+          outcome: failed ? "failed" : outcome,
+          reason,
+        },
+        runId: runId || null,
+        sessionId: conversationId,
+        type: "browser.action",
+        workspaceId,
+      })
+      .catch(log("Auditing a browser lifecycle event failed"));
+  };
+
+  const auditDecision = async (event: EventRecord) => {
+    const { requestId } = event.payload;
+    if (typeof requestId !== "string") {
+      return;
+    }
+    const [row] = await db
+      .select()
+      .from(runRequests)
+      .where(
+        and(
+          eq(runRequests.workspaceId, event.workspaceId),
+          eq(runRequests.id, requestId)
+        )
+      );
+    if (
+      !(
+        row?.answeredBy &&
+        (row.kind === "browser_grant" ||
+          (row.toolKey && browserToolOfKey(row.toolKey)))
+      )
+    ) {
+      return;
+    }
+    const agent = await findAgent(db, {
+      id: row.agentId,
+      workspaceId: row.workspaceId,
+    });
+    const answer = JSON.parse(row.answer ?? "{}");
+    const allowed =
+      answer.granted === true ||
+      answer.decision === "allow_once" ||
+      answer.decision === "always_allow";
+    await auditLifecycle({
+      agentId: row.agentId,
+      conversationId: row.sessionId,
+      mode: browserSettingsOf(row.agentId, agent?.runtimeConfig ?? {}).mode,
+      reason: allowed ? "approval_granted" : "approval_denied",
+      runId: row.runId,
+      userId: row.answeredBy,
+      workspaceId: row.workspaceId,
+    });
+  };
+
   /**
    * Rule 7: drops a run's claim on one state with a compare-and-set, so the
    * two listeners and the tick release it once. Bumps the run fence and
@@ -377,12 +488,20 @@ export const createBrowserSessions = (
         updatedAt: now(),
       })
       .where(
-        and(eq(browserStates.id, row.id), eq(browserStates.claimRunId, runId))
+        and(
+          eq(browserStates.id, row.id),
+          eq(browserStates.generation, row.generation),
+          eq(browserStates.claimRunId, runId)
+        )
       )
       .returning();
     if (!updated) {
       return;
     }
+    if (row.grantEpoch) {
+      await auditLifecycle({ ...row, reason: "grant_revoked", runId });
+    }
+    await auditLifecycle({ ...row, reason: "run_ended", runId });
     await drivers(updated.backend)
       .release(scopeOf(updated, runId))
       .catch(log("Releasing a browser failed"));
@@ -398,7 +517,8 @@ export const createBrowserSessions = (
             reason
           );
         } finally {
-          await states.forget(row);
+          await states.forget(row, row.generation);
+          await auditLifecycle({ ...row, reason, runId: row.claimRunId });
         }
       })
     );
@@ -421,7 +541,29 @@ export const createBrowserSessions = (
       workspaceId: input.workspaceId,
     });
     try {
-      await endRows(rows, END_REASONS[input.cause]);
+      if (input.cause === "guardrails_changed") {
+        await Promise.all(
+          rows
+            .filter((row) => row.backend === "browser_run")
+            .map(async (row) => {
+              const scope = scopeOf(row, row.claimRunId ?? "");
+              const host = deps.hosts.browser_run;
+              try {
+                await host?.save(scope);
+              } finally {
+                await states.rotate(row);
+                await host?.end(scope, "settings_changed");
+              }
+              await auditLifecycle({
+                ...row,
+                reason: "settings_changed",
+                runId: row.claimRunId,
+              });
+            })
+        );
+      } else {
+        await endRows(rows, END_REASONS[input.cause]);
+      }
     } finally {
       await gate.loseSession({
         conversationId: input.conversationId,
@@ -456,6 +598,10 @@ export const createBrowserSessions = (
     if ((await peerRootsOf(db, run)).length > 0) {
       throw new Refused(DENIED_PEER, "peer_run");
     }
+    return { ...(await checkedAgent(run)), principal, run };
+  };
+
+  const checkedAgent = async (run: RunRecord) => {
     const agent = await findAgent(db, {
       id: run.agentId,
       workspaceId: run.workspaceId,
@@ -468,12 +614,21 @@ export const createBrowserSessions = (
       throw new Refused(DENIED_AGENT, "browser_off");
     }
     const settings = browserSettingsOf(agent.id, config);
+    const assigned =
+      agent.runtime === "machine" ? agent.machineId : agent.computerMachineId;
+    if (
+      settings.location === "machine" &&
+      (!assigned || assigned !== settings.machineId)
+    ) {
+      throw new Refused(
+        refusal("denied", "The browser computer assignment has changed."),
+        "assignment_changed"
+      );
+    }
     return {
       agentId: agent.id,
       backend: browserBackendOf(settings.location, settings.mode),
       config,
-      principal,
-      run,
       settings,
     };
   };
@@ -602,7 +757,7 @@ export const createBrowserSessions = (
     { backend, run }: Checked,
     tool: BrowserToolName,
     input: unknown
-  ): Promise<() => Promise<void>> => {
+  ): Promise<(() => Promise<void>) | null> => {
     const toolKey = browserToolKey(tool);
     let grantEpoch: number | null = null;
     if (backend === "shared_tab") {
@@ -661,6 +816,12 @@ export const createBrowserSessions = (
         "approval_pending"
       );
     }
+    if (
+      !(decision.intentId || browserToolSpec(tool).inputRules) &&
+      backend !== "shared_tab"
+    ) {
+      return null;
+    }
     if (!decision.intentId) {
       throw new Refused(DENIED_NO_INTENT, "no_intent");
     }
@@ -668,16 +829,48 @@ export const createBrowserSessions = (
   };
 
   /** Puts the run's claim on the state. Another run's leftover claim is ended first. */
-  const claim = async (row: BrowserStateRow, runId: string) => {
+  const claim = async (
+    row: BrowserStateRow,
+    runId: string,
+    machineId: string | null
+  ) => {
     if (row.claimRunId && row.claimRunId !== runId) {
+      const previous = await loadRun(db, row.claimRunId, row.workspaceId);
+      if (previous?.status === "running" || previous?.status === "waiting") {
+        throw new Refused(DENIED_RUN, "run_not_live");
+      }
       await releaseClaim(row, row.claimRunId);
     }
     const [claimed] = await db
       .update(browserStates)
-      .set({ claimRunId: runId })
-      .where(eq(browserStates.id, row.id))
+      .set({ claimRunId: runId, machineId })
+      .where(
+        and(
+          eq(browserStates.id, row.id),
+          eq(browserStates.generation, row.generation),
+          or(
+            isNull(browserStates.claimRunId),
+            eq(browserStates.claimRunId, runId)
+          ),
+          inArray(
+            browserStates.conversationId,
+            db
+              .select({ id: runs.sessionId })
+              .from(runs)
+              .where(
+                and(
+                  eq(runs.id, runId),
+                  inArray(runs.status, ["running", "waiting"])
+                )
+              )
+          )
+        )
+      )
       .returning();
-    return claimed ?? row;
+    if (!claimed) {
+      throw new Refused(DENIED_RUN, "run_not_live");
+    }
+    return claimed;
   };
 
   /** The engine's answer as the agent sees it: captures stored, late discovery and session loss handled. */
@@ -691,9 +884,17 @@ export const createBrowserSessions = (
     result: BrowserCallResult<BrowserToolName>;
   }> => {
     const { run } = checked;
+    const current = await states.current(row);
+    if (
+      current?.generation !== row.generation ||
+      current.id !== row.id ||
+      current.claimRunId !== run.id
+    ) {
+      return { reason: "failed", result: { outcome: OUTCOME_UNKNOWN } };
+    }
     if (result.newOrigins.length > 0) {
       await states
-        .addOrigins(row.id, result.newOrigins)
+        .addOrigins(row.id, result.newOrigins, row.generation)
         .catch(log("Recording visited origins failed"));
       // A late-discovery approval is used up by the navigation that reached it.
       await Promise.all(
@@ -775,10 +976,18 @@ export const createBrowserSessions = (
     tool: Exclude<BrowserToolName, "browser_capabilities">,
     input: unknown
   ): Promise<(() => Promise<void>) | null> => {
-    if (!browserToolSpec(tool).inputRules) {
+    const spec = browserToolSpec(tool);
+    if (
+      !spec.inputRules &&
+      spec.askDefault === "never" &&
+      checked.backend !== "shared_tab"
+    ) {
       return null;
     }
     const consume = await requireIntent(principal, checked, tool, input);
+    if (!consume) {
+      return null;
+    }
     const target = isNavigation(tool)
       ? originOf((input as { url?: unknown }).url)
       : null;
@@ -810,7 +1019,25 @@ export const createBrowserSessions = (
       .open(scope)
       .catch((): BrowserError => OUTCOME_UNKNOWN);
     if (isError(open)) {
+      if (
+        open.code === "session_lost" &&
+        (await states.current(scope))?.generation === scope.generation
+      ) {
+        await gate.loseSession({
+          conversationId: scope.conversationId,
+          workspaceId: scope.workspaceId,
+        });
+      }
       throw new Refused(open, "open_failed");
+    }
+    const current = await states.current(scope);
+    if (
+      current?.generation !== scope.generation ||
+      current.claimRunId !== scope.runId ||
+      current.id !== scope.stateId ||
+      current.grantEpoch !== scope.grantEpoch
+    ) {
+      throw new Refused(DENIED_RUN, "run_not_live");
     }
     await beforeRun?.();
     return await driver
@@ -845,7 +1072,7 @@ export const createBrowserSessions = (
       mode: settings.mode,
       workspaceId: run.workspaceId,
     });
-    const row = await claim(opened, run.id);
+    const row = await claim(opened, run.id, settings.machineId);
     const allowedOrigins =
       backend === "browser_run"
         ? (browserRunAllowedHosts(agentId, config) ?? [])
@@ -865,7 +1092,13 @@ export const createBrowserSessions = (
       },
       tool,
     } as EngineCommand;
-    const result = await execute(backend, scope, command, consumeIntent);
+    const result = await execute(backend, scope, command, async () => {
+      const fresh = await check(principal);
+      if (JSON.stringify(fresh.settings) !== JSON.stringify(settings)) {
+        throw new Refused(DENIED_AGENT, "browser_off");
+      }
+      await consumeIntent?.();
+    });
     return finish(principal, checked, row, result);
   };
 
@@ -1042,6 +1275,23 @@ export const createBrowserSessions = (
     return { host, key };
   };
 
+  const pendingTakeover = async (key: BrowserConversationKey) => {
+    const [request] = await db
+      .select({ id: runRequests.id, runId: runRequests.runId })
+      .from(runRequests)
+      .where(
+        and(
+          eq(runRequests.workspaceId, key.workspaceId),
+          eq(runRequests.sessionId, key.conversationId),
+          eq(runRequests.agentId, key.agentId),
+          eq(runRequests.status, "pending"),
+          eq(runRequests.kind, "takeover"),
+          sql`json_extract(${runRequests.display}, '$.target.kind') = 'browser'`
+        )
+      );
+    return request;
+  };
+
   const takeovers: BrowserTakeovers = {
     claim: async (target, userId) => {
       const found = await takeoverHost(target);
@@ -1049,24 +1299,32 @@ export const createBrowserSessions = (
         throw new ServiceError("conflict", NO_TAKEOVER);
       }
       const { host, key } = found;
-      const agent = await findAgent(db, {
-        id: key.agentId,
-        workspaceId: key.workspaceId,
-      });
-      const config = (agent?.runtimeConfig ?? {}) as Record<string, unknown>;
-      const settings = browserSettingsOf(key.agentId, config);
+      const pending = await pendingTakeover(key);
+      if (!pending) {
+        throw new ServiceError("conflict", NO_TAKEOVER);
+      }
+      const run = await loadRun(db, pending.runId, key.workspaceId);
       if (
-        !(agent && browserEnabled(config)) ||
-        settings.location !== "browser_run"
+        !run ||
+        run.agentId !== key.agentId ||
+        run.sessionId !== key.conversationId ||
+        (await peerRootsOf(db, run)).length
       ) {
         throw new ServiceError("conflict", NO_TAKEOVER);
       }
-      const row = await states.open({
+      const { config, settings } = await checkedAgent(run).catch(() => {
+        throw new ServiceError("conflict", NO_TAKEOVER);
+      });
+      if (settings.location !== "browser_run") {
+        throw new ServiceError("conflict", NO_TAKEOVER);
+      }
+      const opened = await states.open({
         ...key,
         backend: "browser_run",
         location: settings.location,
         mode: settings.mode,
       });
+      const row = await claim(opened, run.id, null);
       const scope = scopeOf(
         row,
         row.claimRunId ?? "",
@@ -1077,8 +1335,19 @@ export const createBrowserSessions = (
         await browserRunPolicy({ db, intents, states }, scope),
         userId
       );
+      await auditLifecycle({
+        ...row,
+        reason: isError(claimed) ? "claim_denied" : "claimed",
+        runId: row.claimRunId,
+        userId,
+      });
       if (isError(claimed)) {
         throw new ServiceError("conflict", CLAIM_FAILED);
+      }
+      // Cancellation may have raced the browser acquisition.
+      if ((await pendingTakeover(key))?.id !== pending.id) {
+        await host.handBack(key);
+        throw new ServiceError("conflict", NO_TAKEOVER);
       }
     },
     claimant: async (target) => {
@@ -1089,7 +1358,25 @@ export const createBrowserSessions = (
       const found = await takeoverHost(target);
       if (found) {
         // The host marks it and answers at once; its alarm saves, closes, rotates and records the login user.
-        await found.host.handBack(found.key);
+        const { claimant } = await found.host.handBack(found.key);
+        if (claimant) {
+          // Hand-back closes every tab and invalidates approvals bound to those documents.
+          await gate.loseSession({
+            conversationId: found.key.conversationId,
+            workspaceId: found.key.workspaceId,
+          });
+          const row = await states.current({
+            ...found.key,
+            backend: "browser_run",
+          });
+          await auditLifecycle({
+            ...found.key,
+            mode: "private",
+            reason: "handed_back",
+            runId: row?.claimRunId ?? null,
+            userId: claimant,
+          });
+        }
       }
     },
     liveView: async (principal, target) => {
@@ -1116,6 +1403,7 @@ export const createBrowserSessions = (
   };
 
   return {
+    auditLifecycle,
     call,
     drivers,
     endConversation: async (input) => {
@@ -1133,7 +1421,13 @@ export const createBrowserSessions = (
     },
     onEvent: async (event) => {
       try {
-        if (RUN_ENDS.has(event.type) && event.runId) {
+        if (
+          event.type === "request.answered" &&
+          (event.payload.kind === "approval" ||
+            event.payload.kind === "browser_grant")
+        ) {
+          await auditDecision(event);
+        } else if (RUN_ENDS.has(event.type) && event.runId) {
           await endRun(event.runId, event.workspaceId);
         } else if (
           event.type === "agent.updated" &&
