@@ -1,31 +1,66 @@
 import { expect, test } from "bun:test";
-import { createEngine, type EngineCommand } from "./index.ts";
+import { CSS_ONLY_MESSAGE } from "@repo/protocol/browser";
+import {
+  type CdpEvent,
+  createEngine,
+  type EngineCommand,
+  TRANSPORT_CLOSED,
+} from "./index.ts";
 
-const transport = {
-  on: () => () => undefined,
-  send: () => Promise.resolve({}),
+const command: EngineCommand = {
+  deadlineMs: 5000,
+  input: { url: "https://example.org" },
+  operationId: "op",
+  scope: {
+    backend: "browser_run",
+    conversationId: "test",
+    generation: 1,
+    grantEpoch: 0,
+    runId: "run",
+  },
+  tool: "browser_navigate",
 };
-
-test("the skeleton engine is uncontrolled and rejects every operation until BC.2", async () => {
-  const engine = createEngine(transport, {
-    clock: { now: () => 0 },
-    destination: () => "deny",
-    id: () => "id_1",
-  });
-  expect(engine.controlled()).toBe(false);
-  const command: EngineCommand = {
-    deadlineMs: 1,
-    input: { url: "https://example.com" },
-    operationId: "op_1",
-    scope: {
-      backend: "browser_run",
-      conversationId: "s1",
-      generation: 0,
-      grantEpoch: 0,
-      runId: "r1",
+test("rejects selector syntax, bounds pending calls and fences on disconnect", async () => {
+  let listener: ((event: CdpEvent) => void) | undefined;
+  let losses = 0;
+  const engine = createEngine(
+    {
+      on(fn) {
+        listener = fn;
+        return () => undefined;
+      },
+      send(method) {
+        return method === "Target.createTarget"
+          ? new Promise(() => undefined)
+          : Promise.resolve({});
+      },
     },
-    tool: "browser_navigate",
-  };
-  await expect(engine.execute(command)).rejects.toThrow("BC.2");
-  await expect(engine.start()).rejects.toThrow("BC.2");
+    {
+      clock: { now: () => 0 },
+      destination: () => "allow",
+      id: () => "id",
+      onUncontrolled: () => {
+        losses += 1;
+      },
+    }
+  );
+  await engine.start();
+  expect(
+    (
+      await engine.execute({
+        ...command,
+        input: { selector: "text=Go" },
+        tool: "browser_click",
+      })
+    ).outcome
+  ).toMatchObject({ message: CSS_ONLY_MESSAGE });
+  const pending = Array.from({ length: 9 }, () => engine.execute(command));
+  expect((await engine.execute(command)).outcome).toMatchObject({
+    code: "busy",
+  });
+  listener?.({ method: TRANSPORT_CLOSED, params: {} });
+  expect((await Promise.all(pending)).map((r) => r.outcome.ok)).not.toContain(
+    true
+  );
+  expect(losses).toBe(1);
 });
