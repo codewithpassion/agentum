@@ -401,8 +401,12 @@ test("takeover cards use their own display and settlement", () => {
     kind: "takeover" as const,
     runId: "r",
   };
+  // A display stored before browser control reads as a computer target.
   expect(viewFromRecord(record, null)).toMatchObject({
-    display: record.display,
+    display: {
+      reason: "Please log in",
+      target: { kind: "computer", machineId: "computer" },
+    },
     kind: "takeover",
   });
   expect(

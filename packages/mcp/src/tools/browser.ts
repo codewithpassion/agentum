@@ -34,13 +34,24 @@ const LEGACY_FIELDS: Partial<Record<BrowserToolName, readonly string[]>> = {
   browser_snapshot: [],
 };
 
+/** `browser_snapshot` with `format: "text"` asks for the legacy text snapshot. */
+const isLegacyDefault = (
+  tool: BrowserToolName,
+  key: string,
+  value: unknown
+): boolean =>
+  tool === "browser_snapshot" && key === "format" && value === "text";
+
 const isLegacyCall = (tool: BrowserToolName, input: object): boolean => {
   const fields = LEGACY_FIELDS[tool];
   if (!fields) {
     return false;
   }
   const given = Object.entries(input)
-    .filter(([, value]) => value !== undefined)
+    .filter(
+      ([key, value]) =>
+        value !== undefined && !isLegacyDefault(tool, key, value)
+    )
     .map(([key]) => key);
   return (
     given.every((key) => fields.includes(key)) &&

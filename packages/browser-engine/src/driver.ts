@@ -11,6 +11,7 @@ import type {
   BrowserMode,
   BrowserToolName,
 } from "@repo/protocol/browser";
+import type { BROWSER_END_REASONS } from "@repo/protocol/computer";
 import type { EngineCommand, EngineResult } from "./commands.ts";
 
 /** Everything a driver needs to reach the conversation's browser and fence it. */
@@ -54,14 +55,8 @@ export type DriverSaveOutcome =
   | { saved: true; version: number }
   | { reason: "unchanged" | "too_large" | "failed"; saved: false };
 
-/** Why a browser ends; mirrors `BROWSER_END_REASONS` in the computer protocol. */
-export type DriverEndReason =
-  | "ended"
-  | "forgotten"
-  | "expired"
-  | "settings_changed"
-  | "machine_changed"
-  | "revoked";
+/** Why a browser ends: the relay's `browser_end` reasons. */
+export type DriverEndReason = (typeof BROWSER_END_REASONS)[number];
 
 export interface Driver {
   readonly backend: BrowserBackend;

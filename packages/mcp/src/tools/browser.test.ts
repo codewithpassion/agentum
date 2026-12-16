@@ -66,6 +66,11 @@ describe("browser tools", () => {
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("unsupported");
     expect((await call(browser, "browser_tabs")).isError).toBe(true);
+    // `format: "text"` is the legacy snapshot, so it stays on the legacy path.
+    expect(
+      (await call(browser, "browser_snapshot", { format: "text" }))
+        .structuredContent
+    ).toEqual(snapshot);
     expect(received).toEqual([
       { input: { ref: "e1" }, tool: "browser_click" },
       { input: {}, tool: "browser_tabs" },

@@ -12,9 +12,13 @@ export class NotImplementedError extends Error {
   }
 }
 
-/** The agent-facing answer of a browser operation a later task has not built. */
-export const unsupported = (task: string): BrowserError => ({
+/**
+ * The agent-facing answer of a browser operation a later task has not built.
+ * `task` names that task for the reader of the call site; the agent sees no
+ * task ID.
+ */
+export const unsupported = (_task: string): BrowserError => ({
   code: "unsupported",
-  message: `This browser operation is not available yet (${task}).`,
+  message: "This browser operation is not available yet.",
   ok: false,
 });

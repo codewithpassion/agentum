@@ -849,11 +849,6 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
     }
   };
 
-  /**
-   * One protocol message to the computer, resolved with its outcome. Never
-   * throws: a machine with no socket answers `offline` here and now, rather than
-   * making the caller wait for a timeout. `principal` is who the op is for.
-   */
   /** Refuses an op the machine's last hello did not report the capability for. */
   const missingCapability = (op: string): ComputerOutcome | undefined => {
     if (isDesktopOp(op) && hello?.capabilities.desktop !== true) {
@@ -868,6 +863,11 @@ export const createComputerRelayCore = <S extends RelaySocket = RelaySocket>({
       return refusal("client_error", "This computer does not run a browser.");
     }
   };
+  /**
+   * One protocol message to the computer, resolved with its outcome. Never
+   * throws: a machine with no socket answers `offline` here and now, rather than
+   * making the caller wait for a timeout. `principal` is who the op is for.
+   */
   const request = async (
     message: Record<string, unknown>,
     principal: ComputerPrincipal
