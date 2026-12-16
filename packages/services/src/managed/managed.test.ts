@@ -3540,7 +3540,12 @@ describe("the browser gate", () => {
   test("a held call the gate makes wait opens nothing more and waits", async () => {
     // A browser rule is set only by a member on a browser session.
     await requests.setRule(
-      { ...dom, via: "session" },
+      {
+        kind: "user",
+        userId: "user_dom",
+        via: "session",
+        workspaceId: WORKSPACE,
+      },
       { agentId, mode: "ask", toolKey: "harbourmaster/browser_navigate" }
     );
     const { runId } = await blockedOnBrowser();
