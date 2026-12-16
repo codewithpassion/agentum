@@ -90,6 +90,16 @@ function category(text: string): NetworkRow["failure"] {
 export class Feeds {
   console = new Feed<ConsoleRow>();
   network = new Feed<NetworkRow>();
+  private lastActivity = 0;
+  private readonly loaders = new WeakMap<NetworkRow, string>();
+  idle(now: number, loader: string) {
+    return (
+      now - this.lastActivity >= 500 &&
+      ![...this.requests.values()].some(
+        (row) => this.loaders.get(row) === loader
+      )
+    );
+  }
   private readonly requests = new Map<string, NetworkRow>();
   record(method: string, p: Json, deps: EngineDeps) {
     const time = new Date(deps.clock.now()).toISOString();
@@ -103,6 +113,13 @@ export class Feeds {
           : "info";
       this.console.push({ level, text: scrub(text), time });
       return;
+    }
+    if (
+      method === "Network.requestWillBeSent" ||
+      method === "Network.loadingFinished" ||
+      method === "Network.loadingFailed"
+    ) {
+      this.lastActivity = deps.clock.now();
     }
     this.networkEvent(method, p, deps, time);
   }
@@ -118,7 +135,11 @@ export class Feeds {
       ? Math.max(0, deps.clock.now() - Date.parse(row.time))
       : null;
     if (method === "Network.requestWillBeSent") {
-      if (row && p.redirectResponse) {
+      if (
+        row &&
+        p.redirectResponse &&
+        this.network.rows.some((entry) => entry.row === row)
+      ) {
         this.network.update(row, {
           durationMs,
           status: Number((p.redirectResponse as Json).status),
@@ -135,26 +156,33 @@ export class Feeds {
         status: null,
         time,
       };
+      this.loaders.set(next, String(p.loaderId));
       this.network.push(next);
       this.requests.set(key, next);
       if (this.requests.size > 200) {
         this.requests.delete(this.requests.keys().next().value ?? "");
       }
-    } else if (row && this.network.rows.some((entry) => entry.row === row)) {
+    } else if (row) {
+      const complete = [
+        "Network.loadingFinished",
+        "Network.loadingFailed",
+      ].includes(method);
+      if (complete) {
+        this.requests.delete(key);
+      }
+      if (!this.network.rows.some((entry) => entry.row === row)) {
+        return;
+      }
       if (method === "Network.responseReceived") {
         this.network.update(row, {
           status: Number((p.response as Json).status),
         });
       }
-      if (
-        method === "Network.loadingFinished" ||
-        method === "Network.loadingFailed"
-      ) {
+      if (complete) {
         this.network.update(row, {
           durationMs,
           failure: p.errorText ? category(String(p.errorText)) : null,
         });
-        this.requests.delete(key);
       }
     }
   }

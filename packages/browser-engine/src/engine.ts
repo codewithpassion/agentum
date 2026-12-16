@@ -22,6 +22,31 @@ const result = (outcome: Outcome): EngineResult => ({
   outcome,
 });
 
+async function screenshot(tab: Tab): Promise<EngineResult> {
+  const { tabId } = tab;
+  if (tab.sensitive) {
+    fail("sensitive");
+  }
+  const { data } = await tab.send<{ data: string }>("Page.captureScreenshot", {
+    captureBeyondViewport: false,
+    format: "png",
+  });
+  if (tab.sensitive) {
+    fail("sensitive");
+  }
+  if (data.length > Math.ceil(limits.maxScreenshotBytes / 3) * 4) {
+    fail("too_large");
+  }
+  const bytes = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
+  if (bytes.length > limits.maxScreenshotBytes) {
+    fail("too_large");
+  }
+  return {
+    ...result({ ok: true, tabId }),
+    capture: { bytes, kind: "screenshot", mimeType: "image/png" },
+  };
+}
+
 async function dispatch(
   c: Controller,
   cmd: EngineCommand
@@ -106,30 +131,15 @@ async function dispatch(
     case "browser_type":
     case "browser_fill":
     case "browser_click":
-      if (cmd.tool === "browser_fill_secret") {
-        c.recorder.invalidate(tab);
-      }
-      return result(await act(tab, cmd, c.secrets));
-    case "browser_screenshot": {
-      if (tab.sensitive) {
-        fail("sensitive");
-      }
-      const { data } = await tab.send<{ data: string }>(
-        "Page.captureScreenshot",
-        { captureBeyondViewport: false, format: "png" }
+      return result(
+        await act(tab, cmd, (value) => {
+          c.secrets.add(value);
+          tab.sensitiveLoaders.add(tab.loader);
+          c.recorder.invalidate(tab);
+        })
       );
-      if (data.length > Math.ceil(limits.maxScreenshotBytes / 3) * 4) {
-        fail("too_large");
-      }
-      const bytes = Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0));
-      if (bytes.length > limits.maxScreenshotBytes) {
-        fail("too_large");
-      }
-      return {
-        ...result({ ok: true, tabId }),
-        capture: { bytes, kind: "screenshot", mimeType: "image/png" },
-      };
-    }
+    case "browser_screenshot":
+      return screenshot(tab);
     case "browser_network": {
       const { cursor, limit, method } = cmd.input;
       return result(
@@ -260,7 +270,13 @@ export function createEngine(
     const normalCap = navigation ? limits.maxNavigationMs : limits.maxActionMs;
     const cap =
       cmd.tool === "browser_evaluate" ? limits.evaluateDeadlineMs : normalCap;
-    const ms = Math.min(cmd.deadlineMs - deps.clock.now(), cap);
+    const requested =
+      cmd.tool === "browser_wait" ? cmd.input.timeoutMs : undefined;
+    const ms = Math.min(
+      cmd.deadlineMs - deps.clock.now(),
+      cap,
+      requested ?? cap
+    );
     if (ms <= 0) {
       reply(result(failure("timeout")));
       return;

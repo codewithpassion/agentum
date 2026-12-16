@@ -10,12 +10,14 @@ import {
 } from "@repo/services/browser/ports";
 import type { BrowserRunConversation } from "./browser-run-object.ts";
 
+type Stub = BrowserRunHost & Pick<BrowserRunConversation, "upload">;
+
 export function browserRunHost(
   namespace: DurableObjectNamespace<BrowserRunConversation>
 ): BrowserRunHost {
   // The stub's RPC types are too deep for `EngineResult`; its methods answer the host's own values.
   const of = (key: BrowserConversationKey | DriverScope) =>
-    namespace.getByName(browserRunObjectName(key)) as unknown as BrowserRunHost;
+    namespace.getByName(browserRunObjectName(key)) as unknown as Stub;
   return {
     capabilities: (scope) => of(scope).capabilities(scope),
     claim: (scope, policy, userId) => of(scope).claim(scope, policy, userId),
@@ -23,6 +25,17 @@ export function browserRunHost(
     end: (scope, reason) => of(scope).end(scope, reason),
     async execute(scope, policy, command) {
       try {
+        if (command.tool === "browser_upload" && command.upload) {
+          const { bytes, ...metadata } = command.upload;
+          const body = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream();
+          return await of(scope).upload(
+            scope,
+            policy,
+            { ...command, upload: undefined },
+            { ...metadata, size: bytes.byteLength },
+            body
+          );
+        }
         return await of(scope).execute(scope, policy, command);
       } catch {
         return {

@@ -162,6 +162,12 @@ export async function restoreState(c: Controller, state: SavedBrowserState) {
   await c.transport.send("Storage.setCookies", {
     cookies: state.cookies.map(loadCookie),
   });
+  // A VM context starts without a window. Chromium can reject hidden
+  // targets until the first ordinary page attaches. Reserve a blank page
+  // for the first restored tab, leaving real URLs until after storage.
+  if (!c.visible.length && state.tabs.length) {
+    await c.create();
+  }
   let { trimmed } = state;
   for (const origin of state.origins) {
     try {

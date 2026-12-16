@@ -54,6 +54,23 @@ export async function tools(
       })
     ).outcome
   ).toMatchObject({ code: "timeout" });
+  const logs = await call({ input: { limit: 1 }, tool: "browser_console" });
+  if (!(logs.outcome.ok && "nextCursor" in logs.outcome)) {
+    throw new Error("No log cursor");
+  }
+  await evaluate("Array.from({length:205},(_,i)=>console.warn(i)).length");
+  const gap = await call({
+    input: {
+      cursor: logs.outcome.nextCursor ?? undefined,
+      level: "warning",
+      limit: 1,
+    },
+    tool: "browser_console",
+  });
+  expect(gap.outcome).toMatchObject({
+    entries: [{ level: "warning" }],
+    gap: true,
+  });
   const sendRef = await find("Send");
   for (const input of [
     { loadState: "domcontentloaded" },
@@ -104,6 +121,13 @@ export async function tools(
       .outcome
   ).toMatchObject({ navigation: "new_document" });
   expect(received()).toBe(sha256);
+  const posts = await call({
+    input: { limit: 1, method: "POST" },
+    tool: "browser_network",
+  });
+  expect(posts.outcome).toMatchObject({
+    entries: [{ method: "POST", origin: base, status: 200 }],
+  });
   await go(`${base}/first`);
   await go(`${base}/second`);
   for (const direction of ["back", "forward"] as const) {

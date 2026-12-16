@@ -11,7 +11,10 @@ type Dialog = NonNullable<
 export class Tab {
   readonly sensitiveLoaders = new Set<string>();
   get sensitive() {
-    return this.sensitiveLoaders.has(this.loader);
+    return (
+      this.sensitiveLoaders.has(this.loader) ||
+      this.sensitiveLoaders.has(this.committedLoader)
+    );
   }
   readonly staged = new Set<string>();
   async cleanup() {
@@ -21,9 +24,9 @@ export class Tab {
       paths.map((path) => this.deps.files?.remove(path))
     );
   }
-  private idle = false;
+  private committedLoader = "";
   get networkIdle() {
-    return this.idle;
+    return this.feeds.idle(this.deps.clock.now(), this.loader);
   }
   readonly refs = new References();
   readonly feeds = new Feeds();
@@ -112,8 +115,8 @@ export class Tab {
     this.refs.clear();
   }
   commit(frame: Json) {
-    if (this.loader !== frame.loaderId) {
-      this.idle = false;
+    if (this.committedLoader !== frame.loaderId) {
+      this.committedLoader = String(frame.loaderId);
       this.cleanup().catch(() => undefined);
     }
     this.frame = String(frame.id);
@@ -127,9 +130,7 @@ export class Tab {
       this.invalidate();
       this.loader = loader;
     }
-    if (loader === this.loader && p.name === "networkIdle") {
-      this.idle = true;
-    }
+
     if (p.name === "load") {
       this.loaded.add(loader);
       if (this.loaded.size > 8) {

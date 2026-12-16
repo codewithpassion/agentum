@@ -25,6 +25,10 @@ const keys: Record<BrowserPressKey, number> = {
   Space: 32,
   Tab: 9,
 };
+const keyText = new Map([
+  ["Space", " "],
+  ["Enter", "\r"],
+]);
 export async function press(tab: Tab, key: BrowserPressKey) {
   const code = key === "Shift+Tab" ? "Tab" : key;
   const event = {
@@ -33,10 +37,7 @@ export async function press(tab: Tab, key: BrowserPressKey) {
     modifiers: key === "Shift+Tab" ? 8 : 0,
     windowsVirtualKeyCode: keys[key],
   };
-  const text = new Map([
-    ["Space", " "],
-    ["Enter", "\r"],
-  ]).get(code);
+  const text = keyText.get(code);
   await tab.send("Input.dispatchKeyEvent", {
     ...event,
     text,
@@ -143,10 +144,7 @@ export async function evaluate(tab: Tab, expression: string) {
   if (typeof value !== "string") {
     fail("denied");
   }
-  const parsed = browserResultSchemas.browser_evaluate.safeParse({
-    ok: true,
-    value: JSON.parse(value),
-  });
+  const parsed = parseValue(value);
   if (!parsed.success) {
     fail("denied");
   }
@@ -155,4 +153,15 @@ export async function evaluate(tab: Tab, expression: string) {
   }
   await settle(tab);
   return parsed.data;
+}
+
+function parseValue(value: string) {
+  try {
+    return browserResultSchemas.browser_evaluate.safeParse({
+      ok: true,
+      value: JSON.parse(value),
+    });
+  } catch {
+    fail("denied");
+  }
 }

@@ -412,6 +412,15 @@ export async function runConformance(launch: Launch) {
       expect(decisions).toContain("subresource");
       expect(early).toEqual([]);
       deny = true;
+      await navigate("/tools");
+      const jump = await call({
+        input: { expression: `location.href="${other}/blocked"` },
+        tool: "browser_evaluate",
+      });
+      expect(jump.outcome).toMatchObject({
+        code: "approval_required",
+        origin: other,
+      });
       await navigate("/popup");
       const popup = await call({
         input: { selector: "button" },
@@ -475,6 +484,44 @@ export async function runConformance(launch: Launch) {
           (t) => t.current && t.title === "42/7/yes/login=yes"
         )
       );
+      const { call, engine } = fresh;
+      await fresh.ok({ input: { url: base }, tool: "browser_new_tab" });
+      // The timer fires with no operation in progress, before the next run arrives.
+      expect(
+        (
+          await call({
+            input: { expression: "setTimeout(()=>alert('between runs'),300)" },
+            tool: "browser_evaluate",
+          })
+        ).outcome.ok
+      ).toBe(true);
+      await eventually(async () => {
+        const { outcome } = await call(
+          { input: { action: "inspect" }, tool: "browser_dialog" },
+          "next"
+        );
+        return outcome.ok && "pending" in outcome && !!outcome.pending;
+      });
+      const inspect = await call(
+        { input: { action: "inspect" }, tool: "browser_dialog" },
+        "next"
+      );
+      expect(inspect.outcome).toMatchObject({
+        pending: { message: "between runs" },
+      });
+      await engine.dismissIdleDialogs();
+      expect(
+        (await call({ input: {}, tool: "browser_tabs" }, "next")).outcome
+      ).toMatchObject({ code: "dismissed_dialog" });
+      const timeout = await call(
+        {
+          input: { expression: "new Promise(()=>{})" },
+          tool: "browser_evaluate",
+        },
+        "next"
+      );
+      expect(timeout.outcome).toMatchObject({ code: "timeout" });
+      expect(engine.controlled()).toBe(false);
     } finally {
       await fresh.close();
     }

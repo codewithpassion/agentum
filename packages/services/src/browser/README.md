@@ -32,7 +32,7 @@ it.
 | `drivers/vm.ts` | BC.6 |
 | `drivers/machine.ts`, the relay's browser routing in `computer-relay-core.ts` | BC.7 |
 | `drivers/shared-tab.ts`, the grant card | BC.8 |
-| The remaining tools in the engine | BC.9 |
+| `material.ts` and the remaining tools in the engine | BC.9 |
 
 A host task adds its own file beside `hosts.ts` (`browser-run-host.ts`,
 `vm-host.ts`, `machine-host.ts`, `shared-tab-host.ts`) and one line in
@@ -78,3 +78,16 @@ run save and the idle close at the last call plus 10 minutes, held while a
 wait or takeover is pending for at most 30 minutes. A takeover claim freezes
 agent calls (`busy`), suspends the new-destination rule for the member's own
 hops and closes the session on hand back.
+
+
+## File and secret approvals
+
+The gate and session service resolve the same binding through `material.ts`.
+File intents include the SHA-256 of the current readable version. Dispatch
+reads the immutable version and checks the digest, size and contents.
+The allowlist covers UTF-8 text, Markdown, CSV, JSON, PDF, JPEG, PNG, GIF and
+WebP. A file without a current version must be versioned before upload.
+
+Secret intents include the secret ID, version and grant creation time in a
+revision hash. Only dispatch decrypts the selected, scoped env value. The
+session records the approving member on a successful fill.

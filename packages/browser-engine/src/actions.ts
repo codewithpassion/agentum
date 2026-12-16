@@ -51,7 +51,7 @@ function prepare(
   value: string,
   origin: string,
   hosts: string[],
-  file?: { name: string; type: string; data: string }
+  file?: { name: string; type: string; parts: BlobPart[] }
 ) {
   if (
     !this.isConnected ||
@@ -89,13 +89,7 @@ function prepare(
     }
     if (file) {
       const transfer = new DataTransfer();
-      transfer.items.add(
-        new File(
-          [Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0))],
-          file.name,
-          { type: file.type }
-        )
-      );
+      transfer.items.add(new File(file.parts, file.name, { type: file.type }));
       this.files = transfer.files;
       this.dispatchEvent(new Event("input", { bubbles: true }));
       this.dispatchEvent(new Event("change", { bubbles: true }));
@@ -213,12 +207,38 @@ async function validateUpload(upload?: EngineUpload) {
   }
   return upload;
 }
-function encoded(upload: EngineUpload) {
-  let data = "";
-  for (let i = 0; i < upload.bytes.length; i += 32_768) {
-    data += String.fromCharCode(...upload.bytes.subarray(i, i + 32_768));
+// Keep each CDP message small. Parts live only in the isolated world and
+// are released with the same object group as the targeted file input.
+async function remoteFile(tab: Tab, objectId: unknown, upload: EngineUpload) {
+  const { result } = await tab.send("Runtime.callFunctionOn", {
+    arguments: [{ value: upload.fileName }, { value: upload.mimeType }],
+    functionDeclaration: "function(name,type){return {name,type,parts:[]}}",
+    objectGroup: "action",
+    objectId,
+  });
+  const file = (result as Json).objectId;
+  if (!file) {
+    fail("stale_ref");
   }
-  return { data: btoa(data), name: upload.fileName, type: upload.mimeType };
+  const { bytes } = upload;
+  const chunk = 256 * 1024;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    let data = "";
+    for (let j = i; j < Math.min(i + chunk, bytes.length); j += 8192) {
+      data += String.fromCharCode(...bytes.subarray(j, j + 8192));
+    }
+    // biome-ignore lint/performance/noAwaitInLoops: ordered chunks with backpressure
+    const { exceptionDetails } = await tab.send("Runtime.callFunctionOn", {
+      arguments: [{ value: btoa(data) }],
+      functionDeclaration:
+        "function(data){this.parts.push(Uint8Array.from(atob(data), c=>c.charCodeAt(0)))}",
+      objectId: file,
+    });
+    if (exceptionDetails) {
+      fail("stale_ref");
+    }
+  }
+  return { objectId: file };
 }
 async function target(tab: Tab, command: Action) {
   const { input } = command;
@@ -264,7 +284,7 @@ async function target(tab: Tab, command: Action) {
 async function resolve(
   tab: Tab,
   command: Action,
-  secrets: Set<string>,
+  markSensitive: (value: string) => void,
   upload?: EngineUpload
 ) {
   const { objectId, actual } = await target(tab, command);
@@ -288,8 +308,9 @@ async function resolve(
     ) {
       fail("denied");
     }
-    secrets.add(secret.value);
-    tab.sensitiveLoaders.add(tab.loader);
+    // Mark before sending the value. The page can synchronously open a
+    // dialog or replace itself without ever returning the CDP reply.
+    markSensitive(secret.value);
   }
   const { result } = await tab.send("Runtime.callFunctionOn", {
     arguments: [
@@ -302,7 +323,9 @@ async function resolve(
       },
       { value: actual.origin },
       { value: secret?.allowedHosts ?? [] },
-      { value: upload && !tab.deps.files ? encoded(upload) : null },
+      upload && !tab.deps.files
+        ? await remoteFile(tab, objectId, upload)
+        : { value: null },
     ],
     functionDeclaration: prepare.toString(),
     objectId,
@@ -327,7 +350,7 @@ async function stage(
   objectId: unknown,
   revision: number
 ) {
-  if (upload && tab.deps.files) {
+  if (tab.deps.files) {
     const path = await tab.deps.files.stage(upload.bytes, upload.fileName);
     try {
       if (tab.revision !== revision) {
@@ -346,26 +369,36 @@ async function stage(
     }
   }
 }
-async function resolvePoint(tab: Tab, command: Action, secrets: Set<string>) {
+async function resolvePoint(
+  tab: Tab,
+  command: Action,
+  markSensitive: (value: string) => void
+) {
   const upload =
     command.tool === "browser_upload"
       ? await validateUpload(command.upload)
       : undefined;
   const point =
     command.input.ref || "selector" in command.input
-      ? await resolve(tab, command, secrets, upload).catch((error: unknown) => {
-          if (error instanceof Fault) {
-            throw error;
+      ? await resolve(tab, command, markSensitive, upload).catch(
+          (error: unknown) => {
+            if (error instanceof Fault) {
+              throw error;
+            }
+            fail("stale_ref");
           }
-          fail("stale_ref");
-        })
+        )
       : undefined;
   return { point, upload };
 }
-export async function act(tab: Tab, command: Action, secrets: Set<string>) {
+export async function act(
+  tab: Tab,
+  command: Action,
+  markSensitive: (value: string) => void
+) {
   const { revision, documentId } = tab;
   try {
-    const { point, upload } = await resolvePoint(tab, command, secrets);
+    const { point, upload } = await resolvePoint(tab, command, markSensitive);
     if (command.tool === "browser_scroll") {
       return scroll(tab, command.input);
     }
