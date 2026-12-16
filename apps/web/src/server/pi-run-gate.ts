@@ -261,7 +261,8 @@ export const createGate = ({
     // Asked on every call, with no cache: a browser rule depends on the input,
     // and a rule set or a guest who joined since must hold on the next call.
     const decision = await requests.evaluate({
-      input: call.arguments,
+      // Pi's arguments are parsed JSON, so they are JSON values.
+      input: call.arguments as GateRequest["input"],
       kind: "tool",
       runId,
       toolKey: key,
