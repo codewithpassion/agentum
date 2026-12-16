@@ -1016,3 +1016,23 @@ export const browserBackendOf = (
   }
   return location;
 };
+
+/** `runtimeConfig.browser === false` unplugs the browser (V7.4); any other value leaves it on. */
+export const browserEnabled = (
+  runtimeConfig: Record<string, unknown>
+): boolean => runtimeConfig.browser !== false;
+
+/**
+ * Whether a person can take over the agent's browser ("Human handoff"):
+ * Browser Run through Live View, the machine through its display or Chrome.
+ * The VM has no takeover. Runs whose browser allows it get
+ * `request_human_takeover` even without a desktop.
+ */
+export const browserAllowsTakeover = (
+  runtimeConfig: Record<string, unknown>
+): boolean =>
+  browserEnabled(runtimeConfig) && runtimeConfig[BROWSER_LOCATION_KEY] !== "vm";
+
+/** What `request_human_takeover` may name: today's computer, or the conversation's browser. */
+export const TAKEOVER_TARGET_KINDS = ["computer", "browser"] as const;
+export type TakeoverTargetKind = (typeof TAKEOVER_TARGET_KINDS)[number];
