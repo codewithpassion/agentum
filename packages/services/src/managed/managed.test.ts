@@ -3018,6 +3018,8 @@ describe("the agent's computer", () => {
   });
 
   test("a takeover the agent cannot have becomes a text result, not a failed run", async () => {
+    // No computer, and no browser a person could take over.
+    await agents.update(dom, agentId, { runtimeConfig: { browser: false } });
     const { runId } = await callTool("request_human_takeover", {
       reason: "log in",
     });
@@ -3536,11 +3538,11 @@ describe("the browser gate", () => {
   });
 
   test("a held call the gate makes wait opens nothing more and waits", async () => {
-    await requests.setRule(dom, {
-      agentId,
-      mode: "ask",
-      toolKey: "harbourmaster/browser_navigate",
-    });
+    // A browser rule is set only by a member on a browser session.
+    await requests.setRule(
+      { ...dom, via: "session" },
+      { agentId, mode: "ask", toolKey: "harbourmaster/browser_navigate" }
+    );
     const { runId } = await blockedOnBrowser();
 
     expect(await managed.step(runId)).toEqual({ next: WAITING_POLL_MS });
