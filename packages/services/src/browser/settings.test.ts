@@ -334,14 +334,33 @@ test("endBrowsers runs on a location, mode or Browser Run allowlist change only"
   expect(ended).toHaveLength(1);
 });
 
+test("endBrowsers runs on a mode change, and not on an allowlist change off Browser Run", async () => {
+  insertMachine("m-comp");
+  const agent = await createCloud();
+  db.update(agents)
+    .set({ computerMachineId: "m-comp" })
+    .where(eq(agents.id, agent.id))
+    .run();
+  await service.update(owner, { agentId: agent.id, location: "machine" });
+  expect(ended).toHaveLength(1);
+  await service.update(owner, { agentId: agent.id, mode: "shared_tab" });
+  expect(ended).toHaveLength(2);
+  await service.update(owner, {
+    agentId: agent.id,
+    allowedHosts: ["example.com"],
+  });
+  expect(ended).toHaveLength(2);
+});
+
 test("endAgentBrowsers ends each conversation of the agent", async () => {
   const agent = await createCloud();
-  for (const id of ["s1", "s2"]) {
+  for (const id of ["s1", "s2", "s3"]) {
     db.insert(sessions)
       .values({
         actorId: OWNER,
         actorKind: "user",
         agentId: agent.id,
+        archivedAt: id === "s3" ? NOW : null,
         createdAt: NOW,
         id,
         origin: "ui",

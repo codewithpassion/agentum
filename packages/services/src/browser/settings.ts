@@ -21,7 +21,7 @@ import {
   browserEnabled,
   browserRuntimeConfigSchema,
 } from "@repo/protocol/browser";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { z } from "zod";
 import { authorize } from "../authz.ts";
 import { cloudEnvironmentOf } from "../cloud/environment.ts";
@@ -136,6 +136,19 @@ const normalizeAllowlist = (hosts: readonly string[]): string[] => {
 };
 
 type Config = Record<string, unknown>;
+
+/** Where the browser runs and the machine opt-in, which a move to another runtime or machine does not keep. */
+export const withoutBrowserPlacement = <T extends Config>(
+  runtimeConfig: T
+): T => {
+  const {
+    [BROWSER_LOCATION_KEY]: _location,
+    [BROWSER_MODE_KEY]: _mode,
+    [BROWSER_MACHINE_ID_KEY]: _machine,
+    ...rest
+  } = runtimeConfig;
+  return rest as T;
+};
 
 /** The settings a runtime config holds, defaults filled in. Unreadable values read as their defaults. */
 export const browserSettingsOf = (
@@ -372,13 +385,15 @@ export const endAgentBrowsers =
     }) => Promise<void>;
   }): EndAgentBrowsers =>
   async ({ agentId, cause, workspaceId }) => {
+    // An archived conversation's browser ended when it was archived.
     const rows = await db
       .select({ id: sessions.id })
       .from(sessions)
       .where(
         and(
           eq(sessions.agentId, agentId),
-          eq(sessions.workspaceId, workspaceId)
+          eq(sessions.workspaceId, workspaceId),
+          isNull(sessions.archivedAt)
         )
       );
     await Promise.all(

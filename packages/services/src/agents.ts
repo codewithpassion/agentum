@@ -24,9 +24,6 @@ import {
   MAX_LIVE_RUN_LIMIT,
 } from "@repo/db/shared";
 import {
-  BROWSER_LOCATION_KEY,
-  BROWSER_MACHINE_ID_KEY,
-  BROWSER_MODE_KEY,
   BROWSER_RUNTIME_CONFIG_KEYS,
   BROWSER_SETTINGS_DEFAULTS,
 } from "@repo/protocol/browser";
@@ -35,6 +32,7 @@ import { and, asc, eq, exists, inArray, isNull, ne } from "drizzle-orm";
 import { ulid } from "ulidx";
 import { z } from "zod";
 import { authorize, ForbiddenError } from "./authz.ts";
+import { withoutBrowserPlacement } from "./browser/settings.ts";
 import {
   CLOUD_ENVIRONMENT_KEY,
   cloudEnvironmentError,
@@ -157,19 +155,6 @@ const assertDefaultBrowserKeys = (runtimeConfig: RuntimeConfig): void => {
       throw new ServiceError("invalid", BROWSER_SETTINGS_MESSAGE);
     }
   }
-};
-
-/** Where the browser runs and the machine opt-in, which a move to another runtime or machine does not keep. */
-const withoutBrowserPlacement = (
-  runtimeConfig: RuntimeConfig
-): RuntimeConfig => {
-  const {
-    [BROWSER_LOCATION_KEY]: _location,
-    [BROWSER_MODE_KEY]: _mode,
-    [BROWSER_MACHINE_ID_KEY]: _machine,
-    ...rest
-  } = runtimeConfig;
-  return rest;
 };
 
 /** The runtime config an update writes, or undefined to leave it. A new machine drops the browser's machine opt-in. */
