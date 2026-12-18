@@ -16,6 +16,7 @@ import type {
   ArtifactPublished,
   ArtifactsPort,
   ArtifactTestInfo,
+  McpPorts,
   ToolImage,
 } from "../ports";
 import { ToolError } from "../result";
@@ -29,6 +30,7 @@ import {
 } from "./define";
 import { APP_GUIDE, DISCORD_EXAMPLE } from "./discord-example";
 import type { LivePort } from "./live";
+import { takeStaged } from "./uploads";
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const TOKEN_IN_TEXT = new RegExp(
@@ -37,7 +39,8 @@ const TOKEN_IN_TEXT = new RegExp(
 );
 const TRAILING_PADDING = /[=]+$/;
 const BUILD_GUIDE =
-  "Give files directly with relative paths, or publish a library folder with fromLibraryPath. Runs may use their task folder (agents/<slug>/tasks/<runId>/). Keep any data in data.json next to index.html. Run artifact_test before you tell anyone you are done.";
+  "Give files directly with relative paths, or publish a library folder with fromLibraryPath. Runs may use their task folder (agents/<slug>/tasks/<runId>/). Keep any data in data.json next to index.html. A tool call carries about 1 MB, so for a binary file over about 700 KB, such as a video, call request_upload, send the file to its URL, and give the file as {path, uploadId}. Run artifact_test before you tell anyone you are done.";
+const ONE_OF = "Give exactly one of text, base64 or uploadId.";
 
 const encoder = new TextEncoder();
 
@@ -55,19 +58,25 @@ const file = z.strictObject({
   base64: z
     .string()
     .optional()
-    .describe(
-      "The file's bytes as base64. Give exactly one of text or base64."
-    ),
+    .describe(`The file's bytes as base64, for small files. ${ONE_OF}`),
   path: z
     .string()
     .describe(
       "Relative path inside the artifact, such as index.html or css/site.css. No leading slash, no .. segments."
     ),
-  text: z
+  text: z.string().optional().describe(`The file's UTF-8 text. ${ONE_OF}`),
+  uploadId: z
     .string()
+    .min(1)
+    .max(100)
     .optional()
-    .describe("The file's UTF-8 text. Give exactly one of text or base64."),
+    .describe(
+      `The uploadId of a file sent to a request_upload URL, for files too big for base64 in a tool call. Used once. ${ONE_OF}`
+    ),
 });
+
+/** A file as the tools take it: inline, or a staged upload of the caller's. */
+type FileArgument = z.infer<typeof file>;
 
 const contentFields = {
   entry: z
@@ -80,7 +89,7 @@ const contentFields = {
     .array(file)
     .optional()
     .describe(
-      `The whole file tree of the version, up to ${ARTIFACT_MAX_FILES} files, ${ARTIFACT_FILE_MAX_BYTES / (1024 * 1024)} MB each and ${ARTIFACT_MAX_BYTES / (1024 * 1024)} MB in all. Give this or fromLibraryPath, not both.`
+      `The whole file tree of the version, up to ${ARTIFACT_MAX_FILES} files, ${ARTIFACT_FILE_MAX_BYTES / (1024 * 1024)} MB each and ${ARTIFACT_MAX_BYTES / (1024 * 1024)} MB in all, staged uploads included. Give this or fromLibraryPath, not both.`
     ),
   fromLibraryPath: z
     .string()
@@ -195,7 +204,7 @@ const testInput = z.strictObject({
 
 interface ContentFields {
   entry?: string;
-  files?: ArtifactFileInput[];
+  files?: FileArgument[];
   fromLibraryPath?: string;
 }
 
@@ -206,8 +215,43 @@ const invalid = (message: string): never => {
   throw new ToolError("validation", message);
 };
 
-/** The checks a tool can make without reading the library; the service repeats them. */
-const checkFiles = (files: ArtifactFileInput[]): void => {
+/** A file before or after its staged upload is taken. */
+type SizedFile = ArtifactFileInput & { uploadId?: string };
+
+const sizeOf = (item: SizedFile): number => {
+  if (item.bytes !== undefined) {
+    return item.bytes.byteLength;
+  }
+  if (item.text !== undefined) {
+    return encoder.encode(item.text).length;
+  }
+  return base64Bytes(item.base64 ?? "");
+};
+
+/** The size limits, over every file whose size is known. A staged upload counts once taken. */
+const checkSizes = (files: SizedFile[]): void => {
+  let total = 0;
+  for (const item of files) {
+    if (item.uploadId !== undefined && item.bytes === undefined) {
+      continue;
+    }
+    const size = sizeOf(item);
+    if (size > ARTIFACT_FILE_MAX_BYTES) {
+      invalid(
+        `File "${item.path}" is over ${ARTIFACT_FILE_MAX_BYTES / (1024 * 1024)} MB.`
+      );
+    }
+    total += size;
+  }
+  if (total > ARTIFACT_MAX_BYTES) {
+    invalid(
+      `A version holds at most ${ARTIFACT_MAX_BYTES / (1024 * 1024)} MB, staged uploads included.`
+    );
+  }
+};
+
+/** The checks a tool can make before it reads any bytes; the service repeats them. */
+const checkFiles = (files: FileArgument[]): void => {
   if (files.length === 0) {
     invalid("files is empty. Give at least the entry file.");
   }
@@ -215,7 +259,6 @@ const checkFiles = (files: ArtifactFileInput[]): void => {
     invalid(`At most ${ARTIFACT_MAX_FILES} files per version.`);
   }
   const seen = new Set<string>();
-  let total = 0;
   for (const item of files) {
     const parsed = artifactPathSchema.safeParse(item.path);
     if (!parsed.success) {
@@ -227,28 +270,49 @@ const checkFiles = (files: ArtifactFileInput[]): void => {
       invalid(`Path "${item.path}" appears twice.`);
     }
     seen.add(item.path);
-    if ((item.text === undefined) === (item.base64 === undefined)) {
-      invalid(`File "${item.path}" needs exactly one of text or base64.`);
+    const given = [item.text, item.base64, item.uploadId].filter(
+      (value) => value !== undefined
+    );
+    if (given.length !== 1) {
+      invalid(
+        `File "${item.path}" needs exactly one of text, base64 or uploadId.`
+      );
     }
     if (item.base64 !== undefined && !BASE64.test(item.base64)) {
       invalid(`File "${item.path}" has base64 that does not decode.`);
     }
-    const size =
-      item.text === undefined
-        ? base64Bytes(item.base64 ?? "")
-        : encoder.encode(item.text).length;
-    if (size > ARTIFACT_FILE_MAX_BYTES) {
-      invalid(
-        `File "${item.path}" is over ${ARTIFACT_FILE_MAX_BYTES / (1024 * 1024)} MB.`
-      );
-    }
-    total += size;
   }
-  if (total > ARTIFACT_MAX_BYTES) {
-    invalid(
-      `A version holds at most ${ARTIFACT_MAX_BYTES / (1024 * 1024)} MB.`
-    );
+  checkSizes(files);
+};
+
+/**
+ * The files with each staged upload taken and replaced by its bytes, then
+ * checked against the size limits. Taking an upload uses it up.
+ */
+const takeFiles = async (
+  files: FileArgument[] | undefined,
+  takeUpload: McpPorts["takeUpload"]
+): Promise<ArtifactFileInput[] | undefined> => {
+  if (files === undefined) {
+    return;
   }
+  const taken = await Promise.all(
+    files.map(
+      async ({ uploadId, ...item }): Promise<ArtifactFileInput> =>
+        uploadId === undefined
+          ? item
+          : {
+              bytes: await takeStaged(
+                takeUpload,
+                uploadId,
+                "the file as text or base64"
+              ),
+              path: item.path,
+            }
+    )
+  );
+  checkSizes(taken);
+  return taken;
 };
 
 const checkContent = (input: ContentFields): void => {
@@ -394,7 +458,8 @@ const createLiveDeck = async (
 export const artifactTools = (
   port: ArtifactsPort,
   live?: LivePort,
-  deck?: DeckCreationPort
+  deck?: DeckCreationPort,
+  takeUpload?: McpPorts["takeUpload"]
 ): ToolDefinition[] => [
   defineTool({
     annotations: WRITE_CREATE,
@@ -451,7 +516,10 @@ export const artifactTools = (
         kind: input.kind,
       };
       checkContent(withEntry);
-      const published = await port.create(withEntry);
+      const published = await port.create({
+        ...withEntry,
+        files: await takeFiles(withEntry.files, takeUpload),
+      });
       return {
         data: publishedData(published),
         text: publishedText("Created", published),
@@ -466,7 +534,10 @@ export const artifactTools = (
     name: "artifact_update",
     run: async (input) => {
       checkContent(input);
-      const published = await port.update(input);
+      const published = await port.update({
+        ...input,
+        files: await takeFiles(input.files, takeUpload),
+      });
       return {
         data: publishedData(published),
         text: publishedText("Updated", published),

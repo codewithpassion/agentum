@@ -378,15 +378,15 @@ describe("errors", () => {
     expect(await validation({ files: [html, html] })).toContain("twice");
   });
 
-  test("a file takes exactly one of text and base64", async () => {
+  test("a file takes exactly one of text, base64 or uploadId", async () => {
     expect(await validation({ files: [{ path: "index.html" }] })).toContain(
-      "exactly one of text or base64"
+      "exactly one of text, base64 or uploadId"
     );
     expect(
       await validation({
         files: [{ base64: "aGk=", path: "index.html", text: "x" }],
       })
-    ).toContain("exactly one of text or base64");
+    ).toContain("exactly one of text, base64 or uploadId");
     expect(
       await validation({ files: [{ base64: "!!", path: "index.html" }] })
     ).toContain("base64");

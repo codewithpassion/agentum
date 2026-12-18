@@ -180,3 +180,162 @@ test("request_upload is offered only with a base URL and a signing key", async (
   composed = compose();
   expect(await (await connect(person)).names()).not.toContain("request_upload");
 });
+
+/** Bytes that start like an MP4, `size` long. */
+const videoOf = (size: number) => {
+  const bytes = new Uint8Array(size).map((_, i) => i % 251);
+  bytes.set([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
+  return bytes;
+};
+
+const PAGE = '<!doctype html><video src="video.mp4" controls></video>';
+const MB = 1024 * 1024;
+
+const staged = async (session: Session, bytes: Uint8Array<ArrayBuffer>) => {
+  const slot = await slotOf(session);
+  const stored = await put(slot.url, bytes);
+  if (stored.status !== 200) {
+    throw new Error(`upload failed with ${stored.status}`);
+  }
+  return slot.uploadId;
+};
+
+const pageWith = (uploadId: string) => ({
+  files: [
+    { path: "index.html", text: PAGE },
+    { path: "video.mp4", uploadId },
+  ],
+  kind: "page",
+  title: "Video",
+});
+
+const textOf = (result: Awaited<ReturnType<Session["call"]>>) =>
+  (result.content as { text: string }[]).map((part) => part.text).join("\n");
+
+test("an artifact page holds a video from a staged upload, used once", async () => {
+  const session = await connect(person);
+  const video = videoOf(2 * MB);
+  const uploadId = await staged(session, video);
+
+  const created = await session.call("artifact_create", pageWith(uploadId));
+  expect(created.isError).toBeFalsy();
+  const published = created.structuredContent as {
+    artifactId: string;
+    bytes: number;
+    files: number;
+  };
+  expect(published.files).toBe(2);
+  expect(published.bytes).toBe(
+    video.byteLength + new TextEncoder().encode(PAGE).byteLength
+  );
+  const stored = await composed.services.artifacts.fileBytes(person, {
+    artifactId: published.artifactId,
+    path: "video.mp4",
+  });
+  expect(stored.contentType).toBe("video/mp4");
+  expect(Buffer.from(stored.bytes).equals(Buffer.from(video))).toBe(true);
+
+  const again = await session.call("artifact_update", {
+    artifactId: published.artifactId,
+    baseVersion: 1,
+    files: pageWith(uploadId).files,
+  });
+  expect(again.isError).toBe(true);
+  expect(textOf(again)).toContain(`No upload ${uploadId}`);
+  await session.close();
+});
+
+test("artifact_create refuses another person's upload", async () => {
+  const owner = await connect(person);
+  const uploadId = await staged(owner, videoOf(1024));
+  const other = await connect({ ...person, userId: "user_2" });
+  const taken = await other.call("artifact_create", pageWith(uploadId));
+  expect(taken.isError).toBe(true);
+  expect(textOf(taken)).toContain(`No upload ${uploadId}`);
+  expect(
+    (await owner.call("artifact_create", pageWith(uploadId))).isError
+  ).toBeFalsy();
+});
+
+test("artifact_create refuses a staged file over 10 MB", async () => {
+  const session = await connect(person);
+  const uploadId = await staged(session, videoOf(10 * MB + 1));
+  const result = await session.call("artifact_create", pageWith(uploadId));
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toContain('File "video.mp4" is over 10 MB');
+});
+
+test("artifact_create takes exactly one of text, base64 or uploadId", async () => {
+  const session = await connect(person);
+  const result = await session.call("artifact_create", {
+    files: [{ path: "index.html", text: PAGE, uploadId: "x" }],
+    kind: "page",
+    title: "Both",
+  });
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toContain("exactly one of text, base64 or uploadId");
+});
+
+test("library_write stores a staged upload, used once", async () => {
+  const session = await connect(person);
+  const video = videoOf(3 * MB);
+  const uploadId = await staged(session, video);
+  const path = "people/user_1/video.mp4";
+
+  const written = await session.call("library_write", { path, uploadId });
+  expect(written.isError).toBeFalsy();
+  const { bytes } = await composed.services.library.read(person, path);
+  expect(Buffer.from(bytes).equals(Buffer.from(video))).toBe(true);
+
+  const again = await session.call("library_write", { path, uploadId });
+  expect(again.isError).toBe(true);
+  expect(textOf(again)).toContain(`No upload ${uploadId}`);
+});
+
+test("library_write refuses another person's upload", async () => {
+  const owner = await connect(person);
+  const uploadId = await staged(owner, videoOf(1024));
+  const other = await connect({ ...person, userId: "user_2" });
+  const taken = await other.call("library_write", {
+    path: "people/user_2/video.mp4",
+    uploadId,
+  });
+  expect(taken.isError).toBe(true);
+  expect(textOf(taken)).toContain(`No upload ${uploadId}`);
+});
+
+test("library_write refuses a staged file over 10 MB", async () => {
+  const session = await connect(person);
+  const uploadId = await staged(session, videoOf(10 * MB + 1));
+  const result = await session.call("library_write", {
+    path: "people/user_1/big.mp4",
+    uploadId,
+  });
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toContain("limited to 10 MB");
+});
+
+test("library_write takes exactly one of content or uploadId", async () => {
+  const session = await connect(person);
+  const both = await session.call("library_write", {
+    content: "x",
+    path: "people/user_1/a.txt",
+    uploadId: "x",
+  });
+  expect(both.isError).toBe(true);
+  const neither = await session.call("library_write", {
+    path: "people/user_1/a.txt",
+  });
+  expect(neither.isError).toBe(true);
+});
+
+test("an uploadId without uploads set up says to send the bytes inline", async () => {
+  composed = compose();
+  const session = await connect(person);
+  const result = await session.call("library_write", {
+    path: "people/user_1/a.txt",
+    uploadId: crypto.randomUUID(),
+  });
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toContain("Uploads are not set up here");
+});

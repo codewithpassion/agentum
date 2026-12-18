@@ -186,8 +186,10 @@ export interface LibraryVersionInfo {
 export type ArtifactKindInput = "page" | "doc" | "dashboard" | "app";
 
 /** One file of a version, given as text or base64 bytes. */
+/** One inline file: exactly one of `text`, `base64` or `bytes` (a taken upload). */
 export interface ArtifactFileInput {
   base64?: string;
+  bytes?: Uint8Array;
   path: string;
   text?: string;
 }
@@ -1127,6 +1129,11 @@ export interface McpPorts {
     to: string;
   }) => Promise<SlackSendResult>;
   subagents?: SubagentsPort;
+  /**
+   * The bytes of the caller's own staged upload, removed from the stage so it
+   * is used once. Set together with `requestUpload`.
+   */
+  takeUpload?: (uploadId: string) => Promise<Uint8Array>;
   /** Set for a run; the server offers the team tools only to a lead in its team room. */
   team?: TeamPort;
   unassignSkill: (input: { agent: string; skillId: string }) => Promise<void>;

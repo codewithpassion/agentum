@@ -178,9 +178,12 @@ export const agentumTools = (
     ...inboxTools(ports),
     // Offered once the app wires the port; a read-only caller keeps the read tools.
     ...(ports.artifacts
-      ? artifactTools(ports.artifacts, ports.live, ports.deckCreation).filter(
-          (tool) => !readOnly || tool.annotations.readOnlyHint === true
-        )
+      ? artifactTools(
+          ports.artifacts,
+          ports.live,
+          ports.deckCreation,
+          ports.takeUpload
+        ).filter((tool) => !readOnly || tool.annotations.readOnlyHint === true)
       : []),
     ...(ports.deck
       ? deckTools(ports.deck).filter(

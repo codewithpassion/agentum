@@ -102,8 +102,11 @@ type UserPrincipal = Extract<Principal, { kind: "user" }>;
 type RunPrincipal = Extract<Principal, { kind: "run" }>;
 type Member = UserPrincipal | RunPrincipal;
 
+/** A file given inline: exactly one of `text`, `base64` or `bytes`. */
 export interface ArtifactFileInput {
   base64?: string;
+  /** Raw bytes, such as a staged upload the caller took. */
+  bytes?: Uint8Array;
   path: string;
   text?: string;
 }
@@ -502,13 +505,19 @@ export const createArtifactsService = ({
         throw invalid(`${file.path} appears twice`);
       }
       seen.add(file.path);
-      if ((file.text === undefined) === (file.base64 === undefined)) {
-        throw invalid(`${file.path} needs exactly one of text and base64`);
+      const given = [file.text, file.base64, file.bytes].filter(
+        (value) => value !== undefined
+      );
+      if (given.length !== 1) {
+        throw invalid(
+          `${file.path} needs exactly one of text, base64 or bytes`
+        );
       }
       const bytes =
-        file.text === undefined
+        file.bytes ??
+        (file.text === undefined
           ? decodeBase64(file.base64 ?? "", file.path)
-          : new TextEncoder().encode(file.text);
+          : new TextEncoder().encode(file.text));
       return {
         bytes,
         contentType: contentTypeForPath(file.path),

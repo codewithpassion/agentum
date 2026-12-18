@@ -15,6 +15,7 @@ import {
   type ToolDefinition,
   WRITE_UPDATE,
 } from "./define";
+import { takeStaged } from "./uploads";
 
 const MAX_SCRIPT_BYTES = 8 * 1024;
 
@@ -53,6 +54,22 @@ const libraryText = (result: LibraryBashResult): string => {
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 // Linear check: a regex with a repeated group overflows the stack on multi-MB input.
 const BASE64_BODY = /^[A-Za-z0-9+/]*$/;
+/** The bytes to write: the inline content decoded, or the staged upload taken. */
+const bytesOf = (
+  input: { content?: string; encoding: "text" | "base64"; uploadId?: string },
+  takeUpload: McpPorts["takeUpload"]
+): Promise<Uint8Array> => {
+  if (input.uploadId !== undefined) {
+    return takeStaged(takeUpload, input.uploadId, "content");
+  }
+  const content = input.content ?? "";
+  return Promise.resolve(
+    input.encoding === "base64"
+      ? Uint8Array.from(atob(content), (char) => char.charCodeAt(0))
+      : new TextEncoder().encode(content)
+  );
+};
+
 const isBase64 = (value: string): boolean => {
   if (value.length % 4 !== 0) {
     return false;
@@ -167,14 +184,15 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
   defineTool({
     annotations: WRITE_UPDATE,
     description:
-      "Writes a library file from text (UTF-8, the default) or base64 bytes, up to 10 MB. Use the task folder agents/<slug>/tasks/<runId>/ for task files. The result says where the file landed and whether it is in this run's task folder. Pass ifEtag from library_read to avoid overwriting a changed file; on conflict read again and reconcile before retrying. Wiki edits without write access use wiki_suggest_edit.",
+      "Writes a library file from text (UTF-8, the default), base64 bytes, or a staged upload, up to 10 MB. Give exactly one of content or uploadId. A tool call carries about 1 MB, so for a binary file over about 700 KB call request_upload, send the file to its URL, then pass the uploadId here. Use the task folder agents/<slug>/tasks/<runId>/ for task files. The result says where the file landed and whether it is in this run's task folder. Pass ifEtag from library_read to avoid overwriting a changed file; on conflict read again and reconcile before retrying. Wiki edits without write access use wiki_suggest_edit.",
     inputSchema: z
       .strictObject({
         content: z
           .string()
           .max(4 * Math.ceil(MAX_FILE_BYTES / 3))
+          .optional()
           .describe(
-            "File content as text or standard padded base64, according to encoding."
+            "File content as text or standard padded base64, according to encoding. Give this or uploadId."
           ),
         encoding: z
           .enum(["text", "base64"])
@@ -188,17 +206,30 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
             "Optional etag from library_read; refuses the write if the file changed."
           ),
         path,
+        uploadId: z
+          .string()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe(
+            "The uploadId of a file sent to a request_upload URL. Used once. Give this or content."
+          ),
       })
       .refine(
-        (input) => input.encoding !== "base64" || isBase64(input.content),
+        (input) =>
+          (input.content === undefined) !== (input.uploadId === undefined),
+        "Give exactly one of content or uploadId."
+      )
+      .refine(
+        (input) =>
+          input.encoding !== "base64" ||
+          input.content === undefined ||
+          isBase64(input.content),
         "Content must be standard padded base64."
       ),
     name: "library_write",
     run: async (input) => {
-      const bytes =
-        input.encoding === "base64"
-          ? Uint8Array.from(atob(input.content), (char) => char.charCodeAt(0))
-          : new TextEncoder().encode(input.content);
+      const bytes = await bytesOf(input, ports.takeUpload);
       if (bytes.byteLength > MAX_FILE_BYTES) {
         throw new ToolError(
           "validation",

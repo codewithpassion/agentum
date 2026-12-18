@@ -31,7 +31,9 @@ test("request_upload returns the slot and a ready curl line", async () => {
     `curl -X PUT --data-binary @<path-to-file> "${SLOT.url}"`
   );
   expect(text).toContain("curl.exe");
-  expect(text).toContain(`import_skill with uploadId "${SLOT.uploadId}"`);
+  expect(text).toContain(
+    `uploadId "${SLOT.uploadId}" to artifact_create, artifact_update, library_write or import_skill`
+  );
 });
 
 test("request_upload is offered only with its port and never to a read-only caller", () => {
