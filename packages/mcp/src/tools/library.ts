@@ -212,7 +212,7 @@ export const libraryTools = (ports: McpPorts): ToolDefinition[] => [
           .max(100)
           .optional()
           .describe(
-            "The uploadId of a file sent to a request_upload URL. Used once. Give this or content."
+            "The uploadId of a file sent to a request_upload URL. Used once, even by a call that fails, so a retry needs a new upload. Give this or content."
           ),
       })
       .refine(

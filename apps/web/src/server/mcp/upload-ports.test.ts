@@ -245,6 +245,43 @@ test("an artifact page holds a video from a staged upload, used once", async () 
   await session.close();
 });
 
+test("artifact_update publishes a new version with a staged upload", async () => {
+  const session = await connect(person);
+  const created = await session.call(
+    "artifact_create",
+    pageWith(await staged(session, videoOf(1024)))
+  );
+  const { artifactId } = created.structuredContent as { artifactId: string };
+  const video = videoOf(4 * MB);
+  const updated = await session.call("artifact_update", {
+    artifactId,
+    baseVersion: 1,
+    files: pageWith(await staged(session, video)).files,
+  });
+  expect(updated.isError).toBeFalsy();
+  expect((updated.structuredContent as { version: number }).version).toBe(2);
+  const stored = await composed.services.artifacts.fileBytes(person, {
+    artifactId,
+    path: "video.mp4",
+  });
+  expect(stored.bytes.byteLength).toBe(video.byteLength);
+});
+
+test("staged files count toward the 16 MB version limit", async () => {
+  const session = await connect(person);
+  const result = await session.call("artifact_create", {
+    files: [
+      { path: "index.html", text: PAGE },
+      { path: "a.mp4", uploadId: await staged(session, videoOf(9 * MB)) },
+      { path: "b.mp4", uploadId: await staged(session, videoOf(9 * MB)) },
+    ],
+    kind: "page",
+    title: "Too big",
+  });
+  expect(result.isError).toBe(true);
+  expect(textOf(result)).toContain("A version holds at most 16 MB");
+});
+
 test("artifact_create refuses another person's upload", async () => {
   const owner = await connect(person);
   const uploadId = await staged(owner, videoOf(1024));

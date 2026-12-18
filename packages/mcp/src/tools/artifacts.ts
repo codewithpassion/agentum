@@ -71,7 +71,7 @@ const file = z.strictObject({
     .max(100)
     .optional()
     .describe(
-      `The uploadId of a file sent to a request_upload URL, for files too big for base64 in a tool call. Used once. ${ONE_OF}`
+      `The uploadId of a file sent to a request_upload URL, for files too big for base64 in a tool call. Used once, even by a call that fails, so a retry needs a new upload. ${ONE_OF}`
     ),
 });
 

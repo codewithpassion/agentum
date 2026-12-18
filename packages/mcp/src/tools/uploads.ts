@@ -34,7 +34,7 @@ export const uploadTools = (
 ): ToolDefinition[] => [
   defineTool({
     annotations: WRITE_CREATE,
-    description: `Gives a one-time URL to send a file to, for files too big to pass as a tool argument, such as a video or image for an artifact, a large library file or a \`.skill\` archive. Send the file's raw bytes as the body of a PUT (or POST) to the URL, with no auth header, then pass the uploadId to ${CONSUMERS}. The URL expires after 15 minutes and the upload is used once, so request one URL per file.`,
+    description: `Gives a one-time URL to send a file to, for files too big to pass as a tool argument, such as a video or image for an artifact, a large library file or a \`.skill\` archive. Send the file's raw bytes as the body of a PUT (or POST) to the URL, with no auth header, then pass the uploadId to ${CONSUMERS}. The URL expires after 15 minutes. The upload is used once, even by a call that fails, so request one URL per file and a new one to retry.`,
     inputSchema: z.strictObject({}),
     name: "request_upload",
     run: async () => {
